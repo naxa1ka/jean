@@ -223,6 +223,7 @@ import {
   useWorktreePolling,
   type WorktreePollingInfo,
 } from '@/services/git-status'
+import { usePrStatusEvents } from '@/services/pr-status'
 import {
   useWorktree,
   useProjects,
@@ -452,6 +453,9 @@ export function MainWindow() {
 
   // Listen for git status updates from the background task
   useGitStatusEvents()
+
+  // Listen for PR status updates (sidebar capsules and canvas need them without a chat open)
+  usePrStatusEvents()
 
   // Listen for background worktree events (creation/deletion) - must be here
   // (not in sidebar) so events are received even when sidebar is closed

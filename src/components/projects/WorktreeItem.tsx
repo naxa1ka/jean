@@ -4,10 +4,10 @@ import type { IndicatorStatus } from '@/components/ui/status-indicator'
 import {
   ArrowDownUp,
   GitBranch,
-  GitPullRequestArrow,
   MessageCircle,
 } from '@/components/icons/reicon'
 import { DisclosureChevron } from './DisclosureChevron'
+import { WorktreePrBadge } from './WorktreePrBadge'
 import { MiddleTruncate } from '@/components/ui/middle-truncate'
 import { cn } from '@/lib/utils'
 import { isBaseSession, type Worktree } from '@/types/projects'
@@ -966,6 +966,8 @@ export const WorktreeItem = memo(function WorktreeItem({
             </span>
           )}
 
+          <WorktreePrBadge worktree={worktree} />
+
           {/* Sync / Pull / Push badges */}
           {showStatusBadges && (behindCount > 0 || pushCount > 0) && (
             <Tooltip>
@@ -1028,12 +1030,6 @@ export const WorktreeItem = memo(function WorktreeItem({
                 <span className="flex min-w-0 items-center gap-1">
                   <GitBranch className="size-3 shrink-0" />
                   <span className="min-w-0 truncate">{worktree.branch}</span>
-                </span>
-              )}
-              {worktree.pr_number != null && (
-                <span className="flex shrink-0 items-center gap-0.5">
-                  <GitPullRequestArrow className="size-3" />#
-                  {worktree.pr_number}
                 </span>
               )}
               {sessionsData && (
