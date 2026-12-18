@@ -110,10 +110,18 @@ describe('WorktreeItem marks', () => {
     expect(await screen.findByText('Marks…')).toBeInTheDocument()
   })
 
-  it('hides Marks… in desktop web access', () => {
+  it('offers Marks… from "⋯" but not right-click in desktop web access', async () => {
+    const user = userEvent.setup()
     renderRow()
-    expect(
-      screen.queryByRole('button', { name: 'Worktree options' })
-    ).not.toBeInTheDocument()
+
+    await user.pointer({
+      keys: '[MouseRight]',
+      target: screen.getByRole('button', { name: /feature/ }),
+    })
+    expect(screen.queryByText('Marks…')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Worktree options' }))
+    await user.click(await screen.findByText('Marks…'))
+    expect(await screen.findByText('picker:worktree')).toBeInTheDocument()
   })
 })

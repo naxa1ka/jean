@@ -437,13 +437,15 @@ export const WorktreeItem = memo(function WorktreeItem({
     projectId,
     serverId: worktree.serverId,
   })
-  // Same gate as the canvas: native app and mobile only.
+  // The ⋯ menu always offers "Marks…" (web access desktop too). The
+  // right-click menu has the canvas gate: native app and mobile only.
   const openMarkPicker = markPicker.open
-  const handleSetMarks = shouldShowWorktreeLabelContextMenu({
+  const handleSetMarks = () => openMarkPicker(worktree)
+  const contextMenuSetMarks = shouldShowWorktreeLabelContextMenu({
     isMobile,
     isNative: isNativeApp(),
   })
-    ? () => openMarkPicker(worktree)
+    ? handleSetMarks
     : undefined
   const selectedWorktreeId = useProjectsStore(state => state.selectedWorktreeId)
   const selectWorktree = useProjectsStore(state => state.selectWorktree)
@@ -965,7 +967,7 @@ export const WorktreeItem = memo(function WorktreeItem({
       <WorktreeContextMenu
         actions={menuActions}
         serverId={worktree.serverId}
-        onSetMarks={handleSetMarks}
+        onSetMarks={contextMenuSetMarks}
       >
         <div
           role="button"
@@ -1120,20 +1122,18 @@ export const WorktreeItem = memo(function WorktreeItem({
             </span>
           )}
 
-          {(menuActions.hasMenuItems || handleSetMarks) && (
-            <RowOptionsMenu
-              label="Worktree options"
-              isMobile={isMobile}
-              contentClassName="w-64"
-            >
-              <WorktreeMenuItems
-                ui={dropdownMenuPrimitives}
-                actions={menuActions}
-                serverId={worktree.serverId}
-                onSetMarks={handleSetMarks}
-              />
-            </RowOptionsMenu>
-          )}
+          <RowOptionsMenu
+            label="Worktree options"
+            isMobile={isMobile}
+            contentClassName="w-64"
+          >
+            <WorktreeMenuItems
+              ui={dropdownMenuPrimitives}
+              actions={menuActions}
+              serverId={worktree.serverId}
+              onSetMarks={handleSetMarks}
+            />
+          </RowOptionsMenu>
         </div>
       </WorktreeContextMenu>
 
