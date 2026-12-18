@@ -335,9 +335,10 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
     const seen = new Set<string>()
     const result: LabelData[] = []
     for (const card of cards) {
-      if (card.label && !seen.has(card.label.name)) {
-        seen.add(card.label.name)
-        result.push(card.label)
+      for (const label of card.labels) {
+        if (seen.has(label.name)) continue
+        seen.add(label.name)
+        result.push(label)
       }
     }
     return result

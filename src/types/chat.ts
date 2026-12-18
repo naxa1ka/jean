@@ -432,9 +432,9 @@ export interface Session {
   last_run_execution_mode?: ExecutionMode
   /** Unix timestamp when the last run started */
   last_run_started_at?: number
-  /** User-assigned marks (fork format; `label` is the legacy single label) */
+  /** User-assigned marks with colors (e.g. "Needs testing"), in display order */
   labels?: LabelData[]
-  /** User-assigned label with color (e.g. "Needs testing") */
+  /** Legacy single mark (old servers); new servers send the first entry of `labels` */
   label?: LabelData
   /** Messages queued for sending (synced between native + web clients) */
   queued_messages?: QueuedMessage[]
@@ -2041,6 +2041,20 @@ export interface LabelData {
   pinned?: boolean
   /** When the label was added, in milliseconds (set on session marks) */
   added_at?: number
+}
+
+/** Stable empty mark list for selectors (a new `[]` per call would re-render forever). */
+export const NO_SESSION_LABELS: LabelData[] = []
+
+/** All marks of a session, with a fallback to the legacy single `label`. */
+export function getSessionLabels(
+  session: Pick<Session, 'labels' | 'label'>
+): LabelData[] {
+  return session.labels?.length
+    ? session.labels
+    : session.label
+      ? [session.label]
+      : []
 }
 
 /** ACP-advertised controls; Jean must not invent supported values. */
