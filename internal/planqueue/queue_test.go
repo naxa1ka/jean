@@ -200,6 +200,17 @@ func TestReorderRenumbersAndRejectsAWrongSet(t *testing.T) {
 	}
 }
 
+// With no pending plan, a new plan must not take the name of the running one:
+// that plan goes back to pending on a retry.
+func TestAddSkipsThePrefixOfARunningPlan(t *testing.T) {
+	w := newWt(t)
+	w.put("running/001-a.md", "running")
+	name, err := addPlan(w.path, "a", "new")
+	if err != nil || name != "002-a.md" {
+		t.Fatalf("got %q, %v", name, err)
+	}
+}
+
 func TestAddSlugifiesAppendsAndCapsTheSize(t *testing.T) {
 	w := newWt(t)
 	w.put("004-x.md", "x")

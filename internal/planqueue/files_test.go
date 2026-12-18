@@ -120,6 +120,24 @@ func TestCopyFileDoesNotOverwrite(t *testing.T) {
 	}
 }
 
+// A move never replaces a plan already at the destination.
+func TestMoveIntoRefusesAnExistingDest(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "running", "001-a.md")
+	writeFile(t, src, "new")
+	dest := filepath.Join(dir, "001-a.md")
+	writeFile(t, dest, "kept")
+	if _, err := moveInto(src, dir); err == nil {
+		t.Fatal("move over an existing plan succeeded")
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "kept" {
+		t.Fatalf("dest overwritten: %q", b)
+	}
+	if b, _ := os.ReadFile(src); string(b) != "new" {
+		t.Fatalf("source lost: %q", b)
+	}
+}
+
 func TestClaimAtomicFailsWhenSourceIsGone(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "001-a.md")
@@ -156,6 +174,11 @@ func TestNextPrefixIsMaxPlusOne(t *testing.T) {
 	touch(t, filepath.Join(dir, "done", "050-x.md"))
 	if got := nextPrefix(dir); got != "011" {
 		t.Fatalf("got %s", got)
+	}
+	// Running plans count.
+	touch(t, filepath.Join(dir, "running", "020-r.md"))
+	if got := nextPrefix(dir); got != "021" {
+		t.Fatalf("with running: got %s", got)
 	}
 }
 

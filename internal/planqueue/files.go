@@ -140,11 +140,16 @@ func moveInto(file, destDir string) (string, error) {
 	return dest, nil
 }
 
-// moveTo moves file to dest (the parent must exist): rename, else copy +
-// delete. When the delete fails, the copy is removed and the error returned.
+// moveTo moves file to dest (the parent must exist) and never overwrites
+// dest: rename, else copy + delete. When the delete fails, the copy is
+// removed and the error returned.
 // A missing source is an error at once: the copy fallback must not touch a
 // file already at dest.
 func moveTo(file, dest string) error {
+	// os.Rename replaces dest: never overwrite a plan.
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("%s already exists", dest)
+	}
 	err := renameRetry(file, dest)
 	if err == nil {
 		return nil
@@ -180,9 +185,11 @@ func claimAtomic(file, destDir string) (string, error) {
 }
 
 // nextPrefix is the next 3-digit prefix: max numeric prefix over the pending
-// plans, plus 1. A name without leading digits counts as -1.
+// and running plans, plus 1. A name without leading digits counts as -1.
+// Running plans count so a new plan never takes the name of a running one
+// (it goes back to pending on a retry).
 func nextPrefix(plansDir string) string {
-	names := listBucket(plansDir)
+	names := append(listBucket(plansDir), listBucket(filepath.Join(plansDir, "running"))...)
 	maxN := int64(0)
 	for i, n := range names {
 		end := 0
