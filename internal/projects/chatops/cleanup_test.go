@@ -1,6 +1,7 @@
 package chatops
 
 import (
+	"context"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/platform"
+	"github.com/coollabsio/jean/internal/preferences"
 	"github.com/coollabsio/jean/internal/projects"
 )
 
@@ -85,5 +87,34 @@ func TestLCCleanupDeletedItemsDrainsLegacyArchivedWorktrees(t *testing.T) {
 	}
 	if !platform.Exists(filepath.Join(f.repo, "README")) {
 		t.Error("project checkout damaged")
+	}
+}
+
+func lcSaveArchiveRetention(t *testing.T, h *harness, days uint32) {
+	t.Helper()
+	p := preferences.Default()
+	p.ArchiveRetentionDays = days
+	if err := preferences.Save(context.Background(), h.rt, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLCCleanupDeletedItemsUsesArchiveRetentionDays(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 5*86400) })
+	lcSaveArchiveRetention(t, f.h, 3)
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 1 || f.h.load().FindWorktree("wt") != nil {
+		t.Fatalf("archived worktree older than the retention kept: %+v", result)
+	}
+}
+
+func TestLCCleanupDeletedItemsKeepsArchivedWhenRetentionZero(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 365*86400) })
+	lcSaveArchiveRetention(t, f.h, 0)
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 0 || f.h.load().FindWorktree("wt") == nil || !platform.Exists(f.checkout) {
+		t.Fatalf("retention 0 must keep archived worktrees: %+v", result)
 	}
 }

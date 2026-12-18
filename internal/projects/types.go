@@ -808,6 +808,17 @@ type WorktreeDeletingEvent struct {
 	ProjectID string `json:"project_id"`
 }
 
+// WorktreeArchivedEvent is emitted as "worktree:archived".
+type WorktreeArchivedEvent struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+}
+
+// WorktreeUnarchivedEvent is emitted as "worktree:unarchived".
+type WorktreeUnarchivedEvent struct {
+	Worktree Worktree `json:"worktree"`
+}
+
 // WorktreeDeletedEvent is emitted as "worktree:deleted".
 type WorktreeDeletedEvent struct {
 	ID             string  `json:"id"`

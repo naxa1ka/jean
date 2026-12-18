@@ -41,6 +41,10 @@ func coCheckoutPRCmd(_ context.Context, rt *core.Runtime, a coArgs) (projects.Wo
 	projectID, projectPath, projectName := project.ID, project.Path, project.Name
 	defaultBranch, customDir := project.DefaultBranch, deref(project.WorktreesDir)
 
+	if w, ok, err := coRestoreArchivedPR(rt, data, projectID, a.PRNumber); err != nil || ok {
+		return w, err
+	}
+
 	detail, err := github.GetPR(rt, projectPath, a.PRNumber, "")
 	if err != nil {
 		return projects.Worktree{}, err
@@ -115,8 +119,30 @@ func coCheckoutPRCmd(_ context.Context, rt *core.Runtime, a coArgs) (projects.Wo
 	return pending, nil
 }
 
-// coDropArchivedPRRecords removes legacy archived records of the PR, so they
-// do not take part in name dedup, and returns the current data.
+// coRestoreArchivedPR restores the first archived record of the PR when its
+// folder still exists. ok is false when there is nothing to restore.
+func coRestoreArchivedPR(rt *core.Runtime, data *projects.ProjectsData, projectID string, prNumber uint32) (projects.Worktree, bool, error) {
+	for _, w := range data.Worktrees {
+		if w.ProjectID != projectID || w.PRNumber == nil || *w.PRNumber != prNumber || w.ArchivedAt == nil {
+			continue
+		}
+		if !platform.Exists(w.Path) {
+			return projects.Worktree{}, false, nil
+		}
+		log.Printf("[checkout_pr] Restoring archived worktree %s for PR #%d", w.ID, prNumber)
+		restored, err := arUnarchiveWorktree(rt, w.ID)
+		if err != nil {
+			return projects.Worktree{}, false, err
+		}
+		rt.EmitCacheInvalidation("projects")
+		return restored, true, nil
+	}
+	return projects.Worktree{}, false, nil
+}
+
+// coDropArchivedPRRecords removes archived records of the PR that checkout_pr
+// did not restore (their folder is gone), so they do not take part in name
+// dedup, and returns the current data.
 func coDropArchivedPRRecords(rt *core.Runtime, projectID string, prNumber uint32) (*projects.ProjectsData, error) {
 	recordsMu.Lock()
 	defer recordsMu.Unlock()
@@ -134,7 +160,7 @@ func coDropArchivedPRRecords(rt *core.Runtime, projectID string, prNumber uint32
 	if len(kept) == len(data.Worktrees) {
 		return data, nil
 	}
-	log.Printf("[checkout_pr] Removing legacy archived worktree records for PR #%d from data", prNumber)
+	log.Printf("[checkout_pr] Removing archived worktree records for PR #%d from data", prNumber)
 	data.Worktrees = kept
 	if err := projects.SaveProjectsData(rt, data); err != nil {
 		return nil, err
