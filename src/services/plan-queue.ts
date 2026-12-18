@@ -103,15 +103,19 @@ export function usePlanQueueSummaries(
   })
 }
 
-/** Module-level, so `useQueries` keeps the same Map while the data is the same. */
-function summariesByWorktree(
+/**
+ * Module-level, so `useQueries` does not re-run it each render. A plain
+ * object, not a Map: structural sharing keeps the same reference while the
+ * data is the same (e.g. when only `isFetching` flips on a poll).
+ */
+export function summariesByWorktree(
   results: { data?: PlanQueueSummary[] }[]
-): Map<string, PlanQueueSummary> {
-  const map = new Map<string, PlanQueueSummary>()
+): Record<string, PlanQueueSummary> {
+  const byWorktree: Record<string, PlanQueueSummary> = {}
   for (const result of results)
     for (const summary of result.data ?? [])
-      map.set(summary.worktreeId, summary)
-  return map
+      byWorktree[summary.worktreeId] = summary
+  return byWorktree
 }
 
 /**
@@ -120,7 +124,7 @@ function summariesByWorktree(
  */
 export function usePlanQueueSummariesFor(
   projectIds: readonly string[]
-): Map<string, PlanQueueSummary> {
+): Record<string, PlanQueueSummary> {
   return useQueries({
     queries: projectIds.map(projectId => ({
       queryKey: planQueueQueryKeys.summaries(projectId),

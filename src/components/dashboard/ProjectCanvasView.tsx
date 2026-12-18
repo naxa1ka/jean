@@ -3541,7 +3541,7 @@ export function ProjectCanvasView({
                 let previousStateGroup: string | null = null
                 return worktreeSections.map(section => {
                   const currentIndex = cardIndex++
-                  const planQueue = planQueueSummaries.get(section.worktree.id)
+                  const planQueue = planQueueSummaries[section.worktree.id]
                   const rowState =
                     canvasRowStateById.get(section.worktree.id) ?? 'idle'
                   const serverId = groupByServer
