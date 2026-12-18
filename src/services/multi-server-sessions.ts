@@ -230,9 +230,13 @@ export function useTrackedServerSources(): SessionServerSource[] {
 }
 
 /**
- * Sessions and worktrees with tracked marks, for the bell "Tracked" tab. Lives
- * under the ['all-sessions'] prefix so session invalidations refresh it too.
+ * Query key prefix of the bell "Tracked" list. Kept outside ['all-sessions']:
+ * its entries have no `sessions` list, and updaters of that prefix map over it.
+ * Invalidate it with the session, project and preference caches.
  */
+export const TRACKED_ITEMS_QUERY_KEY = ['tracked-items'] as const
+
+/** Sessions and worktrees with tracked marks, for the bell "Tracked" tab. */
 export function useConsolidatedTrackedItems(enabled = true) {
   const native = isNativeApp()
   const sources = useTrackedServerSources()
@@ -241,7 +245,7 @@ export function useConsolidatedTrackedItems(enabled = true) {
     .join('|')
 
   return useQuery({
-    queryKey: ['all-sessions', 'tracked', sourceKey],
+    queryKey: [...TRACKED_ITEMS_QUERY_KEY, sourceKey],
     queryFn: () =>
       native
         ? loadTrackedItemsForServers(sources, serverId =>

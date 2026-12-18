@@ -2,6 +2,7 @@ import { queryClient } from '@/lib/query-client'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { invoke, invokeForServer } from '@/lib/transport'
 import { chatQueryKeys } from '@/services/chat'
+import { TRACKED_ITEMS_QUERY_KEY } from '@/services/multi-server-sessions'
 import { preferencesQueryKeys } from '@/services/preferences'
 import { projectsQueryKeys } from '@/services/projects'
 import { useProjectsStore } from '@/store/projects-store'
@@ -91,6 +92,7 @@ const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 /** Marked items changed on the server: refetch sessions and worktrees. */
 function invalidateMarkedItems() {
   queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
+  queryClient.invalidateQueries({ queryKey: TRACKED_ITEMS_QUERY_KEY })
   queryClient.invalidateQueries({ queryKey: chatQueryKeys.all })
   queryClient.invalidateQueries({ queryKey: projectsQueryKeys.all })
   queryClient.invalidateQueries({ queryKey: ['multi-server'] })
