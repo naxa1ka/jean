@@ -25,7 +25,7 @@ Each slice sets its own row to `done`.
 | 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | done |
 | 07 | pr-badge — clickable PR capsule on sidebar rows | d982ab53 | done |
 | 08 | archive-backend — archive/unarchive/list commands, retention, checkout restore | 8b310b36 | done |
-| 09 | archive-ui — archive menu, Archived worktrees field, retention input | 8b310b36, ff09bd58 | pending |
+| 09 | archive-ui — archive menu, Archived worktrees field, retention input | 8b310b36, ff09bd58 | done |
 | 10 | close-bypass-modifier — skip close confirmation with a modifier | e96d89cc | pending |
 | 11 | middle-click-archive — modifier + middle-click archives a worktree | 77293cb4 | pending |
 | 12 | close-other-tabs — Close Other Tabs / Close Tabs to the Right | ab2c974d | pending |
