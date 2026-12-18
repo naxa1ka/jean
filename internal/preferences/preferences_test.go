@@ -655,8 +655,65 @@ func TestSaveKeepsServerManagedMarkKeys(t *testing.T) {
 	}
 	mustDispatch(t, rt, "save_preferences", map[string]any{"preferences": map[string]any{"theme": "dark"}})
 	check("save_preferences")
-	mustDispatch(t, rt, "patch_preferences", map[string]any{"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false}})
+	mustDispatch(t, rt, "patch_preferences", map[string]any{"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false, "theme": "light"}})
 	check("patch_preferences")
+	if p, _ := Load(rt); p.Theme != "light" {
+		t.Fatalf("patch_preferences lost the theme: %q", p.Theme)
+	}
+	var env ServerPreferencesEnvelope
+	mustDecode(t, mustDispatch(t, rt, "get_server_preferences", nil), &env)
+	mustDispatch(t, rt, "update_server_preferences", map[string]any{
+		"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false}, "expectedRevision": env.Revision,
+	})
+	check("update_server_preferences")
+}
+
+func TestMutateSerializesWritesAndWritesNothingOnError(t *testing.T) {
+	rt := newRuntime(t)
+	var wg sync.WaitGroup
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				if _, err := Mutate(context.Background(), rt, func(p *AppPreferences) error {
+					p.KnownMCPServers = append(p.KnownMCPServers, "s")
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	p, err := Load(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.KnownMCPServers) != 30 {
+		t.Fatalf("lost writes: %d of 30", len(p.KnownMCPServers))
+	}
+	path, _ := preferencesPath(rt)
+	before := readFile(t, path)
+	if _, err := Mutate(context.Background(), rt, func(p *AppPreferences) error {
+		p.Theme = "light"
+		return errors.New("stop")
+	}); err == nil || err.Error() != "stop" {
+		t.Fatalf("Mutate error = %v", err)
+	}
+	if string(readFile(t, path)) != string(before) {
+		t.Fatal("Mutate wrote after an error")
+	}
+	// Mutate may change the server-managed keys.
+	if _, err := Mutate(context.Background(), rt, func(p *AppPreferences) error {
+		p.MarksMigrated = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := Load(rt); !p.MarksMigrated {
+		t.Fatal("Mutate did not keep marks_migrated")
+	}
 }
 
 func TestCloseConfirmModifierIsClientOnly(t *testing.T) {

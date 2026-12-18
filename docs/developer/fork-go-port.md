@@ -46,7 +46,7 @@ Each slice sets its own row to `done`.
 | 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | done    |
 | 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | done    |
 | 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | done    |
-| 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | pending |
+| 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | done    |
 | 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | pending |
 | 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | pending |
 | 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | pending |
@@ -180,3 +180,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
   milliseconds (upstream timestamps are seconds). The methods goldens also changed in
   `session_index_entry.label_names`: it is built from the wire session's `labels`, so a legacy-only label
   now shows in it.
+- 2026-12-18 30: preferences writes are serialized by `writeMu`; `Load`/`Read` stay lock-free (avoids a
+  prefs↔projects lock cycle through the Sentry before-save hook).
+- 2026-12-18 30: the migration does not seed the mark list: slice 03 already makes
+  `DefaultMarkDefinitions()` the default for a missing `mark_definitions` key (goldens unchanged). A
+  stored empty list stays empty, as in the fork.
