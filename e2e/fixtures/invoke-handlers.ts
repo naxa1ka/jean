@@ -49,6 +49,7 @@ export const defaultResponses: Record<string, unknown> = {
   list_projects: [project],
   list_worktrees: [worktree1, worktree2],
   add_project: project,
+  get_worktree_pool_status: { idle: 0, filling: 0 },
 
   // Plan queue
   get_plan_queue: {

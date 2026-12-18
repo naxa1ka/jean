@@ -238,6 +238,8 @@ func lcRemoveProject(rt *core.Runtime, projectID string) error {
 	if err != nil {
 		return err
 	}
+	// The reconcile of a removed project retires its pool entries.
+	poolRequestReconcile(rt, projectID)
 
 	for _, w := range dropped {
 		lcEmit(rt, "worktree:deleted", projects.WorktreeDeletedEvent{ID: w.ID, ProjectID: projectID})

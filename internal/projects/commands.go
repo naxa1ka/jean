@@ -236,24 +236,25 @@ func listWorktreeBranches(_ context.Context, rt *core.Runtime, a projectIDArgs) 
 }
 
 type updateProjectSettingsArgs struct {
-	ProjectID              string                             `json:"projectId"`
-	Name                   *string                            `json:"name"`
-	DefaultBranch          *string                            `json:"defaultBranch"`
-	EnabledMCPServers      []string                           `json:"enabledMcpServers"`
-	KnownMCPServers        []string                           `json:"knownMcpServers"`
-	CustomSystemPrompt     *string                            `json:"customSystemPrompt"`
-	DefaultProvider        *string                            `json:"defaultProvider"`
-	DefaultBackend         *string                            `json:"defaultBackend"`
-	WorktreesDir           *string                            `json:"worktreesDir"`
-	LinearAPIKey           *string                            `json:"linearApiKey"`
-	LinearTeamID           *string                            `json:"linearTeamId"`
-	SentryAuthToken        *string                            `json:"sentryAuthToken"`
-	SentryOrganizationSlug *string                            `json:"sentryOrganizationSlug"`
-	SentryProjectSlug      *string                            `json:"sentryProjectSlug"`
-	SentryProjects         []SentryProjectLink                `json:"sentryProjects"`
-	LinkedProjectIDs       []string                           `json:"linkedProjectIds"`
-	AutoFixSettings        nullable[ProjectAutoFixSettings]   `json:"autoFixSettings"`
-	PlanQueueSettings      nullable[ProjectPlanQueueSettings] `json:"planQueueSettings"`
+	ProjectID              string                                `json:"projectId"`
+	Name                   *string                               `json:"name"`
+	DefaultBranch          *string                               `json:"defaultBranch"`
+	EnabledMCPServers      []string                              `json:"enabledMcpServers"`
+	KnownMCPServers        []string                              `json:"knownMcpServers"`
+	CustomSystemPrompt     *string                               `json:"customSystemPrompt"`
+	DefaultProvider        *string                               `json:"defaultProvider"`
+	DefaultBackend         *string                               `json:"defaultBackend"`
+	WorktreesDir           *string                               `json:"worktreesDir"`
+	LinearAPIKey           *string                               `json:"linearApiKey"`
+	LinearTeamID           *string                               `json:"linearTeamId"`
+	SentryAuthToken        *string                               `json:"sentryAuthToken"`
+	SentryOrganizationSlug *string                               `json:"sentryOrganizationSlug"`
+	SentryProjectSlug      *string                               `json:"sentryProjectSlug"`
+	SentryProjects         []SentryProjectLink                   `json:"sentryProjects"`
+	LinkedProjectIDs       []string                              `json:"linkedProjectIds"`
+	AutoFixSettings        nullable[ProjectAutoFixSettings]      `json:"autoFixSettings"`
+	PlanQueueSettings      nullable[ProjectPlanQueueSettings]    `json:"planQueueSettings"`
+	WorktreePoolSettings   nullable[ProjectWorktreePoolSettings] `json:"worktreePoolSettings"`
 }
 
 // trimmedOrNil trims s and maps "" to nil, the rule for most text settings.
@@ -310,8 +311,11 @@ func updateProjectSettings(_ context.Context, rt *core.Runtime, a updateProjectS
 	if a.DefaultBackend != nil {
 		project.DefaultBackend = noneSentinel(*a.DefaultBackend)
 	}
+	dirChanged := false
 	if a.WorktreesDir != nil {
-		project.WorktreesDir = trimmedOrNil(*a.WorktreesDir)
+		dir := trimmedOrNil(*a.WorktreesDir)
+		dirChanged = deref(project.WorktreesDir) != deref(dir)
+		project.WorktreesDir = dir
 	}
 	if a.LinearAPIKey != nil {
 		project.LinearAPIKey = trimmedOrNil(*a.LinearAPIKey)
@@ -341,6 +345,13 @@ func updateProjectSettings(_ context.Context, rt *core.Runtime, a updateProjectS
 	}
 	if a.PlanQueueSettings.Set {
 		project.PlanQueueSettings = a.PlanQueueSettings.Value
+	}
+	if a.WorktreePoolSettings.Set {
+		project.WorktreePoolSettings = nil
+		if a.WorktreePoolSettings.Value != nil {
+			normalized := a.WorktreePoolSettings.Value.Normalize()
+			project.WorktreePoolSettings = &normalized
+		}
 	}
 
 	if a.LinkedProjectIDs != nil {
@@ -372,6 +383,9 @@ func updateProjectSettings(_ context.Context, rt *core.Runtime, a updateProjectS
 		return nil, err
 	}
 	rt.EmitCacheInvalidation("projects")
+	if a.WorktreePoolSettings.Set || dirChanged {
+		requestPoolReconcile(rt, a.ProjectID)
+	}
 	return &updated, nil
 }
 

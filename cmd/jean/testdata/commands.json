@@ -1501,6 +1501,11 @@
       "worktreeId"
     ]
   },
+  "get_worktree_pool_status": {
+    "args": [
+      "projectId"
+    ]
+  },
   "get_wsl_home_dir": {
     "args": [
       "distro"
@@ -3608,6 +3613,7 @@
       "sentryOrganizationSlug",
       "sentryProjectSlug",
       "sentryProjects",
+      "worktreePoolSettings",
       "worktreesDir"
     ]
   },

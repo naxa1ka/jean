@@ -72,7 +72,7 @@ func listUnmanagedWorktrees(_ context.Context, rt *core.Runtime, a projectIDArgs
 	if err != nil {
 		return nil, err
 	}
-	listing := pmUnmanagedListing(porcelain, project.Path, pmTrackedPaths(data))
+	listing := pmUnmanagedListing(porcelain, project.Path, pmTrackedPaths(rt, data))
 	return &listing, nil
 }
 
@@ -115,7 +115,7 @@ func importWorktree(_ context.Context, rt *core.Runtime, a pmImportWorktreeArgs)
 	if err := pmReservedCheckoutImportError(a.Path, pmBlockedImportPaths(project.Path, mainCheckout)); err != nil {
 		return nil, err
 	}
-	if pmWorktreePathIsTracked(a.Path, pmTrackedPaths(data)) {
+	if pmWorktreePathIsTracked(a.Path, pmTrackedPaths(rt, data)) {
 		return nil, fmt.Errorf("A worktree with this path is already tracked: %s", a.Path)
 	}
 
@@ -149,13 +149,13 @@ func importWorktree(_ context.Context, rt *core.Runtime, a pmImportWorktreeArgs)
 }
 
 // pmTrackedPaths is every worktree path Jean stores, for every project,
-// archived worktrees included.
-func pmTrackedPaths(data *ProjectsData) []string {
+// archived worktrees and worktree pool entries included.
+func pmTrackedPaths(rt *core.Runtime, data *ProjectsData) []string {
 	paths := make([]string, 0, len(data.Worktrees))
 	for _, w := range data.Worktrees {
 		paths = append(paths, w.Path)
 	}
-	return paths
+	return append(paths, PoolEntryPaths(rt)...)
 }
 
 func pmReadWorktreeListPorcelain(repoPath string) (string, error) {
