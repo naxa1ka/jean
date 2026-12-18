@@ -3,7 +3,7 @@ import { ArrowDownUp } from '@/components/icons/reicon'
 import { DisclosureChevron } from './DisclosureChevron'
 import { ProjectAvatar } from './ProjectAvatar'
 import { cn } from '@/lib/utils'
-import type { Project } from '@/types/projects'
+import type { Project, WorktreeGroup } from '@/types/projects'
 import { isBaseSession } from '@/types/projects'
 import { useQueryClient } from '@tanstack/react-query'
 import { prefetchProjectOpen } from '@/services/project-preload'
@@ -29,6 +29,8 @@ import { ProjectMenuItems } from './ProjectMenuItems'
 import { useProjectMenuActions } from './useProjectMenuActions'
 import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
+
+const EMPTY_GROUPS: WorktreeGroup[] = []
 
 interface ProjectTreeItemProps {
   project: Project
@@ -360,6 +362,8 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
           projectPath={project.path}
           worktrees={worktrees}
           defaultBranch={project.default_branch}
+          serverId={project.serverId}
+          groups={project.worktree_groups ?? EMPTY_GROUPS}
         />
       )}
     </div>

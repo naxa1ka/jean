@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Folder,
   FolderOpen,
+  FolderPlus,
   Home,
   Download,
   Plus,
@@ -37,6 +38,13 @@ export function ProjectMenuItems({ ui, actions }: ProjectMenuItemsProps) {
         <Download className="mr-2 h-4 w-4" />
         Import Existing Worktree
       </ui.Item>
+
+      {actions.worktreeGroupsSupported && (
+        <ui.Item onClick={actions.handleNewWorktreeGroup}>
+          <FolderPlus className="mr-2 h-4 w-4" />
+          New worktree group
+        </ui.Item>
+      )}
 
       <ui.Item onClick={actions.handleNewBaseSession}>
         <Home className="mr-2 h-4 w-4" />
