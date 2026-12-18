@@ -66,6 +66,10 @@ import {
 import { isBaseSession, type Project, type Worktree } from '@/types/projects'
 import type { Session } from '@/types/chat'
 import { canShowBrowserPane, isNativeApp } from '@/lib/environment'
+import {
+  hasCloseConfirmBypassModifier,
+  readCloseBypassDetail,
+} from '@/lib/confirm-bypass'
 import { isImeComposingEvent } from '@/lib/ime-composition'
 import { toast } from 'sonner'
 import { ChatWindow } from './ChatWindow'
@@ -74,6 +78,7 @@ import { TerminalMagicButton } from './TerminalMagicButton'
 import { DEFAULT_KEYBINDINGS, formatShortcutDisplay } from '@/types/keybindings'
 import { Kbd } from '@/components/ui/kbd'
 import { usePreferences } from '@/services/preferences'
+import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { primeKeyboardForChatInput } from '@/lib/mobile-keyboard'
 import {
   createSessionCardDataCache,
@@ -637,9 +642,14 @@ export const SessionChatModal = memo(function SessionChatModal({
     ]
   )
 
+  // Client-side modifier that skips the session close confirmation.
+  const { data: closeBypassPreferences } = usePreferences(LOCAL_SERVER_ID)
+  const closeBypassModifier =
+    closeBypassPreferences?.close_confirm_bypass_modifier
+
   // Delete a session tab, asking for confirmation first when it has content.
   const removeSessionTab = useCallback(
-    (session: Session) => {
+    (session: Session, { bypassConfirm = false } = {}) => {
       const subSessionIds = finishedSubSessionsOf(session.id)
       const decision = decideSessionClose({
         target: session,
@@ -648,6 +658,7 @@ export const SessionChatModal = memo(function SessionChatModal({
         onLastSession: 'close-session',
         keepWorktree: isServer || isBase,
         finishedSubSessionCount: subSessionIds.length,
+        bypassConfirm,
       })
       applyCloseDecision(decision, session.id, subSessionIds)
     },
@@ -659,9 +670,11 @@ export const SessionChatModal = memo(function SessionChatModal({
       if (e.button !== 1) return
       e.preventDefault()
       e.stopPropagation()
-      removeSessionTab(session)
+      removeSessionTab(session, {
+        bypassConfirm: hasCloseConfirmBypassModifier(e, closeBypassModifier),
+      })
     },
-    [removeSessionTab]
+    [removeSessionTab, closeBypassModifier]
   )
 
   useEffect(() => {
@@ -683,6 +696,7 @@ export const SessionChatModal = memo(function SessionChatModal({
         onLastSession: 'close-session',
         keepWorktree: isServer || isBase,
         finishedSubSessionCount: subSessionIds.length,
+        bypassConfirm: readCloseBypassDetail(e),
       })
       applyCloseDecision(decision, currentSessionId, subSessionIds)
     }
@@ -1601,7 +1615,13 @@ export const SessionChatModal = memo(function SessionChatModal({
                                 tooltip={'Remove session'}
                                 onClick={e => {
                                   e.stopPropagation()
-                                  removeSessionTab(session)
+                                  removeSessionTab(session, {
+                                    bypassConfirm:
+                                      hasCloseConfirmBypassModifier(
+                                        e,
+                                        closeBypassModifier
+                                      ),
+                                  })
                                 }}
                                 className="ml-0.5 opacity-60 sm:opacity-0 sm:group-hover/tab:opacity-60 hover:!opacity-100"
                                 size="xs"
