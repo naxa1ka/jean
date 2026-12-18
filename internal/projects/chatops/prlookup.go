@@ -1,15 +1,19 @@
 package chatops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/coollabsio/jean/internal/cli/gh"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/integrations/github"
+	"github.com/coollabsio/jean/internal/platform"
 )
 
 // detectPRResponse is the result of PR detection (snake_case JSON).
@@ -87,7 +91,7 @@ func findOpenPRForBranch(ctx context.Context, rt *core.Runtime, worktreePath str
 		}
 		return &detectPRResponse{PRNumber: pr.Number, PRURL: pr.URL, Title: pr.Title}, nil
 	}
-	r, err := runCmd(ghCommand(gh.ResolveBinary(rt), worktreePath,
+	r, err := runCmdCtx(ctx, ghCommand(gh.ResolveBinary(rt), worktreePath,
 		"pr", "list", "--state", "open", "--head", branch,
 		"--json", "number,url,title,isCrossRepository,headRepositoryOwner", "--limit", "30"))
 	if err != nil {
@@ -107,4 +111,34 @@ func findOpenPRForBranch(ctx context.Context, rt *core.Runtime, worktreePath str
 		}
 	}
 	return parseOpenPRList([]byte(r.stdout), owners)
+}
+
+// runCmdCtx is runCmd that kills the process when ctx is done and then
+// returns ctx.Err(), so a hung gh cannot outlive its caller's timeout.
+func runCmdCtx(ctx context.Context, cmd *exec.Cmd) (gitRun, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if cmd.WaitDelay == 0 {
+		// A grandchild holding the output pipes must not block Wait.
+		cmd.WaitDelay = 2 * time.Second
+	}
+	if err := cmd.Start(); err != nil {
+		return gitRun{}, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var err error
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		<-done
+		return gitRun{}, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
+		return gitRun{}, err
+	}
+	return gitRun{stdout: platform.Lossy(stdout.Bytes()), stderr: platform.Lossy(stderr.Bytes()), ok: err == nil || errors.Is(err, exec.ErrWaitDelay)}, nil
 }

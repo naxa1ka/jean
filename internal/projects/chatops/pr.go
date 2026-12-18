@@ -300,7 +300,7 @@ func prViewPRLinkByNumber(ctx context.Context, rt *core.Runtime, worktreePath st
 		}
 		return &detectPRResponse{PRNumber: pr.Number, PRURL: pr.URL, Title: pr.Title}, nil
 	}
-	r, err := runCmd(ghCommand(gh.ResolveBinary(rt), worktreePath,
+	r, err := runCmdCtx(ctx, ghCommand(gh.ResolveBinary(rt), worktreePath,
 		"pr", "view", strconv.FormatUint(uint64(prNumber), 10), "--json", "number,url,title"))
 	if err != nil {
 		return nil, fmt.Errorf("Failed to run gh pr view #%d: %v", prNumber, err)
