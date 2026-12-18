@@ -111,3 +111,26 @@ export function buildCanvasGroupedList<T extends CanvasSectionLike>({
 
   return { items, allRows, visibleRows }
 }
+
+/**
+ * Where the selection goes when the selected row is hidden: the next visible
+ * row in the full visual order, else the previous one. Null when the target is
+ * unknown or nothing is visible.
+ */
+export function nearestVisibleWorktreeId(
+  allIds: readonly string[],
+  visibleIds: ReadonlySet<string>,
+  targetId: string
+): string | null {
+  const index = allIds.indexOf(targetId)
+  if (index === -1) return null
+  for (let i = index + 1; i < allIds.length; i++) {
+    const id = allIds[i]
+    if (id && visibleIds.has(id)) return id
+  }
+  for (let i = index - 1; i >= 0; i--) {
+    const id = allIds[i]
+    if (id && visibleIds.has(id)) return id
+  }
+  return null
+}

@@ -3,6 +3,7 @@ import type { Worktree, WorktreeGroup } from '@/types/projects'
 import type { CanvasRowState } from './canvas-row-state'
 import {
   buildCanvasGroupedList,
+  nearestVisibleWorktreeId,
   type CanvasGroupedItem,
 } from './canvas-worktree-groups'
 
@@ -140,5 +141,40 @@ describe('buildCanvasGroupedList', () => {
   it('keeps the incoming order with no groups (only Ungrouped)', () => {
     const result = build([section('a'), section('b')], { groupList: [] })
     expect(ids(result.visibleRows)).toEqual(['a', 'b'])
+  })
+})
+
+describe('nearestVisibleWorktreeId', () => {
+  const all = ['a', 'b', 'c', 'd']
+
+  it('prefers the next visible row', () => {
+    expect(nearestVisibleWorktreeId(all, new Set(['a', 'd']), 'b')).toBe('d')
+  })
+
+  it('falls back to the previous visible row', () => {
+    expect(nearestVisibleWorktreeId(all, new Set(['a']), 'c')).toBe('a')
+  })
+
+  it('returns null when nothing is visible or the id is unknown', () => {
+    expect(nearestVisibleWorktreeId(all, new Set(), 'b')).toBeNull()
+    expect(nearestVisibleWorktreeId(all, new Set(['a']), 'x')).toBeNull()
+  })
+
+  it('moves off a row hidden by a collapsed group', () => {
+    const result = build(
+      [
+        section('a', { group_id: 'g1' }),
+        section('b', { group_id: 'g1' }),
+        section('c'),
+      ],
+      { collapsed: ['g1'] }
+    )
+    expect(
+      nearestVisibleWorktreeId(
+        ids(result.allRows),
+        new Set(ids(result.visibleRows)),
+        'a'
+      )
+    ).toBe('c')
   })
 })

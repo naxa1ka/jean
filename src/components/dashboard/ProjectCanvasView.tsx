@@ -269,7 +269,10 @@ import { effectiveGroupId, moveToGroupEndOrder } from '@/lib/worktree-groups'
 import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
 import { useMoveWorktreeToGroup } from '@/services/projects'
 import { CanvasWorktreeGroupHeader } from './CanvasWorktreeGroupHeader'
-import { buildCanvasGroupedList } from './canvas-worktree-groups'
+import {
+  buildCanvasGroupedList,
+  nearestVisibleWorktreeId,
+} from './canvas-worktree-groups'
 
 interface ProjectCanvasViewProps {
   projectId: string
@@ -1893,6 +1896,33 @@ export function ProjectCanvasView({
       setSelectedIndex(cardIndex)
       return
     }
+    // Selected row is in a collapsed group. With the modal open it still
+    // shows that worktree: keep the selection. Otherwise move to the nearest
+    // visible row so Enter / Cmd+W never act on another worktree.
+    const groupedAllIds =
+      cardIndex === -1 ? groupedCanvas?.allRows.map(r => r.worktree.id) : null
+    if (groupedAllIds?.includes(highlighted.worktreeId)) {
+      if (selectedWorktreeModal) return
+      const nextId = nearestVisibleWorktreeId(
+        groupedAllIds,
+        new Set(flatCards.map(fc => fc.worktreeId)),
+        highlighted.worktreeId
+      )
+      const nextIndex = nextId
+        ? flatCards.findIndex(fc => fc.worktreeId === nextId)
+        : -1
+      const nextItem = flatCards[nextIndex]
+      if (!nextItem) {
+        // Nothing visible: do not auto-open a modal once a group expands.
+        suppressNextRestoreAutoOpenRef.current = true
+        highlightedCardRef.current = null
+        setSelectedIndex(null)
+        return
+      }
+      highlightedCardRef.current = getCanvasHighlight(nextItem)
+      setSelectedIndex(nextIndex)
+      return
+    }
     if (cardIndex === -1 && activeFilterTab !== 'all' && flatCards.length > 0) {
       setSelectedIndex(0)
       const fallbackItem = flatCards[0]
@@ -1903,7 +1933,13 @@ export function ProjectCanvasView({
           }
         : null
     }
-  }, [selectedWorktreeModal, flatCards, selectedIndex, activeFilterTab])
+  }, [
+    selectedWorktreeModal,
+    flatCards,
+    groupedCanvas,
+    selectedIndex,
+    activeFilterTab,
+  ])
 
   // Keep a valid selection when the selected item disappears (delete/close).
   // In list layout this prefers the previous row, matching expected canvas behavior.
@@ -1911,6 +1947,18 @@ export function ProjectCanvasView({
   useEffect(() => {
     if (selectedIndex === null) return
     if (searchQuery) return
+    // Grouped mode: the re-sync effect owns rows that a collapse hid (it has
+    // already moved the highlight to a visible row), and the open modal keeps
+    // its worktree selected.
+    const highlightedId = highlightedCardRef.current?.worktreeId
+    if (
+      groupedCanvas &&
+      (selectedWorktreeModal ||
+        (highlightedId &&
+          flatCards.some(fc => fc.worktreeId === highlightedId)))
+    ) {
+      return
+    }
     if (flatCards.length === 0) {
       setSelectedIndex(null)
       highlightedCardRef.current = null
@@ -1935,7 +1983,14 @@ export function ProjectCanvasView({
     } else {
       highlightedCardRef.current = null
     }
-  }, [flatCards, selectedIndex, searchQuery, activeFilterTab])
+  }, [
+    flatCards,
+    selectedIndex,
+    searchQuery,
+    activeFilterTab,
+    groupedCanvas,
+    selectedWorktreeModal,
+  ])
 
   // Auto-open session modal for newly created worktrees / unread-session clicks
   useEffect(() => {
@@ -2344,10 +2399,16 @@ export function ProjectCanvasView({
   // This fixes the bug where closing a session calls selectProject() which clears selectedWorktreeId,
   // but the dashboard still has a card selected via selectedIndex
   useEffect(() => {
-    if (selectedIndex !== null) {
-      syncSelectionToStore(selectedIndex)
+    if (selectedIndex === null) return
+    // The open modal owns the selected worktree (Cmd+M / Update PR target it).
+    if (
+      selectedWorktreeModal &&
+      flatCards[selectedIndex]?.worktreeId !== selectedWorktreeModal.worktreeId
+    ) {
+      return
     }
-  }, [selectedIndex, syncSelectionToStore])
+    syncSelectionToStore(selectedIndex)
+  }, [selectedIndex, syncSelectionToStore, selectedWorktreeModal, flatCards])
 
   // CMD+1–9: open worktree by index (dispatched by centralized keybinding system)
   const onOpenWorktreeByIndex = useEffectEvent((e: Event) => {
