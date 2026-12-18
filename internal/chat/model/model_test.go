@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/coollabsio/jean/internal/core"
@@ -151,5 +152,36 @@ func TestFinders(t *testing.T) {
 	ws.FindSession(*ws.ActiveSessionID).Name = "renamed"
 	if ws.Sessions[0].Name != "renamed" || ws.NextSessionNumber() != 2 {
 		t.Error("WorktreeSessions finders")
+	}
+}
+
+func TestLabelsSurviveSessionRoundTrip(t *testing.T) {
+	m := NewSessionMetadata("s", "w", "n", 0)
+	m.Labels = []LabelData{
+		{Name: "Review later", Color: "#3b82f6", AddedAt: core.Ptr(uint64(1767225600123))},
+		{Name: "QA", Color: "#eab308", Pinned: true},
+	}
+	session := m.ToSession()
+	updated := NewSessionMetadata("s", "w", "n", 0)
+	updated.UpdateFromSession(&session)
+	if len(updated.Labels) != 2 || updated.Labels[0].Name != "Review later" ||
+		updated.Labels[0].AddedAt == nil || *updated.Labels[0].AddedAt != 1767225600123 ||
+		updated.Labels[1].Name != "QA" || !updated.Labels[1].Pinned {
+		t.Fatalf("labels after round trip = %+v", updated.Labels)
+	}
+	names := m.ToIndexEntry().LabelNames
+	if names == nil || len(*names) != 2 || (*names)[0] != "review later" || (*names)[1] != "qa" {
+		t.Fatalf("label_names = %v", names)
+	}
+	m.Labels = nil
+	if names := m.ToIndexEntry().LabelNames; names == nil || len(*names) != 0 {
+		t.Fatalf("label_names with no labels = %v, want empty list", names)
+	}
+	out, err := MarshalCompact(m.ToIndexEntry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"label_names":[]`) {
+		t.Fatalf("index entry %s has no label_names: []", out)
 	}
 }

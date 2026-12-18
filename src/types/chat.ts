@@ -432,6 +432,8 @@ export interface Session {
   last_run_execution_mode?: ExecutionMode
   /** Unix timestamp when the last run started */
   last_run_started_at?: number
+  /** User-assigned marks (fork format; `label` is the legacy single label) */
+  labels?: LabelData[]
   /** User-assigned label with color (e.g. "Needs testing") */
   label?: LabelData
   /** Messages queued for sending (synced between native + web clients) */

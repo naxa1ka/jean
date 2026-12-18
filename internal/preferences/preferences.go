@@ -334,6 +334,12 @@ func Save(ctx context.Context, rt *core.Runtime, p AppPreferences) error {
 	if stored, err := Load(rt); err == nil {
 		old = &stored
 	}
+	// Server-managed: only the mark commands (slice 30) change these. A stale
+	// or older client must not reset them.
+	if old != nil {
+		p.MarkDefinitions = old.MarkDefinitions
+		p.MarksMigrated = old.MarksMigrated
+	}
 	hooksMu.RLock()
 	before, after := beforeSave, afterSave
 	hooksMu.RUnlock()

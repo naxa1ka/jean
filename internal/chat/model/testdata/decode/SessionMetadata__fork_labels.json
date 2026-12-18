@@ -1,0 +1,8 @@
+{
+  "id": "s",
+  "worktree_id": "w",
+  "name": "n",
+  "order": 0,
+  "created_at": 1,
+  "labels": [{"name":"Review later","color":"#3b82f6","added_at":1767225600123},{"name":"QA","color":"#eab308","pinned":true}]
+}

@@ -262,6 +262,7 @@ func (m *SessionMetadata) ToSession() Session {
 		LastRunStatus:                       lastRunStatus,
 		LastRunExecutionMode:                lastRunExecutionMode,
 		LastRunStartedAt:                    lastRunStartedAt,
+		Labels:                              slices.Clone(m.Labels),
 		Label:                               clonePtr(m.Label),
 		QueuedMessages:                      slices.Clone(m.QueuedMessages),
 		TotalRuns:                           uint64(len(m.Runs)),
@@ -334,6 +335,7 @@ func (m *SessionMetadata) UpdateFromSession(s *Session) {
 	m.TableCheckedRows = cloneRows(s.TableCheckedRows)
 	m.HiddenTableChecklists = slices.Clone(s.HiddenTableChecklists)
 	m.PinnedTables = slices.Clone(s.PinnedTables)
+	m.Labels = slices.Clone(s.Labels)
 	m.Label = clonePtr(s.Label)
 	m.ScheduledWakeup = clonePtr(s.ScheduledWakeup)
 }
@@ -516,5 +518,16 @@ func (m *SessionMetadata) ToIndexEntry() SessionIndexEntry {
 		MessageCount:  count,
 		ArchivedAt:    clonePtr(m.ArchivedAt),
 		UnreadSummary: &summary,
+		LabelNames:    IndexLabelNames(m.Labels),
 	}
+}
+
+// IndexLabelNames is the index's label_names value: the lower-case mark
+// names, never nil (the fork writes [] for a session with no marks).
+func IndexLabelNames(labels []LabelData) *[]string {
+	names := make([]string, 0, len(labels))
+	for _, l := range labels {
+		names = append(names, strings.ToLower(l.Name))
+	}
+	return &names
 }

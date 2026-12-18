@@ -93,7 +93,8 @@
   "unread_summary": {
     "updated_at": 140,
     "has_unread_activity": true
-  }
+  },
+  "label_names": []
 }
 === to_unread_summary
 {
@@ -134,7 +135,8 @@
   "unread_summary": {
     "updated_at": 140,
     "has_unread_activity": true
-  }
+  },
+  "label_names": []
 }
 === update_from_session
 {
