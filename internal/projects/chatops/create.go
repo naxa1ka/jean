@@ -300,15 +300,8 @@ func (j *cwJob) run(rt *core.Runtime) {
 			j.path = pooled.Path
 		}
 	}
-	if pooled == nil {
-		if cwShouldAutoResolveConflict(j.origin) && !j.resolveConflicts(rt) {
-			j.fail(rt, "Failed to auto-resolve worktree name conflict")
-			return
-		}
-		if platform.Exists(j.path) {
-			j.reportPathExists(rt)
-			return
-		}
+	if pooled == nil && !j.checkFreshTarget(rt) {
+		return
 	}
 
 	// A PR is checked out in a worktree on a temp branch, then `gh pr
@@ -324,9 +317,6 @@ func (j *cwJob) run(rt *core.Runtime) {
 			j.reportBranchExists(rt)
 			return
 		}
-	} else if branchExists(j.projectPath, j.name) {
-		j.reportBranchExists(rt)
-		return
 	}
 
 	if pooled != nil {
@@ -336,6 +326,10 @@ func (j *cwJob) run(rt *core.Runtime) {
 			poolDiscardNow(rt, *pooled)
 			pooled = nil
 			j.path = filepath.Join(j.worktreesDir, projects.SanitizeFolderName(j.name))
+			if !j.checkFreshTarget(rt) {
+				return
+			}
+			newBranch = j.name // pooled jobs never have a PR
 		} else {
 			j.name = branch
 			pooled.Branch = branch
@@ -447,6 +441,26 @@ func cwStartPoint(projectPath, base string, baseRemote *string, localBase, autoP
 		return "origin/" + base
 	}
 	return base
+}
+
+// checkFreshTarget checks that a new worktree's folder and branch are free.
+// An auto-fix worktree renames itself on a conflict; otherwise a conflict is
+// reported and it returns false. A PR worktree's branch is a temp branch, so
+// only its folder counts.
+func (j *cwJob) checkFreshTarget(rt *core.Runtime) bool {
+	if cwShouldAutoResolveConflict(j.origin) && !j.resolveConflicts(rt) {
+		j.fail(rt, "Failed to auto-resolve worktree name conflict")
+		return false
+	}
+	if platform.Exists(j.path) {
+		j.reportPathExists(rt)
+		return false
+	}
+	if j.ctx.PR == nil && branchExists(j.projectPath, j.name) {
+		j.reportBranchExists(rt)
+		return false
+	}
+	return true
 }
 
 // resolveConflicts renames an auto-fix worktree (up to 10 times) until

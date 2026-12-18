@@ -527,3 +527,33 @@ func TestCWCreateWorktreeFromPoolSaveFailureDeletesRenamedBranch(t *testing.T) {
 		t.Fatalf("checkout not removed: %v", err)
 	}
 }
+
+// When the pooled worktree cannot be prepared, the fresh worktree gets the
+// same conflict checks as a create without the pool.
+func TestCWCreateWorktreeFromPoolPrepareFailureChecksConflicts(t *testing.T) {
+	t.Run("path exists", func(t *testing.T) {
+		p, entry, _ := poolFilledProject(t, "")
+		if err := os.RemoveAll(entry.Path); err != nil {
+			t.Fatal(err)
+		}
+		taken := filepath.Join(p.worktreesDir, "feat-f")
+		writeFile(t, filepath.Join(taken, "keep.txt"), "x")
+		p.create(map[string]any{"customName": "feat-f"})
+		exists := decode[projects.WorktreePathExistsEvent](t, p.h.waitEvent("worktree:path_exists"))
+		if exists.Path != taken {
+			t.Fatalf("path_exists = %+v", exists)
+		}
+	})
+	t.Run("auto-fix renames", func(t *testing.T) {
+		p, entry, _ := poolFilledProject(t, "")
+		if err := os.RemoveAll(entry.Path); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(p.worktreesDir, "feat-g", "keep.txt"), "x")
+		p.create(map[string]any{"customName": "feat-g", "origin": "auto_fix"})
+		wt := p.created()
+		if !strings.HasPrefix(wt.Name, "feat-g-") || wt.Branch != wt.Name || wt.Path != filepath.Join(p.worktreesDir, wt.Name) {
+			t.Fatalf("created = %+v", wt)
+		}
+	})
+}
