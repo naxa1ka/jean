@@ -51,7 +51,15 @@ import {
   type GitHubItemRef,
 } from '@/store/github-item-panel-store'
 import { cn } from '@/lib/utils'
-import { isBaseSession, type Project, type Worktree } from '@/types/projects'
+import {
+  isBaseSession,
+  type Project,
+  type Worktree,
+  type WorktreeGroup,
+} from '@/types/projects'
+import { MoveToGroupMenuItems } from '@/components/projects/MoveToGroupMenuItems'
+import { contextMenuPrimitives } from '@/components/projects/menu-primitives'
+import { canGroupWorktree, effectiveGroupId } from '@/lib/worktree-groups'
 import type { LabelData } from '@/types/chat'
 import type { DiffRequest } from '@/types/git-diff'
 import type { CheckStatus, PrDisplayStatus } from '@/types/pr-status'
@@ -179,6 +187,8 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   onDiffClick,
   onSetLabels,
   onNewWorktreeFromBranch,
+  groups,
+  onMoveToGroup,
   onResolveConflicts,
   disableTextSelection = false,
 }: {
@@ -204,6 +214,9 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   onSetLabels?: (worktree: Worktree) => void
   /** Creates a worktree stacked on this worktree's branch */
   onNewWorktreeFromBranch?: (worktree: Worktree) => void
+  /** The project's worktree groups: shows "Move to group" with onMoveToGroup */
+  groups?: readonly WorktreeGroup[]
+  onMoveToGroup?: (worktree: Worktree, groupId: string | null) => void
   onResolveConflicts?: (worktree: Worktree) => void
   disableTextSelection?: boolean
 }) {
@@ -606,7 +619,15 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   const showNewWorktreeFromBranch =
     !!onNewWorktreeFromBranch && canCreateWorktreeFromBranch(worktree)
 
-  if (!onSetLabels && !hasCompactDetails && !showNewWorktreeFromBranch)
+  const showMoveToGroup =
+    !!groups && !!onMoveToGroup && canGroupWorktree(worktree)
+
+  if (
+    !onSetLabels &&
+    !hasCompactDetails &&
+    !showNewWorktreeFromBranch &&
+    !showMoveToGroup
+  )
     return row
 
   return (
@@ -644,9 +665,8 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
           </ContextMenuItem>
         )}
         {showPlanQueueToggle && <PlanQueueMenuItem summary={planQueue} />}
-        {(onSetLabels || showNewWorktreeFromBranch) && hasCompactDetails && (
-          <ContextMenuSeparator />
-        )}
+        {(onSetLabels || showNewWorktreeFromBranch || showMoveToGroup) &&
+          hasCompactDetails && <ContextMenuSeparator />}
         {showNewWorktreeFromBranch && (
           <ContextMenuItem onSelect={() => onNewWorktreeFromBranch(worktree)}>
             <GitBranchPlus className="mr-2 h-4 w-4" />
@@ -658,6 +678,14 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
             <Tag className="mr-2 h-4 w-4" />
             Set labels
           </ContextMenuItem>
+        )}
+        {showMoveToGroup && (
+          <MoveToGroupMenuItems
+            ui={contextMenuPrimitives}
+            groups={groups}
+            currentGroupId={effectiveGroupId(worktree, groups)}
+            onMove={groupId => onMoveToGroup(worktree, groupId)}
+          />
         )}
       </ContextMenuContent>
     </ContextMenu>

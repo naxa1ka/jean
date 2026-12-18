@@ -133,6 +133,7 @@ import {
   isBaseSession,
   type Project,
   type Worktree,
+  type WorktreeGroup,
   type WorktreeGroupMode,
 } from '@/types/projects'
 import { getEditorLabel, getTerminalLabel } from '@/types/preferences'
@@ -243,6 +244,7 @@ import type { DiffRequest } from '@/types/git-diff'
 import { toast } from 'sonner'
 import {
   DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+  UNGROUPED_GROUP_ID,
   isWorktreeDragData,
 } from '@/lib/drag-and-drop/types'
 import { reorderWithClosestEdge } from '@/lib/drag-and-drop/reorder'
@@ -263,6 +265,11 @@ import { openCanvasConflictResolution } from './conflict-resolution-navigation'
 import { getCanvasDiffRequest } from './canvas-diff-request'
 import { resolveModalWorktreeSnapshot } from './modal-worktree-snapshot'
 import { useCanvasServerMembers } from './useCanvasServerMembers'
+import { effectiveGroupId, moveToGroupEndOrder } from '@/lib/worktree-groups'
+import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
+import { useMoveWorktreeToGroup } from '@/services/projects'
+import { CanvasWorktreeGroupHeader } from './CanvasWorktreeGroupHeader'
+import { buildCanvasGroupedList } from './canvas-worktree-groups'
 
 interface ProjectCanvasViewProps {
   projectId: string
@@ -271,6 +278,8 @@ interface ProjectCanvasViewProps {
 
 const EMPTY_PINNED_LABELS: LabelData[] = []
 const EMPTY_LABELS: LabelData[] = []
+const EMPTY_WORKTREE_GROUPS: WorktreeGroup[] = []
+const EMPTY_COLLAPSED_KEYS: ReadonlySet<string> = new Set()
 
 const WORKTREE_GROUP_OPTIONS: { value: WorktreeGroupMode; label: string }[] = [
   { value: 'state', label: 'Status' },
@@ -1107,17 +1116,105 @@ export function ProjectCanvasView({
       savedServerGroupOrder,
     ]
   )
+  // User worktree groups replace the state headers only on a one-project
+  // canvas (see docs/developer/fork-go-port.md, slice 26).
+  const groupsSupported = useWorktreeGroupsSupported(project.serverId)
+  const canvasGroups = project.worktree_groups ?? EMPTY_WORKTREE_GROUPS
+  const userGroupsActive =
+    groupsSupported &&
+    !isMultiProject &&
+    activeFilterTab !== 'auto_fix' &&
+    canvasGroups.length > 0
+  // Subscribe only in grouped mode: sidebar collapse toggles must not
+  // re-render an ungrouped canvas.
+  const collapsedWorktreeGroupKeys = useProjectsStore(state =>
+    userGroupsActive ? state.collapsedWorktreeGroupKeys : EMPTY_COLLAPSED_KEYS
+  )
+  const hasSearchQuery = searchQuery.trim().length > 0
+  const groupedCanvas = useMemo(
+    () =>
+      userGroupsActive
+        ? buildCanvasGroupedList({
+            sections: orderedWorktreeSections,
+            groups: canvasGroups,
+            projectId,
+            collapsedKeys: collapsedWorktreeGroupKeys,
+            hasSearchQuery,
+            activeFilterTab,
+            getRowState: getSectionRowState,
+          })
+        : null,
+    [
+      userGroupsActive,
+      orderedWorktreeSections,
+      canvasGroups,
+      projectId,
+      collapsedWorktreeGroupKeys,
+      hasSearchQuery,
+      activeFilterTab,
+    ]
+  )
   const worktreeSections = useMemo(
     () =>
-      groupByServer
-        ? sortByServerGroup(
-            sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
-            sectionServerId,
-            serverGroupIds
-          )
-        : sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
-    [groupByServer, orderedWorktreeSections, sectionServerId, serverGroupIds]
+      groupedCanvas
+        ? groupedCanvas.visibleRows
+        : groupByServer
+          ? sortByServerGroup(
+              sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
+              sectionServerId,
+              serverGroupIds
+            )
+          : sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
+    [
+      groupedCanvas,
+      groupByServer,
+      orderedWorktreeSections,
+      sectionServerId,
+      serverGroupIds,
+    ]
   )
+  // Rows in collapsed groups count: the list still shows their headers.
+  const canvasRowCount = groupedCanvas
+    ? groupedCanvas.allRows.length
+    : worktreeSections.length
+
+  // `mutate` is stable; the mutation object is not (rows are memoized).
+  const { mutate: moveWorktreeToGroup } = useMoveWorktreeToGroup()
+  const handleMoveWorktreeToGroup = useCallback(
+    (worktree: Worktree, groupId: string | null) => {
+      // Manual order: land at the end of the target group (full order).
+      // Other sort modes: position follows the sort.
+      let worktreeIds: string[] | undefined
+      if (worktreeSortMode === 'manual') {
+        const cached =
+          queryClient.getQueryData<Worktree[]>(
+            projectsQueryKeys.worktrees(projectId)
+          ) ?? []
+        worktreeIds = moveToGroupEndOrder(
+          cached,
+          worktree.id,
+          groupId,
+          canvasGroups
+        )
+      }
+      moveWorktreeToGroup({
+        projectId,
+        worktreeId: worktree.id,
+        groupId,
+        ...(worktreeIds ? { worktreeIds } : {}),
+        switchToManualSort: false,
+      })
+    },
+    [
+      moveWorktreeToGroup,
+      projectId,
+      queryClient,
+      worktreeSortMode,
+      canvasGroups,
+    ]
+  )
+  const canvasRowGroups =
+    userGroupsActive && showWorktreeLabelContextMenu ? canvasGroups : undefined
   // Shown rows can belong to several projects (and servers): one query each.
   const planQueueProjectKey = useMemo(() => {
     const ids = new Set<string>()
@@ -1187,28 +1284,42 @@ export function ProjectCanvasView({
     [orderedWorktreeSections]
   )
 
+  // Grouped mode: rows of collapsed groups also need a state and a key.
+  const canvasKeyedSections = groupedCanvas?.allRows ?? worktreeSections
   const canvasRowStateById = useMemo(
     () =>
       new Map(
-        worktreeSections.map(section => [
+        canvasKeyedSections.map(section => [
           section.worktree.id,
           getSectionRowState(section),
         ])
       ),
-    [worktreeSections]
+    [canvasKeyedSections]
   )
 
-  // State groups are per server when rows are grouped by server.
+  // State groups are per server when rows are grouped by server, and per
+  // user group in grouped mode (pending and base rows share 'top').
   const rowStateGroupKey = useCallback(
-    (section: WorktreeSection, rowState: CanvasRowState) =>
-      groupByServer ? `${sectionServerId(section)}\u0000${rowState}` : rowState,
-    [groupByServer, sectionServerId]
+    (section: WorktreeSection, rowState: CanvasRowState) => {
+      if (groupedCanvas) {
+        const key =
+          section.isPending || isBaseSession(section.worktree)
+            ? 'top'
+            : (effectiveGroupId(section.worktree, canvasGroups) ??
+              UNGROUPED_GROUP_ID)
+        return `${key}\u0000${rowState}`
+      }
+      return groupByServer
+        ? `${sectionServerId(section)}\u0000${rowState}`
+        : rowState
+    },
+    [groupedCanvas, canvasGroups, groupByServer, sectionServerId]
   )
 
   const canvasRowGroupById = useMemo(
     () =>
       new Map(
-        worktreeSections.map(section => [
+        canvasKeyedSections.map(section => [
           section.worktree.id,
           rowStateGroupKey(
             section,
@@ -1216,7 +1327,7 @@ export function ProjectCanvasView({
           ),
         ])
       ),
-    [worktreeSections, canvasRowStateById, rowStateGroupKey]
+    [canvasKeyedSections, canvasRowStateById, rowStateGroupKey]
   )
 
   const canvasRowStateCounts = useMemo(() => {
@@ -2886,7 +2997,7 @@ export function ProjectCanvasView({
       />
     )
   }
-  if (isLoading && worktreeSections.length === 0) {
+  if (isLoading && canvasRowCount === 0) {
     return (
       <CanvasLoadingView
         projectName={project?.name ?? ''}
@@ -3232,7 +3343,7 @@ export function ProjectCanvasView({
               {createPortal(projectMenu, projectMenuSlot)}
               {createPortal(
                 <>
-                  {(worktreeSections.length > 0 || searchQuery) && (
+                  {(canvasRowCount > 0 || searchQuery) && (
                     <div className="relative w-64">
                       <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground" />
                       <Input
@@ -3324,7 +3435,7 @@ export function ProjectCanvasView({
                   )}
                   {/* Mobile: magnifier icon inline with badges */}
                   {isMobile &&
-                    (worktreeSections.length > 0 || searchQuery) &&
+                    (canvasRowCount > 0 || searchQuery) &&
                     !isMobileSearchOpen && (
                       <Button
                         variant="ghost"
@@ -3341,7 +3452,7 @@ export function ProjectCanvasView({
                     )}
                 </div>
               </div>
-              {(worktreeSections.length > 0 || searchQuery) && (
+              {(canvasRowCount > 0 || searchQuery) && (
                 <>
                   {/* Desktop: inline search bar */}
                   {!isMobile && (
@@ -3505,9 +3616,9 @@ export function ProjectCanvasView({
 
         {/* Canvas View */}
         <div
-          className={`flex-1 pb-16 ${worktreeSections.length === 0 && !searchQuery ? '' : 'px-2 pt-2 md:px-4'}`}
+          className={`flex-1 pb-16 ${canvasRowCount === 0 && !searchQuery ? '' : 'px-2 pt-2 md:px-4'}`}
         >
-          {worktreeSections.length === 0 ? (
+          {canvasRowCount === 0 ? (
             searchQuery ? (
               <div className="flex h-full items-center justify-center text-muted-foreground">
                 No {activeFilterLabel.toLowerCase()} worktrees or sessions match
@@ -3526,6 +3637,7 @@ export function ProjectCanvasView({
             )
           ) : (
             <div
+              data-testid="canvas-worktree-list"
               className={cn(
                 'group/canvas-list flex flex-col',
                 // Keep row columns aligned, but drop a column when no row uses it.
@@ -3537,54 +3649,13 @@ export function ProjectCanvasView({
               onDragEnd={handleNativeCanvasDragEnd}
             >
               {(() => {
-                let previousServerId: string | null = null
-                let previousStateGroup: string | null = null
-                return worktreeSections.map(section => {
+                const renderCanvasSection = (
+                  section: WorktreeSection,
+                  stateGroup: string,
+                  groupHeader: React.ReactNode
+                ) => {
                   const currentIndex = cardIndex++
                   const planQueue = planQueueSummaries[section.worktree.id]
-                  const rowState =
-                    canvasRowStateById.get(section.worktree.id) ?? 'idle'
-                  const serverId = groupByServer
-                    ? sectionServerId(section)
-                    : null
-                  const stateGroup = rowStateGroupKey(section, rowState)
-                  const serverHeader =
-                    serverId && serverId !== previousServerId ? (
-                      <CanvasServerGroupHeader
-                        key={`server-group-${serverId}`}
-                        serverId={serverId}
-                        label={serverTagName(
-                          projectsById.get(section.worktree.project_id) ??
-                            project
-                        )}
-                        count={serverGroupCounts.get(serverId) ?? 0}
-                        previousServerId={
-                          serverGroupIds[
-                            serverGroupIds.indexOf(serverId) - 1
-                          ] ?? null
-                        }
-                        nextServerId={
-                          serverGroupIds[
-                            serverGroupIds.indexOf(serverId) + 1
-                          ] ?? null
-                        }
-                        showMoveButtons={serverGroupIds.length > 1}
-                        onMove={moveCanvasServerGroup}
-                      />
-                    ) : null
-                  const groupHeader =
-                    stateGroup !== previousStateGroup ? (
-                      <>
-                        {serverHeader}
-                        <ListGroupHeader
-                          key={`group-${stateGroup}`}
-                          label={CANVAS_ROW_STATE_LABELS[rowState]}
-                          count={canvasRowStateCounts.get(stateGroup) ?? 0}
-                        />
-                      </>
-                    ) : null
-                  previousServerId = serverId
-                  previousStateGroup = stateGroup
                   const isReorderDisabled =
                     !canvasReorderEnabled ||
                     reorderWorktrees.isPending ||
@@ -3681,6 +3752,8 @@ export function ProjectCanvasView({
                                 ? newWorktreeFromBranch
                                 : undefined
                             }
+                            groups={canvasRowGroups}
+                            onMoveToGroup={handleMoveWorktreeToGroup}
                             onResolveConflicts={handleCanvasResolveConflicts}
                             disableTextSelection={disableWorktreeTextSelection}
                           />
@@ -3714,6 +3787,90 @@ export function ProjectCanvasView({
                       </SortableCanvasWorktreeSection>
                     </Fragment>
                   )
+                }
+                if (groupedCanvas) {
+                  return groupedCanvas.items.map(item => {
+                    if (item.kind === 'row') {
+                      const rowState =
+                        canvasRowStateById.get(item.section.worktree.id) ??
+                        'idle'
+                      return renderCanvasSection(
+                        item.section,
+                        rowStateGroupKey(item.section, rowState),
+                        null
+                      )
+                    }
+                    const memberStates = item.memberIds.map(id =>
+                      canvasRowStateById.get(id)
+                    )
+                    return (
+                      <CanvasWorktreeGroupHeader
+                        key={`group-${item.collapseKey}`}
+                        projectId={projectId}
+                        groupId={item.group?.id ?? null}
+                        name={item.group?.name ?? 'Ungrouped'}
+                        collapseKey={item.collapseKey}
+                        isCollapsed={item.isCollapsed}
+                        count={item.memberIds.length}
+                        status={
+                          memberStates.includes('waiting')
+                            ? 'waiting'
+                            : memberStates.includes('running')
+                              ? 'running'
+                              : null
+                        }
+                        compact={isMobile}
+                      />
+                    )
+                  })
+                }
+                let previousServerId: string | null = null
+                let previousStateGroup: string | null = null
+                return worktreeSections.map(section => {
+                  const rowState =
+                    canvasRowStateById.get(section.worktree.id) ?? 'idle'
+                  const serverId = groupByServer
+                    ? sectionServerId(section)
+                    : null
+                  const stateGroup = rowStateGroupKey(section, rowState)
+                  const serverHeader =
+                    serverId && serverId !== previousServerId ? (
+                      <CanvasServerGroupHeader
+                        key={`server-group-${serverId}`}
+                        serverId={serverId}
+                        label={serverTagName(
+                          projectsById.get(section.worktree.project_id) ??
+                            project
+                        )}
+                        count={serverGroupCounts.get(serverId) ?? 0}
+                        previousServerId={
+                          serverGroupIds[
+                            serverGroupIds.indexOf(serverId) - 1
+                          ] ?? null
+                        }
+                        nextServerId={
+                          serverGroupIds[
+                            serverGroupIds.indexOf(serverId) + 1
+                          ] ?? null
+                        }
+                        showMoveButtons={serverGroupIds.length > 1}
+                        onMove={moveCanvasServerGroup}
+                      />
+                    ) : null
+                  const groupHeader =
+                    stateGroup !== previousStateGroup ? (
+                      <>
+                        {serverHeader}
+                        <ListGroupHeader
+                          key={`group-${stateGroup}`}
+                          label={CANVAS_ROW_STATE_LABELS[rowState]}
+                          count={canvasRowStateCounts.get(stateGroup) ?? 0}
+                        />
+                      </>
+                    ) : null
+                  previousServerId = serverId
+                  previousStateGroup = stateGroup
+                  return renderCanvasSection(section, stateGroup, groupHeader)
                 })
               })()}
             </div>
