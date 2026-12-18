@@ -11,7 +11,7 @@
 - Register ownership at adapter boundaries so path-only commands and remote assets route through the correct server.
 - Keep ownership visible in multi-source UI and test duplicate display names.
 - Return one ID form per server on every transport path (ID-routed, path-routed, explicit server). Mixed scoped/raw IDs make valid resources look missing.
-- Path routing matches only exact registered worktree/project paths. A command whose arguments cannot name their owner (file paths, job ids, mixed-server batches) needs a `COMMAND_OWNERS` entry in `src/lib/server-command-routing.ts`; callers then send the owning id or use `invokeForOptionalServer`. `server-command-routing.dispatch.test.ts` fails when a dispatch command is missing one.
+- Path routing matches only exact registered worktree/project paths. A command whose arguments cannot name their owner (file paths, job ids, mixed-server batches) needs a `COMMAND_OWNERS` entry in `src/lib/server-command-routing.ts`; callers then send the owning id or use `invokeForOptionalServer`. `server-command-routing.dispatch.test.ts` fails when a dispatch command is missing one. Every direct `invoke` with a repository path must also send its owner id (`server-command-routing.callers.test.ts` enforces it).
 - Do not persist temporary session context under a broader worktree or project identity.
 
 ## Keep multi-server behavior at the correct boundary
@@ -128,7 +128,7 @@
 ## Keep giant async dispatchers small
 
 - `dispatch_command` and Jean MCP `run_tool` already use most of a debug worker stack. Add new command groups as a separate async fn called through `Box::pin`, never as new inline arms.
-- Test Jean MCP changes against an isolated debug `jean-server` (own `JEAN_DATA_DIR`, port and temporary `HOME` with linked CLI credentials), so the global CLI MCP configs and the user's servers are not touched.
+- Never start a Jean binary (`jean-server`, `jean --headless`, smoke tests, release steps) with the real `HOME` or data dir: at startup it writes its MCP entry into every CLI config under `HOME` (a `prod` build replaces the user's `jean` entry) and takes over the data dir's MCP socket. Use an own `JEAN_DATA_DIR`, port and temporary `HOME` (link CLI credentials when a test needs them).
 
 ## Backend-created sessions need an explicit mode
 
@@ -147,3 +147,17 @@
 - Use `Button size="icon-xs"`/`"icon-sm"` instead of overriding `size="icon"` with `h-6 w-6`/`h-7 w-7`.
 - Use `Empty` for empty states.
 - Take status colours only from tokens (`success`, `warning`, `info`, `destructive`, `muted-foreground`). Raw palette colours are for brand conventions only.
+
+## Size dialog bodies for macOS WebKit
+
+- `DialogContent` and `AlertDialogContent` are `flex flex-col h-fit`. Inside a dialog without a fixed height, give the scroll body `min-h-0 flex-auto`, never `flex-1`: macOS WebKit collapses a `flex-1` (basis 0%) body to zero height, so the dialog shows only its header (issues #952, #972). `flex-1` is safe only when the dialog has an explicit height (for example `h-[85vh]`).
+
+## Measure before you fix performance
+
+- Reproduce and time a slow path (browser probe or WS bench against a server) before you change code; revert fixes that an A/B does not prove.
+- Every WebSocket command already runs in its own goroutine (`internal/server/ws.go`; only the few `orderedCommands` run one after another). A blocking call inside a command does not starve other commands.
+- Load on-demand UI with `lazyWithPreload`. Plain `React.lazy` suspends on first render even when the chunk is loaded, and React holds the reveal for about 300 ms.
+
+## Desktop page origin
+
+- The desktop page's localStorage (remote hosts, themes, client settings) belongs to its origin, `tauri://localhost`. Never change the main window's scheme or host: users lose those settings.

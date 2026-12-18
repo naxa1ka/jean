@@ -31,11 +31,6 @@ import {
 } from '@/services/projects'
 import { useProjectsStore } from '@/store/projects-store'
 import { Separator } from '@/components/ui/separator'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useIsTouchDevice } from '@/hooks/use-touch-device'
 import {
@@ -373,7 +368,7 @@ function RootDropZone({ isOver }: { isOver: boolean }) {
         isOver ? 'border-primary/50 bg-primary/5' : 'border-muted-foreground/25'
       )}
     >
-      <span className="text-2xs text-muted-foreground/50 select-none">
+      <span className="text-2xs text-muted-foreground select-none">
         Drop here to move to root level
       </span>
     </div>
@@ -391,7 +386,6 @@ export function ProjectTree({
   const createFolder = useCreateFolder()
   const expandFolder = useProjectsStore(state => state.expandFolder)
   const expandedFolderIds = useProjectsStore(state => state.expandedFolderIds)
-  const expandedProjectIds = useProjectsStore(state => state.expandedProjectIds)
   const expandAllFolders = useProjectsStore(state => state.expandAllFolders)
   const collapseAllFolders = useProjectsStore(state => state.collapseAllFolders)
   const setProjectsExpanded = useProjectsStore(
@@ -404,9 +398,16 @@ export function ProjectTree({
   const [overFolderId, setOverFolderId] = useState<string | null>(null)
   const [isOverRoot, setIsOverRoot] = useState(false)
   const [insertBeforeId, setInsertBeforeId] = useState<string | null>(null)
-  const [foldersSectionCollapsed, setFoldersSectionCollapsed] = useState(false)
-  const [collapsedProjectSectionIds, setCollapsedProjectSectionIds] = useState(
-    () => new Set<string>()
+  const sidebarSectionCollapsed = useProjectsStore(
+    state => state.sidebarSectionCollapsed
+  )
+  const setSidebarSectionCollapsed = useProjectsStore(
+    state => state.setSidebarSectionCollapsed
+  )
+  const foldersSectionCollapsed = sidebarSectionCollapsed.folders ?? false
+  const setFoldersSectionCollapsed = useCallback(
+    (collapsed: boolean) => setSidebarSectionCollapsed('folders', collapsed),
+    [setSidebarSectionCollapsed]
   )
   const [offerNewFolder, setOfferNewFolder] = useState(false)
   const foldersSectionRef = useRef<HTMLDivElement>(null)
@@ -462,16 +463,9 @@ export function ProjectTree({
     )
   }, [])
   const setProjectSectionCollapsed = useCallback(
-    (sectionId: string, collapsed: boolean) => {
-      setCollapsedProjectSectionIds(current => {
-        if (current.has(sectionId) === collapsed) return current
-        const next = new Set(current)
-        if (collapsed) next.add(sectionId)
-        else next.delete(sectionId)
-        return next
-      })
-    },
-    []
+    (sectionId: string, collapsed: boolean) =>
+      setSidebarSectionCollapsed(`projects:${sectionId}`, collapsed),
+    [setSidebarSectionCollapsed]
   )
   const clearDragState = useCallback(() => {
     setActiveId(null)
@@ -837,7 +831,7 @@ export function ProjectTree({
                 <button
                   type="button"
                   className={SECTION_TOGGLE_CLASS}
-                  onClick={() => setFoldersSectionCollapsed(value => !value)}
+                  onClick={() => setFoldersSectionCollapsed(showFolders)}
                   aria-label={showFolders ? 'Hide folders' : 'Show folders'}
                   aria-expanded={showFolders}
                 >
@@ -868,11 +862,7 @@ export function ProjectTree({
         )}
         {projectSections.map(section => {
           const sectionProjectIds = section.projects.map(item => item.id)
-          const areAllProjectsExpanded = section.projects.every(item =>
-            expandedProjectIds.has(item.id)
-          )
-          const actionLabel = areAllProjectsExpanded ? 'Collapse' : 'Expand'
-          const showSection = !collapsedProjectSectionIds.has(section.id)
+          const showSection = !sidebarSectionCollapsed[`projects:${section.id}`]
 
           return (
             <div key={section.id}>
@@ -905,28 +895,21 @@ export function ProjectTree({
                         serverName={section.title}
                       />
                     )}
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          className={SECTION_TOGGLE_CLASS}
-                          onClick={() =>
-                            setProjectsExpanded(
-                              sectionProjectIds,
-                              !areAllProjectsExpanded
-                            )
-                          }
-                          aria-label={
-                            section.title === 'Projects'
-                              ? `${actionLabel} all projects`
-                              : `${actionLabel} all projects on ${section.title}`
-                          }
-                        >
-                          <DisclosureChevron open={areAllProjectsExpanded} />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>{actionLabel} all</TooltipContent>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className={SECTION_TOGGLE_CLASS}
+                      onClick={() =>
+                        setProjectSectionCollapsed(section.id, showSection)
+                      }
+                      aria-label={
+                        section.title === 'Projects'
+                          ? `${showSection ? 'Hide' : 'Show'} projects`
+                          : `${showSection ? 'Hide' : 'Show'} projects on ${section.title}`
+                      }
+                      aria-expanded={showSection}
+                    >
+                      <DisclosureChevron open={showSection} />
+                    </button>
                   </div>
                 </div>
               </SectionHeaderContextMenu>

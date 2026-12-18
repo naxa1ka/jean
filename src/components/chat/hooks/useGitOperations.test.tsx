@@ -26,6 +26,10 @@ const mocks = vi.hoisted(() => ({
   saveWorktreePr: vi.fn(),
 }))
 
+vi.mock('@/lib/server-reachability', () => ({
+  blockWhileOffline: () => false,
+}))
+
 vi.mock('@/lib/transport', () => ({
   invoke: mocks.invoke,
   listen: mocks.listen,
@@ -348,7 +352,7 @@ describe('useGitOperations conflict resolution', () => {
 
     expect(mocks.invoke).toHaveBeenCalledWith(
       'cancel_create_pr_with_ai_content',
-      { worktreePath: '/repo/worktree' }
+      { worktreeId: 'wt-1', worktreePath: '/repo/worktree' }
     )
     expect(mocks.toastInfo).toHaveBeenCalledWith('Cancelling PR creation...', {
       id: 'toast-1',

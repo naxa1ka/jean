@@ -1,7 +1,12 @@
 import { useSyncExternalStore } from 'react'
 import { isNativeApp } from './environment'
-import type { RemoteConnection } from './remote-connections'
-import { WsTransport } from './transport'
+import { hasLocalMachine, isJeanMobileShell } from './mobile-shell'
+import {
+  getLocalJeanVersion,
+  warnRemoteVersionMismatch,
+} from './remote-version'
+import { adoptMachineName, type RemoteConnection } from './remote-connections'
+import { WsTransport, type WsRecoveryHandlers } from './transport'
 import { decorateServerEvent } from './server-command-routing'
 import type { ServerId } from '@/types/server-resource'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
@@ -22,9 +27,30 @@ export interface ServerConnectionSnapshot {
   name: string
   status: ServerConnectionStatus
   lastConnectedAt: number | null
+  /** Online again after a drop, and still loading what changed in the gap. */
+  syncing: boolean
   error: string | null
   appVersion: string | null
   capabilities: Readonly<Record<string, number>>
+}
+
+/**
+ * True when the server's lists can show its data: it is online, or it was
+ * connected and its socket is reconnecting (the phone app drops its sockets
+ * in the background). Lists keep the last data while it reconnects, so they
+ * do not empty and fill again. Actions still check the real status
+ * (`blockWhileOffline`). A request sent now waits for the socket, and times
+ * out if the server stays down.
+ */
+export function showsServerData(
+  snapshot: ServerConnectionSnapshot | undefined
+): boolean {
+  if (!snapshot) return false
+  return (
+    snapshot.status === 'local' ||
+    snapshot.status === 'online' ||
+    (snapshot.status === 'connecting' && snapshot.lastConnectedAt !== null)
+  )
 }
 
 export interface ServerAdapter {
@@ -35,6 +61,8 @@ export interface ServerAdapter {
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>
   listen<T>(event: string, handler: (event: { payload: T }) => void): () => void
   subscribe(callback: () => void): () => void
+  /** Present on adapters that reopen a dropped socket themselves. */
+  onRecovery?(handlers: WsRecoveryHandlers): () => void
   dispose(): void
 }
 
@@ -45,7 +73,11 @@ interface ManagerDependencies {
     args?: Record<string, unknown>
   ) => Promise<unknown>
   createRemote: (connection: RemoteConnection) => ServerAdapter
+  /** Keeps when each server last connected, across app starts. */
+  storage?: Pick<Storage, 'getItem' | 'setItem'>
 }
+
+const LAST_CONNECTED_PREFIX = 'jean-server-last-connected:'
 
 interface ManagedRemote {
   adapter: ServerAdapter
@@ -54,6 +86,11 @@ interface ManagedRemote {
   unsubscribe: () => void
   lastConnectedAt: number | null
   wasConnected: boolean
+  /** The socket was open at some point since this adapter was added. */
+  connectedThisRun: boolean
+  syncing: boolean
+  /** Counts resyncs, so one that ends late does not clear a newer one. */
+  resyncs: number
   externallyManaged: boolean
   compatibility: 'unchecked' | 'legacy' | 'compatible' | 'incompatible'
   capabilities: ServerCapabilitiesEnvelope | null
@@ -69,8 +106,8 @@ async function invokeLocalCore(
   command: string,
   args?: Record<string, unknown>
 ): Promise<unknown> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return invoke('dispatch_core_command', { command, args: args ?? {} })
+  const { nativeInvoke } = await import('./native-bridge')
+  return nativeInvoke(command, args)
 }
 
 function createRemoteAdapter(connection: RemoteConnection): ServerAdapter {
@@ -86,6 +123,7 @@ const defaultDependencies: ManagerDependencies = {
   isNative: () => isNativeApp(),
   invokeLocal: invokeLocalCore,
   createRemote: createRemoteAdapter,
+  storage: typeof window === 'undefined' ? undefined : window.localStorage,
 }
 
 export class ServerConnectionManager {
@@ -93,7 +131,9 @@ export class ServerConnectionManager {
   private readonly subscribers = new Set<() => void>()
   private snapshot: ReadonlyMap<ServerId, ServerConnectionSnapshot> = new Map()
   private readonly listenerRefreshers = new Set<() => void>()
-  private readonly reconnectListeners = new Set<(serverId: ServerId) => void>()
+  private readonly reconnectListeners = new Set<
+    (serverId: ServerId) => Promise<void> | void
+  >()
 
   constructor(private readonly dependencies = defaultDependencies) {}
 
@@ -114,6 +154,8 @@ export class ServerConnectionManager {
     for (const [serverId, managed] of this.remotes) {
       const connection = enabled.get(serverId)
       if (connection && managed.signature === this.signature(connection)) {
+        // A rename keeps the socket; only the label changes.
+        managed.connection = connection
         enabled.delete(serverId)
         continue
       }
@@ -132,26 +174,52 @@ export class ServerConnectionManager {
         signature: this.signature(connection),
         connection,
         unsubscribe: () => undefined,
-        lastConnectedAt: adapter.connected ? Date.now() : null,
+        // A server this device reached in an earlier run counts as connected
+        // before: its cached lists stay visible while the socket connects.
+        lastConnectedAt: adapter.connected
+          ? Date.now()
+          : this.loadLastConnected(connection.id),
         wasConnected: adapter.connected,
+        connectedThisRun: adapter.connected,
+        syncing: false,
+        resyncs: 0,
         externallyManaged,
         compatibility: 'unchecked',
         capabilities: null,
         probing: false,
       }
-      managed.unsubscribe = adapter.subscribe(() => {
+      // An adapter that reopens its own socket holds live events while the
+      // listeners resync, so they are not applied to state from before the gap.
+      const unrecover = externallyManaged
+        ? undefined
+        : adapter.onRecovery?.({
+            disconnected: () => undefined,
+            reconnected: () => this.notifyReconnect(connection.id),
+          })
+      const recovers = !!unrecover
+      const unsubscribe = adapter.subscribe(() => {
         // Events sent while the socket was down (chat:done, cache:invalidate)
         // are lost. Tell listeners so they can resync from the server.
         const reconnected =
           adapter.connected &&
           !managed.wasConnected &&
           managed.lastConnectedAt !== null
+        const resyncedByAdapter = recovers && managed.connectedThisRun
         managed.wasConnected = adapter.connected
-        if (adapter.connected) managed.lastConnectedAt = Date.now()
-        if (reconnected) this.notifyReconnect(connection.id)
+        if (adapter.connected) {
+          managed.connectedThisRun = true
+          managed.lastConnectedAt = Date.now()
+          this.saveLastConnected(connection.id, managed.lastConnectedAt)
+        }
+        if (reconnected && !resyncedByAdapter)
+          void this.notifyReconnect(connection.id)
         this.rebuildSnapshot()
         if (adapter.connected) void this.negotiate(connection.id, managed)
       })
+      managed.unsubscribe = () => {
+        unrecover?.()
+        unsubscribe()
+      }
       this.remotes.set(connection.id, managed)
       if (!externallyManaged) adapter.enableConnect()
       if (adapter.connected) void this.negotiate(connection.id, managed)
@@ -231,20 +299,42 @@ export class ServerConnectionManager {
   }
 
   /** Run after a remote socket reconnects. Events from the gap are lost. */
-  onRemoteReconnect(callback: (serverId: ServerId) => void): () => void {
+  onRemoteReconnect(
+    callback: (serverId: ServerId) => Promise<void> | void
+  ): () => void {
     this.reconnectListeners.add(callback)
     return () => this.reconnectListeners.delete(callback)
   }
 
-  private notifyReconnect(serverId: ServerId): void {
-    for (const callback of this.reconnectListeners) {
-      try {
-        callback(serverId)
-      } catch (error) {
-        console.error(
-          '[ServerConnectionManager] Reconnect listener failed:',
-          error
-        )
+  /** Runs the listeners and marks the server `syncing` until they settle. */
+  private async notifyReconnect(serverId: ServerId): Promise<void> {
+    const managed = this.remotes.get(serverId)
+    const resync = managed ? ++managed.resyncs : 0
+    if (managed) {
+      managed.syncing = true
+      this.rebuildSnapshot()
+    }
+    try {
+      await Promise.all(
+        [...this.reconnectListeners].map(async callback => {
+          try {
+            await callback(serverId)
+          } catch (error) {
+            console.error(
+              '[ServerConnectionManager] Reconnect listener failed:',
+              error
+            )
+          }
+        })
+      )
+    } finally {
+      if (
+        managed &&
+        managed.resyncs === resync &&
+        this.remotes.get(serverId) === managed
+      ) {
+        managed.syncing = false
+        this.rebuildSnapshot()
       }
     }
   }
@@ -272,24 +362,45 @@ export class ServerConnectionManager {
 
   private signature(connection: RemoteConnection): string {
     return JSON.stringify([
-      connection.name,
       connection.url,
       connection.token,
       connection.enabled !== false,
     ])
   }
 
+  private loadLastConnected(serverId: ServerId): number | null {
+    const raw = this.dependencies.storage?.getItem(
+      LAST_CONNECTED_PREFIX + serverId
+    )
+    const at = Number(raw)
+    return raw && Number.isFinite(at) && at > 0 ? at : null
+  }
+
+  private saveLastConnected(serverId: ServerId, at: number): void {
+    try {
+      this.dependencies.storage?.setItem(
+        LAST_CONNECTED_PREFIX + serverId,
+        String(at)
+      )
+    } catch {
+      // Full or blocked storage only loses the cold-start shortcut.
+    }
+  }
+
   private rebuildSnapshot(): void {
     const next = new Map<ServerId, ServerConnectionSnapshot>()
-    next.set(LOCAL_SERVER_ID, {
-      serverId: LOCAL_SERVER_ID,
-      name: 'Local',
-      status: 'local',
-      lastConnectedAt: null,
-      error: null,
-      appVersion: null,
-      capabilities: {},
-    })
+    if (hasLocalMachine()) {
+      next.set(LOCAL_SERVER_ID, {
+        serverId: LOCAL_SERVER_ID,
+        name: 'Local',
+        status: 'local',
+        lastConnectedAt: null,
+        syncing: false,
+        error: null,
+        appVersion: null,
+        capabilities: {},
+      })
+    }
     for (const [serverId, managed] of this.remotes) {
       const error = managed.adapter.authError
       next.set(serverId, {
@@ -304,6 +415,7 @@ export class ServerConnectionManager {
                 ? 'auth-error'
                 : 'connecting',
         lastConnectedAt: managed.lastConnectedAt,
+        syncing: managed.syncing,
         error,
         appVersion: managed.capabilities?.appVersion ?? null,
         capabilities: managed.capabilities?.capabilities ?? {},
@@ -343,6 +455,18 @@ export class ServerConnectionManager {
           apiProtocolMin: value.apiProtocolMin,
           capabilities: value.capabilities ?? {},
           magicPrompts: value.magicPrompts ?? [],
+        }
+        if (value.machineName) {
+          adoptMachineName(serverId, value.machineName)
+        }
+        // The phone app updates through the App Store, so it can stay
+        // behind (or get ahead of) its servers: warn on each connect.
+        if (isJeanMobileShell()) {
+          warnRemoteVersionMismatch(
+            value.appVersion,
+            getLocalJeanVersion(),
+            managed.connection.name
+          )
         }
         managed.compatibility =
           CLIENT_API_PROTOCOL >= value.apiProtocolMin &&

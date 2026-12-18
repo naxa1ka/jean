@@ -1,4 +1,5 @@
 import { getModifierSymbol } from '@/lib/platform'
+import { labelPillStyle } from '@/lib/label-colors'
 import {
   GitBranch,
   GitBranchPlus,
@@ -29,7 +30,6 @@ import { ItemSelectCheckbox } from './ItemSelectCheckbox'
 import { ContextLinkBadge } from './ContextLinkBadge'
 import type { ContextLinkMatch } from '@/hooks/useContextLinkUsage'
 import { isNewIssue } from '@/services/github'
-import { formatRelative } from '@/lib/relative-time'
 import type {
   GitHubIssue,
   GitHubLabel,
@@ -38,61 +38,63 @@ import type {
   RepositoryAdvisory,
 } from '@/types/github'
 import type { TabId, Tab } from './new-worktree-tabs'
-
-// Re-export TABS for use in SessionTabBar
-export { TABS } from './new-worktree-tabs'
+import {
+  AuthorAvatar,
+  ROW_ACTION_BUTTON,
+  RowActions,
+  RowAge,
+  RowNumber,
+  compactRowClass,
+  ROW_TYPE_ICON,
+  githubAvatarUrl,
+  revealOnRowHover,
+} from './compact-list'
 
 export function SessionTabBar({
   activeTab,
   onTabChange,
   tabs,
+  counts,
 }: {
   activeTab: TabId
   onTabChange: (tab: TabId) => void
   tabs: Tab[]
+  counts?: Partial<Record<TabId, number>>
 }) {
   return (
-    <div className="flex overflow-x-auto border-b border-border scrollbar-hide">
-      {tabs.map(tab => (
-        <button
-          type="button"
-          key={tab.id}
-          onClick={() => onTabChange(tab.id)}
-          tabIndex={-1}
-          className={cn(
-            'flex-1 px-4 py-2 text-sm font-medium transition-colors',
-            'flex items-center justify-center gap-1.5',
-            'hover:bg-accent focus:outline-none',
-            'border-b-2',
-            activeTab === tab.id
-              ? 'border-primary text-foreground'
-              : 'border-transparent text-muted-foreground'
-          )}
-        >
-          <tab.icon className="h-4 w-4" />
-          <span className="text-xs sm:text-sm">{tab.label}</span>
-          <Kbd modHint className="ml-0.5">
-            {getModifierSymbol()}+{tab.key}
-          </Kbd>
-        </button>
-      ))}
+    <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-hide">
+      {tabs.map(tab => {
+        const count = counts?.[tab.id]
+        return (
+          <button
+            type="button"
+            key={tab.id}
+            onClick={() => onTabChange(tab.id)}
+            tabIndex={-1}
+            aria-pressed={activeTab === tab.id}
+            className={cn(
+              'flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-colors focus:outline-none',
+              activeTab === tab.id
+                ? 'bg-muted text-foreground'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+            )}
+          >
+            <tab.icon className="size-3.5" />
+            {tab.label}
+            {count !== undefined && (
+              <span className="tabular-nums text-muted-foreground">
+                {count}
+              </span>
+            )}
+            <Kbd modHint>
+              {getModifierSymbol()}+{tab.key}
+            </Kbd>
+          </button>
+        )
+      })}
     </div>
   )
 }
-
-/** GitHub-style list row wrapper shared by issue and PR rows. */
-export const githubRowClass = (
-  isSelected: boolean,
-  isChecked: boolean,
-  busy: boolean
-) =>
-  cn(
-    'group w-full flex items-start gap-2.5 px-4 py-2 text-left transition-colors cursor-pointer border-b border-border/60 last:border-b-0',
-    'hover:bg-accent/60',
-    isSelected && 'bg-accent',
-    isChecked && !isSelected && 'bg-accent/50',
-    busy && 'opacity-50 cursor-not-allowed'
-  )
 
 function LabelPills({
   labels,
@@ -101,56 +103,65 @@ function LabelPills({
   labels: GitHubLabel[]
   onLabelClick?: (label: string) => void
 }) {
-  return labels.map(label => (
-    <button
-      type="button"
-      key={label.name}
-      tabIndex={-1}
-      onClick={e => {
-        e.stopPropagation()
-        onLabelClick?.(label.name)
-      }}
-      className="shrink-0 rounded-full px-2 py-px text-2xs font-medium leading-4"
-      style={{
-        backgroundColor: `#${label.color}26`,
-        color: `#${label.color}`,
-        border: `1px solid #${label.color}66`,
-      }}
-    >
-      {label.name}
-    </button>
-  ))
+  if (labels.length === 0) return null
+  return (
+    <span className="hidden min-w-0 shrink items-center gap-1 overflow-hidden sm:flex">
+      {labels.map(label => (
+        <button
+          type="button"
+          key={label.name}
+          tabIndex={-1}
+          onClick={e => {
+            e.stopPropagation()
+            onLabelClick?.(label.name)
+          }}
+          className="shrink-0 rounded-full px-1.5 text-2xs font-medium leading-4"
+          style={labelPillStyle(label.color)}
+        >
+          {label.name}
+        </button>
+      ))}
+    </span>
+  )
 }
 
-/** "owner/name #123 opened 3d ago by octocat" */
-function OpenedMeta({
-  number,
-  createdAt,
-  author,
-  source,
-}: {
-  number: number
-  createdAt: string
-  author?: string
-  source?: string
-}) {
-  const time = Date.parse(createdAt)
+/** Title button shared by issue and PR rows (the row itself handles the click). */
+function RowTitle({ title, disabled }: { title: string; disabled: boolean }) {
   return (
-    <>
-      {source && (
-        <>
-          <span className="text-foreground/70">{source}</span>{' '}
-        </>
-      )}
-      #{number}
-      {!Number.isNaN(time) && ` opened ${formatRelative(time / 1000)}`}
-      {author && (
-        <>
-          {' by '}
-          <span className="text-foreground/70">{author}</span>
-        </>
-      )}
-    </>
+    <button
+      type="button"
+      disabled={disabled}
+      title={title}
+      className="min-w-0 truncate text-left font-medium hover:text-primary focus:outline-none disabled:cursor-not-allowed"
+    >
+      {title}
+    </button>
+  )
+}
+
+function RowSource({ repo }: { repo?: string }) {
+  if (!repo) return null
+  return (
+    <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+      {repo}
+    </span>
+  )
+}
+
+/** Author avatar; only GitHub logins resolve to a GitHub avatar image. */
+function RowAuthor({
+  login,
+  githubAvatars,
+}: {
+  login?: string
+  githubAvatars: boolean
+}) {
+  if (!login) return null
+  return (
+    <AuthorAvatar
+      login={login}
+      src={githubAvatars ? githubAvatarUrl(login) : undefined}
+    />
   )
 }
 
@@ -160,6 +171,8 @@ export interface IssueItemProps {
   isSelected: boolean
   isCreating: boolean
   contextMatches?: ContextLinkMatch[]
+  /** Matches in this worktree show only the session name */
+  currentWorktreeId?: string
   isChecked?: boolean
   onCheckedChange?: (checked: boolean) => void
   onMouseEnter: () => void
@@ -168,6 +181,8 @@ export interface IssueItemProps {
   onPreview: () => void
   onLabelClick?: (label: string) => void
   showSource?: boolean
+  /** Author logins are GitHub logins (GitLab logins have no GitHub avatar) */
+  githubAvatars?: boolean
 }
 
 export function IssueItem({
@@ -176,6 +191,7 @@ export function IssueItem({
   isSelected,
   isCreating,
   contextMatches,
+  currentWorktreeId,
   isChecked = false,
   onCheckedChange,
   onMouseEnter,
@@ -184,6 +200,7 @@ export function IssueItem({
   onPreview,
   onLabelClick,
   showSource = false,
+  githubAvatars = true,
 }: IssueItemProps) {
   return (
     // react-doctor-disable-next-line react-doctor/no-static-element-interactions -- pointer mirror of the parent modal's arrow/Enter list navigation (useNewWorktreeKeyboard/useLoadContextKeyboard)
@@ -191,7 +208,7 @@ export function IssueItem({
       data-item-index={index}
       onMouseEnter={onMouseEnter}
       onClick={e => !isCreating && onClick(e.metaKey || e.ctrlKey)}
-      className={githubRowClass(isSelected, isChecked, isCreating)}
+      className={compactRowClass(isSelected, isChecked, isCreating)}
     >
       {onCheckedChange && (
         <ItemSelectCheckbox
@@ -201,50 +218,35 @@ export function IssueItem({
             showSource && issue.repo ? ` from ${issue.repo}` : ''
           }`}
           onCheckedChange={onCheckedChange}
+          className={revealOnRowHover(isChecked || isSelected)}
         />
       )}
       {isCreating ? (
-        <Loader2 className="h-4 w-4 mt-0.5 animate-spin text-muted-foreground flex-shrink-0" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
       ) : (
         <CircleDot
           className={cn(
-            'h-4 w-4 mt-0.5 flex-shrink-0',
-            issue.state === 'OPEN'
-              ? 'text-success'
-              : 'text-purple-600 dark:text-purple-400'
+            ROW_TYPE_ICON,
+            issue.state === 'OPEN' ? 'text-success' : 'text-merged'
           )}
         />
       )}
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-          <button
-            type="button"
-            disabled={isCreating}
-            className="min-w-0 text-left text-sm font-semibold leading-5 hover:text-primary focus:outline-none disabled:cursor-not-allowed"
-          >
-            {issue.title}
-          </button>
-          {isNewIssue(issue.created_at) && (
-            <span className="shrink-0 rounded-full bg-success/10 px-1.5 py-px text-2xs font-medium text-success border border-success/20">
-              New
-            </span>
-          )}
-          <LabelPills labels={issue.labels ?? []} onLabelClick={onLabelClick} />
-        </div>
-        <div className="mt-0.5 text-xs text-muted-foreground truncate">
-          <OpenedMeta
-            number={issue.number}
-            createdAt={issue.created_at}
-            author={issue.author?.login}
-            source={showSource ? issue.repo : undefined}
-          />
-        </div>
-      </div>
-      <ContextLinkBadge matches={contextMatches} />
-      <div
-        className="shrink-0 flex items-center gap-1 self-center"
-        onClick={e => e.stopPropagation()}
-      >
+      <RowNumber>#{issue.number}</RowNumber>
+      <RowAuthor login={issue.author?.login} githubAvatars={githubAvatars} />
+      {showSource && <RowSource repo={issue.repo} />}
+      <RowTitle title={issue.title} disabled={isCreating} />
+      {isNewIssue(issue.created_at) && (
+        <span className="shrink-0 rounded-full border border-success/20 bg-success/10 px-1.5 text-2xs font-medium leading-4 text-success">
+          New
+        </span>
+      )}
+      <LabelPills labels={issue.labels ?? []} onLabelClick={onLabelClick} />
+      <span className="flex-1" />
+      <ContextLinkBadge
+        matches={contextMatches}
+        currentWorktreeId={currentWorktreeId}
+      />
+      <RowActions shown={isSelected}>
         <ItemActions
           label="Issue"
           previewLabel="Preview issue"
@@ -253,7 +255,8 @@ export function IssueItem({
           onPreview={onPreview}
           onInvestigate={onInvestigate}
         />
-      </div>
+      </RowActions>
+      <RowAge date={issue.created_at} />
     </div>
   )
 }
@@ -264,6 +267,8 @@ export interface PRItemProps {
   isSelected: boolean
   isCreating: boolean
   contextMatches?: ContextLinkMatch[]
+  /** Matches in this worktree show only the session name */
+  currentWorktreeId?: string
   isStacking?: boolean
   isChecked?: boolean
   onCheckedChange?: (checked: boolean) => void
@@ -274,6 +279,8 @@ export interface PRItemProps {
   onPreview: () => void
   onLabelClick?: (label: string) => void
   showSource?: boolean
+  /** Author logins are GitHub logins (GitLab logins have no GitHub avatar) */
+  githubAvatars?: boolean
 }
 
 export function PRItem({
@@ -282,6 +289,7 @@ export function PRItem({
   isSelected,
   isCreating,
   contextMatches,
+  currentWorktreeId,
   isStacking = false,
   isChecked = false,
   onCheckedChange,
@@ -292,6 +300,7 @@ export function PRItem({
   onPreview,
   onLabelClick,
   showSource = false,
+  githubAvatars = true,
 }: PRItemProps) {
   const busy = isCreating || isStacking
   return (
@@ -300,7 +309,7 @@ export function PRItem({
       data-item-index={index}
       onMouseEnter={onMouseEnter}
       onClick={e => !busy && onClick(e.metaKey || e.ctrlKey)}
-      className={githubRowClass(isSelected, isChecked, busy)}
+      className={compactRowClass(isSelected, isChecked, busy)}
     >
       {onCheckedChange && (
         <ItemSelectCheckbox
@@ -310,54 +319,41 @@ export function PRItem({
             showSource && pr.repo ? ` from ${pr.repo}` : ''
           }`}
           onCheckedChange={onCheckedChange}
+          className={revealOnRowHover(isChecked || isSelected)}
         />
       )}
       {busy ? (
-        <Loader2 className="h-4 w-4 mt-0.5 animate-spin text-muted-foreground flex-shrink-0" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
       ) : (
         <GitPullRequest
           className={cn(
-            'h-4 w-4 mt-0.5 flex-shrink-0',
+            ROW_TYPE_ICON,
             pr.isDraft
               ? 'text-muted-foreground'
               : pr.state === 'OPEN'
                 ? 'text-success'
                 : pr.state === 'MERGED'
-                  ? 'text-purple-600 dark:text-purple-400'
+                  ? 'text-merged'
                   : 'text-destructive'
           )}
         />
       )}
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-          <button
-            type="button"
-            disabled={busy}
-            className="min-w-0 text-left text-sm font-semibold leading-5 hover:text-primary focus:outline-none disabled:cursor-not-allowed"
-          >
-            {pr.title}
-          </button>
-          {pr.isDraft && (
-            <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-2xs font-medium text-muted-foreground">
-              Draft
-            </span>
-          )}
-          <LabelPills labels={pr.labels ?? []} onLabelClick={onLabelClick} />
-        </div>
-        <div className="mt-0.5 text-xs text-muted-foreground truncate">
-          <OpenedMeta
-            number={pr.number}
-            createdAt={pr.created_at}
-            author={pr.author?.login}
-            source={showSource ? pr.repo : undefined}
-          />
-        </div>
-      </div>
-      <ContextLinkBadge matches={contextMatches} />
-      <div
-        className="shrink-0 flex items-center gap-1 self-center"
-        onClick={e => e.stopPropagation()}
-      >
+      <RowNumber>#{pr.number}</RowNumber>
+      <RowAuthor login={pr.author?.login} githubAvatars={githubAvatars} />
+      {showSource && <RowSource repo={pr.repo} />}
+      <RowTitle title={pr.title} disabled={busy} />
+      {pr.isDraft && (
+        <span className="hidden shrink-0 rounded-full border border-border px-1.5 text-2xs font-medium leading-4 text-muted-foreground sm:inline">
+          Draft
+        </span>
+      )}
+      <LabelPills labels={pr.labels ?? []} onLabelClick={onLabelClick} />
+      <span className="flex-1" />
+      <ContextLinkBadge
+        matches={contextMatches}
+        currentWorktreeId={currentWorktreeId}
+      />
+      <RowActions shown={isSelected}>
         <ItemActions
           label="PR"
           previewLabel="Preview PR"
@@ -377,12 +373,12 @@ export function PRItem({
                 }}
                 disabled={busy}
                 aria-label={`New worktree based on ${pr.headRefName}`}
-                className="inline-flex h-6 w-6 items-center justify-center rounded px-1 text-foreground/80 transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
+                className={ROW_ACTION_BUTTON}
               >
                 {isStacking ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin" />
                 ) : (
-                  <GitBranchPlus className="h-3.5 w-3.5" />
+                  <GitBranchPlus className="size-3.5" />
                 )}
               </button>
             </TooltipTrigger>
@@ -391,7 +387,11 @@ export function PRItem({
             </TooltipContent>
           </Tooltip>
         )}
-      </div>
+      </RowActions>
+      <span className="hidden w-44 shrink-0 truncate text-right text-xs text-muted-foreground/70 lg:inline">
+        {pr.headRefName}
+      </span>
+      <RowAge date={pr.created_at} />
     </div>
   )
 }
@@ -419,28 +419,23 @@ export function BranchItem({
     <div
       data-item-index={index}
       onMouseEnter={onMouseEnter}
-      className={cn(
-        'group w-full flex items-center gap-3 px-3 py-2.5 sm:py-2 text-left transition-colors',
-        'hover:bg-accent',
-        isSelected && 'bg-accent',
-        isCreating && 'opacity-50'
-      )}
+      className={compactRowClass(isSelected, false, isCreating)}
     >
       {isCreating ? (
-        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground flex-shrink-0" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
       ) : (
-        <GitBranch className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+        <GitBranch className={cn(ROW_TYPE_ICON, 'text-muted-foreground')} />
       )}
       <button
         type="button"
         onClick={e => onClick(e.metaKey || e.ctrlKey)}
         disabled={isCreating}
-        className="flex-1 min-w-0 text-left focus:outline-none disabled:cursor-not-allowed"
+        className="h-full min-w-0 flex-1 truncate text-left focus:outline-none disabled:cursor-not-allowed"
       >
-        <span className="text-sm truncate">{branch}</span>
+        {branch}
       </button>
       {remote && (
-        <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-2xs font-medium text-muted-foreground">
+        <span className="shrink-0 rounded-full border border-border px-1.5 text-2xs font-medium leading-4 text-muted-foreground">
           {remote}
         </span>
       )}
@@ -463,7 +458,7 @@ export function SeverityBadge({ severity }: { severity: string }) {
   return (
     <span
       className={cn(
-        'shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-medium border',
+        'shrink-0 rounded-full border px-1.5 text-2xs font-medium leading-4',
         SEVERITY_COLORS[severity.toLowerCase()] ??
           'bg-muted text-muted-foreground border-border'
       )}
@@ -500,9 +495,9 @@ function ItemActions({
             e.stopPropagation()
             onPreview()
           }}
-          className="inline-flex h-6 w-6 items-center justify-center rounded px-1 text-foreground/80 transition-colors hover:text-foreground hover:bg-muted"
+          className={ROW_ACTION_BUTTON}
         >
-          <Eye className="h-3.5 w-3.5" />
+          <Eye className="size-3.5" />
         </button>
       </TooltipTrigger>
       <TooltipContent>
@@ -557,9 +552,9 @@ function ItemActions({
               onInvestigate(e.metaKey || e.ctrlKey)
             }}
             disabled={isCreating}
-            className="inline-flex h-6 w-6 items-center justify-center rounded px-1 text-foreground/80 transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
+            className={ROW_ACTION_BUTTON}
           >
-            <Wand2 className="h-3 w-3 text-current" />
+            <Wand2 className="size-3.5 text-current" />
           </button>
         </TooltipTrigger>
         <TooltipContent>
@@ -577,6 +572,8 @@ export interface SecurityAlertItemProps {
   isSelected: boolean
   isCreating: boolean
   contextMatches?: ContextLinkMatch[]
+  /** Matches in this worktree show only the session name */
+  currentWorktreeId?: string
   isChecked?: boolean
   onCheckedChange?: (checked: boolean) => void
   onMouseEnter: () => void
@@ -591,6 +588,7 @@ export function SecurityAlertItem({
   isSelected,
   isCreating,
   contextMatches,
+  currentWorktreeId,
   isChecked = false,
   onCheckedChange,
   onMouseEnter,
@@ -602,13 +600,7 @@ export function SecurityAlertItem({
     <div
       data-item-index={index}
       onMouseEnter={onMouseEnter}
-      className={cn(
-        'group w-full flex items-start gap-3 px-3 py-2.5 sm:py-2 text-left transition-colors',
-        'hover:bg-accent',
-        isSelected && 'bg-accent',
-        isChecked && !isSelected && 'bg-accent/50',
-        isCreating && 'opacity-50'
-      )}
+      className={compactRowClass(isSelected, isChecked, isCreating)}
     >
       {onCheckedChange && (
         <ItemSelectCheckbox
@@ -616,14 +608,15 @@ export function SecurityAlertItem({
           disabled={isCreating}
           ariaLabel={`Select security alert #${alert.number}`}
           onCheckedChange={onCheckedChange}
+          className={revealOnRowHover(isChecked || isSelected)}
         />
       )}
       {isCreating ? (
-        <Loader2 className="h-4 w-4 mt-0.5 animate-spin text-muted-foreground flex-shrink-0" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
       ) : (
         <Shield
           className={cn(
-            'h-4 w-4 mt-0.5 flex-shrink-0',
+            ROW_TYPE_ICON,
             alert.state === 'open' ? 'text-warning' : 'text-muted-foreground'
           )}
         />
@@ -632,26 +625,24 @@ export function SecurityAlertItem({
         type="button"
         onClick={e => onClick(e.metaKey || e.ctrlKey)}
         disabled={isCreating}
-        className="flex-1 min-w-0 text-left focus:outline-none disabled:cursor-not-allowed"
+        className="flex h-full min-w-0 flex-1 items-center gap-2 text-left focus:outline-none disabled:cursor-not-allowed"
       >
-        <div className="flex items-center gap-2">
-          <SeverityBadge severity={alert.severity} />
-          <span className="text-xs text-muted-foreground">#{alert.number}</span>
-          <span className="text-sm font-medium truncate">
-            {alert.packageName}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-          <span className="text-xs text-muted-foreground truncate">
-            {alert.summary}
-          </span>
-          <span className="text-xs text-muted-foreground/60 shrink-0">
-            {alert.cveId ?? alert.ghsaId}
-          </span>
-        </div>
+        <RowNumber>#{alert.number}</RowNumber>
+        <SeverityBadge severity={alert.severity} />
+        <span className="shrink-0 font-medium">{alert.packageName}</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
+          {alert.summary}
+        </span>
+        <span className="flex-1" />
+        <span className="hidden shrink-0 text-xs text-muted-foreground/70 lg:inline">
+          {alert.cveId ?? alert.ghsaId}
+        </span>
       </button>
-      <ContextLinkBadge matches={contextMatches} />
-      <div className="shrink-0 flex items-center gap-1 self-center">
+      <ContextLinkBadge
+        matches={contextMatches}
+        currentWorktreeId={currentWorktreeId}
+      />
+      <RowActions shown={isSelected}>
         <ItemActions
           label="Alert"
           previewLabel="Preview alert"
@@ -660,7 +651,8 @@ export function SecurityAlertItem({
           onPreview={onPreview}
           onInvestigate={onInvestigate}
         />
-      </div>
+      </RowActions>
+      <RowAge date={alert.createdAt} />
     </div>
   )
 }
@@ -675,6 +667,8 @@ export interface AdvisoryItemProps {
   isSelected: boolean
   isCreating: boolean
   contextMatches?: ContextLinkMatch[]
+  /** Matches in this worktree show only the session name */
+  currentWorktreeId?: string
   isChecked?: boolean
   onCheckedChange?: (checked: boolean) => void
   onMouseEnter: () => void
@@ -689,6 +683,7 @@ export function AdvisoryItem({
   isSelected,
   isCreating,
   contextMatches,
+  currentWorktreeId,
   isChecked = false,
   onCheckedChange,
   onMouseEnter,
@@ -700,13 +695,7 @@ export function AdvisoryItem({
     <div
       data-item-index={index}
       onMouseEnter={onMouseEnter}
-      className={cn(
-        'group w-full flex items-start gap-3 px-3 py-2.5 sm:py-2 text-left transition-colors',
-        'hover:bg-accent',
-        isSelected && 'bg-accent',
-        isChecked && !isSelected && 'bg-accent/50',
-        isCreating && 'opacity-50'
-      )}
+      className={compactRowClass(isSelected, isChecked, isCreating)}
     >
       {onCheckedChange && (
         <ItemSelectCheckbox
@@ -714,14 +703,15 @@ export function AdvisoryItem({
           disabled={isCreating}
           ariaLabel={`Select advisory ${advisory.ghsaId}`}
           onCheckedChange={onCheckedChange}
+          className={revealOnRowHover(isChecked || isSelected)}
         />
       )}
       {isCreating ? (
-        <Loader2 className="h-4 w-4 mt-0.5 animate-spin text-muted-foreground flex-shrink-0" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
       ) : (
         <ShieldAlert
           className={cn(
-            'h-4 w-4 mt-0.5 flex-shrink-0',
+            ROW_TYPE_ICON,
             advisory.state === 'published'
               ? 'text-warning'
               : 'text-muted-foreground'
@@ -732,28 +722,26 @@ export function AdvisoryItem({
         type="button"
         onClick={e => onClick(e.metaKey || e.ctrlKey)}
         disabled={isCreating}
-        className="flex-1 min-w-0 text-left focus:outline-none disabled:cursor-not-allowed"
+        className="flex h-full min-w-0 flex-1 items-center gap-2 text-left focus:outline-none disabled:cursor-not-allowed"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <SeverityBadge severity={advisory.severity} />
-          <span className="text-sm font-medium truncate">
-            {advisory.summary}
+        <SeverityBadge severity={advisory.severity} />
+        <span className="min-w-0 truncate font-medium">{advisory.summary}</span>
+        {advisory.vulnerabilities.length > 0 && (
+          <span className="hidden shrink-0 rounded-full border border-border bg-muted px-1.5 text-2xs font-medium leading-4 text-muted-foreground sm:inline">
+            {advisory.vulnerabilities.length} vuln
+            {advisory.vulnerabilities.length !== 1 && 's'}
           </span>
-          {advisory.vulnerabilities.length > 0 && (
-            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground border border-border">
-              {advisory.vulnerabilities.length} vuln
-              {advisory.vulnerabilities.length !== 1 && 's'}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5 mt-0.5">
-          <span className="text-xs text-muted-foreground/60 shrink-0">
-            {advisory.cveId ?? advisory.ghsaId}
-          </span>
-        </div>
+        )}
+        <span className="flex-1" />
+        <span className="hidden shrink-0 text-xs text-muted-foreground/70 lg:inline">
+          {advisory.cveId ?? advisory.ghsaId}
+        </span>
       </button>
-      <ContextLinkBadge matches={contextMatches} />
-      <div className="shrink-0 flex items-center gap-1 self-center">
+      <ContextLinkBadge
+        matches={contextMatches}
+        currentWorktreeId={currentWorktreeId}
+      />
+      <RowActions shown={isSelected}>
         <ItemActions
           label="Advisory"
           previewLabel="Preview advisory"
@@ -762,7 +750,8 @@ export function AdvisoryItem({
           onPreview={onPreview}
           onInvestigate={onInvestigate}
         />
-      </div>
+      </RowActions>
+      <RowAge date={advisory.createdAt} />
     </div>
   )
 }

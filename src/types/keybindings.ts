@@ -1,6 +1,7 @@
 // Keybinding action identifiers - extensible for future shortcuts
 import { isNativeApp } from '@/lib/environment'
 import { isClientMacOS } from '@/lib/platform'
+import { hasNativeBridge } from '@/lib/native-bridge'
 
 export type KeybindingAction =
   | 'focus_chat_input'
@@ -20,6 +21,7 @@ export type KeybindingAction =
   | 'previous_recent_session'
   | 'close_session_or_worktree'
   | 'new_worktree'
+  | 'new_worktree_draft'
   | 'cycle_execution_mode'
   | 'approve_plan'
   | 'approve_plan_yolo'
@@ -31,6 +33,7 @@ export type KeybindingAction =
   | 'focus_canvas_search'
   | 'toggle_terminal'
   | 'toggle_browser'
+  | 'open_scripts_menu'
   | 'toggle_session_label'
   | 'open_provider_dropdown'
   | 'open_model_dropdown'
@@ -48,8 +51,6 @@ export type KeybindingAction =
   | 'search_chat'
   | 'toggle_zen_mode'
   | 'clear_session_context'
-  | 'show_workspace'
-  | 'show_agents'
 
 // Shortcut string format: "mod+key" where mod is cmd/ctrl
 // Examples: "mod+l", "mod+shift+p", "mod+1"
@@ -65,6 +66,8 @@ export interface KeybindingDefinition {
   description: string
   default_shortcut: ShortcutString
   category: 'navigation' | 'git' | 'chat'
+  /** Hidden in web access: the action only works in the native app. */
+  nativeOnly?: boolean
 }
 
 // Default keybindings configuration
@@ -86,6 +89,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
   previous_recent_session: 'mod+shift+arrowup',
   close_session_or_worktree: 'mod+w',
   new_worktree: 'mod+n',
+  new_worktree_draft: 'mod+shift+n',
   cycle_execution_mode: 'shift+tab',
   approve_plan: 'mod+enter',
   // Full access stays on Y, with the clear-context (shift) and worktree (alt)
@@ -99,6 +103,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
   focus_canvas_search: 'slash',
   toggle_terminal: 'mod+backquote',
   toggle_browser: 'mod+shift+backquote',
+  open_scripts_menu: 'mod+shift+s',
   toggle_session_label: 'mod+s',
   open_provider_dropdown: 'mod+shift+p',
   open_model_dropdown: 'mod+shift+m',
@@ -117,8 +122,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
   toggle_zen_mode: 'mod+shift+z',
   // Destructive (wipes the transcript in place), so unbound by default (#693).
   clear_session_context: '',
-  show_workspace: 'mod+shift+1',
-  show_agents: 'mod+shift+2',
 }
 
 // UI definitions for the settings pane
@@ -304,6 +307,14 @@ export const KEYBINDING_DEFINITIONS: KeybindingDefinition[] = [
     category: 'navigation',
   },
   {
+    action: 'new_worktree_draft',
+    label: 'New worktree from a prompt',
+    description: 'Write the first prompt, then start a new worktree with it',
+    default_shortcut: 'mod+shift+n',
+    category: 'navigation',
+    nativeOnly: true,
+  },
+  {
     action: 'focus_canvas_search',
     label: 'Focus canvas search',
     description: 'Focus the search input on canvas views',
@@ -326,25 +337,18 @@ export const KEYBINDING_DEFINITIONS: KeybindingDefinition[] = [
     category: 'navigation',
   },
   {
+    action: 'open_scripts_menu',
+    label: 'Run package script',
+    description: 'Open a modal to run a package.json script',
+    default_shortcut: 'mod+shift+s',
+    category: 'navigation',
+  },
+  {
     action: 'toggle_zen_mode',
     label: 'Toggle zen mode',
     description:
       'Full-screen the active session: hide session tabs and top chrome',
     default_shortcut: 'mod+shift+z',
-    category: 'navigation',
-  },
-  {
-    action: 'show_workspace',
-    label: 'Show workspace',
-    description: 'Open the Workspace section in the left sidebar',
-    default_shortcut: 'mod+shift+1',
-    category: 'navigation',
-  },
-  {
-    action: 'show_agents',
-    label: 'Show agents',
-    description: 'Open the Agents section in the left sidebar',
-    default_shortcut: 'mod+shift+2',
     category: 'navigation',
   },
   {
@@ -356,8 +360,8 @@ export const KEYBINDING_DEFINITIONS: KeybindingDefinition[] = [
   },
   {
     action: 'toggle_session_label',
-    label: 'Marks…',
-    description: 'Open the mark picker for the current session or worktree',
+    label: 'Toggle label',
+    description: 'Mark/unmark session with "Needs testing" label',
     default_shortcut: 'mod+s',
     category: 'chat',
   },
@@ -440,8 +444,8 @@ export const KEYBINDING_DEFINITIONS: KeybindingDefinition[] = [
   },
   {
     action: 'open_quick_menu',
-    label: 'Quick menu',
-    description: 'Open the floating quick menu',
+    label: 'Details',
+    description: 'Toggle the details menu',
     default_shortcut: 'mod+period',
     category: 'navigation',
   },
@@ -470,8 +474,7 @@ export function formatShortcutDisplay(
   // On macOS web, Cmd shortcuts are intercepted by the browser.
   // Ctrl+key already works (both map to "mod"). Use a text label because the
   // Control glyph is not available in all browser fonts.
-  const isWeb =
-    typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)
+  const isWeb = !hasNativeBridge()
   const useMacCtrl = isClientMacOS && isWeb
 
   return shortcut

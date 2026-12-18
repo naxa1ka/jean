@@ -16,9 +16,12 @@ import {
 import type { Components } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
+import type { Options as ReactMarkdownOptions } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remend from 'remend'
 import { remarkFixInterruptedLists } from '@/lib/remark-fix-interrupted-lists'
+import { remarkLinkInlineCodeUrls } from '@/lib/remark-link-inline-code-urls'
 import { Copy, Check, ListChecks, Thumbtack } from '@/components/icons/reicon'
 import { MarkdownIcon } from '@/components/icons/MarkdownIcon'
 import { toast } from 'sonner'
@@ -30,17 +33,29 @@ import {
   TooltipContent,
 } from '@/components/ui/tooltip'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { useChatStore } from '@/store/chat-store'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { lazyWithPreload } from '@/lib/lazy-preload'
-import { tableToMarkdown, setTableRowInPrompt } from '@/lib/table-rows-prompt'
+import {
+  rememberAddedRow,
+  setTableRowInPrompt,
+  tableToMarkdown,
+} from '@/lib/table-rows-prompt'
 import { useImageSrc } from './use-image-src'
-import { ScreenshotGallery, parseScreenshotPaths } from './screenshot-gallery'
+import { LinkIcon } from './link-icon'
+import {
+  isRemoteImageLoaded,
+  isRemoteUrl,
+  markRemoteImageLoaded,
+} from '@/lib/remote-image'
+import { Download, ImageIcon } from '@/components/icons/reicon'
+import {
+  ScreenshotGallery,
+  openImageGallery,
+  parseScreenshotPaths,
+} from './screenshot-gallery'
 
 export const MermaidBlock = lazyWithPreload(() =>
   import('./mermaid-block').then(module => ({ default: module.MermaidBlock }))
@@ -93,8 +108,14 @@ interface TableRowsContextValue {
   promptRows: Set<number> | null
   /** Notes for rows in the prompt chip, by row index */
   promptNotes: Record<number, string>
-  /** Add or update a row in the prompt; `note === null` removes it */
-  onSetPromptRow: (rowIndex: number, note: string | null) => void
+  /** Add or update a row in the prompt; `note === null` removes it. With
+   *  `focusChat`, an added row moves focus to the chat input, where Escape
+   *  takes it back out. */
+  onSetPromptRow: (
+    rowIndex: number,
+    note: string | null,
+    focusChat?: boolean
+  ) => void
 }
 
 const TableRowsContext = createContext<TableRowsContextValue>({
@@ -220,7 +241,9 @@ function extractTableData(table: HTMLTableElement): string[][] {
     Array.from(row.querySelectorAll('th, td')).flatMap(cell =>
       (cell as HTMLElement).dataset.checklistCell
         ? []
-        : [(cell.textContent ?? '').trim()]
+        : // Collapse whitespace: inline SVG icons (link icons) add
+          // formatting whitespace to textContent.
+          [(cell.textContent ?? '').replace(/\s+/g, ' ').trim()]
     )
   )
 }
@@ -244,30 +267,162 @@ function MarkdownImage({
   const serverId = sessionId
     ? parseServerResourceKey(sessionId)?.serverId
     : undefined
-  const imageSrc = useImageSrc(src, serverId)
-
-  // Raw HTML images with an explicit size are inline icons (for example the
-  // CodeRabbit severity and <summary> icons). Keep them on the text line.
-  if (width || height) {
+  const [loaded, setLoaded] = useState(() => isRemoteImageLoaded(src))
+  const blocked = !loaded && isRemoteUrl(src)
+  const imageSrc = useImageSrc(blocked ? undefined : src, serverId)
+  if (blocked && src) {
     return (
-      <img
-        src={imageSrc}
-        alt={alt || ''}
-        width={width}
-        height={height}
-        className="inline-block align-text-bottom max-w-full"
+      <RemoteImagePlaceholder
+        src={src}
+        alt={alt}
+        onLoad={() => {
+          markRemoteImageLoaded(src)
+          setLoaded(true)
+        }}
       />
     )
   }
 
-  return (
+  // Raw HTML images with an explicit size stay on the text line. Small ones
+  // are icons (for example the CodeRabbit severity and <summary> icons).
+  const sized = Boolean(width || height)
+  const sizes = [Number(width), Number(height)].filter(size => size > 0)
+  const isIcon = sizes.length > 0 && Math.max(...sizes) <= ICON_MAX_PX
+  const image = (
     <img
       src={imageSrc}
       alt={alt || ''}
-      className="max-w-full h-auto rounded-md my-4"
+      width={width}
+      height={height}
+      className={cn(
+        sized ? 'inline-block align-text-bottom max-w-full' : 'my-4 rounded-md',
+        !isIcon && 'max-w-full h-auto'
+      )}
     />
   )
+  if (isIcon || !src) return image
+
+  return (
+    <button
+      type="button"
+      aria-label={alt ? `Open image: ${alt}` : 'Open image'}
+      onClick={e => {
+        // Images inside links open the preview, not the link
+        e.preventDefault()
+        e.stopPropagation()
+        openImageGallery([src], serverId)
+      }}
+      className="max-w-full cursor-zoom-in rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {image}
+    </button>
+  )
 }
+
+/**
+ * Remote images load only on click, so a reply cannot make Jean contact a
+ * site by itself (tracking pixels, data in URLs). A button, not a link: it
+ * can sit inside a markdown link (badges), like the image preview button.
+ */
+function RemoteImagePlaceholder({
+  src,
+  alt,
+  onLoad,
+}: {
+  src: string
+  alt?: string
+  onLoad: () => void
+}) {
+  let host = ''
+  try {
+    host = new URL(src, window.location.href).host
+  } catch {
+    // Unparsable URL: show the label only
+  }
+  return (
+    <button
+      type="button"
+      title={`Load image from ${src}`}
+      aria-label={`Load image: ${alt || 'Image'}${host ? ` from ${host}` : ''}`}
+      data-remote-placeholder=""
+      onClick={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        onLoad()
+      }}
+      className="group/remote inline-flex max-w-full cursor-pointer items-stretch overflow-hidden rounded-md border border-border/60 bg-muted/40 align-middle text-xs text-muted-foreground transition-colors hover:border-border focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className="flex min-w-0 items-center gap-1.5 px-2 py-0.5">
+        <ImageIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="truncate">
+          {alt || 'Image'}
+          {host && <span className="opacity-70"> · {host}</span>}
+        </span>
+      </span>
+      {/* The action is its own segment, so it does not read as part of the label. */}
+      <span className="flex shrink-0 items-center gap-1 border-l border-border/60 bg-background px-2 py-0.5 font-medium text-foreground transition-colors group-hover/remote:bg-accent">
+        <Download aria-hidden="true" className="size-3.5" />
+        Load
+      </span>
+    </button>
+  )
+}
+
+/** Open an in-page anchor (footnotes) without leaving the chat. */
+function scrollToAnchor(event: React.MouseEvent<HTMLAnchorElement>) {
+  const id = decodeURIComponent(event.currentTarget.hash.slice(1))
+  const root = event.currentTarget.closest('.markdown')
+  if (!id || !root) return
+  event.preventDefault()
+  // The sanitizer prefixes ids with `user-content-` (DOM clobbering).
+  const target =
+    root.querySelector(`#${CSS.escape(`user-content-${id}`)}`) ??
+    root.querySelector(`#${CSS.escape(id)}`)
+  target?.scrollIntoView({ block: 'center' })
+}
+
+function MarkdownLink({
+  href,
+  children,
+}: {
+  href?: string
+  children?: ReactNode
+}) {
+  // A link around an image (badge, screenshot) already shows the image.
+  const imageOnly = Children.toArray(children).every(child =>
+    typeof child === 'string'
+      ? !child.trim()
+      : isValidElement(child) && child.type === MarkdownImage
+  )
+  if (href?.startsWith('#')) {
+    return (
+      <a
+        href={href}
+        onClick={scrollToAnchor}
+        className="underline underline-offset-2 hover:text-foreground"
+      >
+        {children}
+      </a>
+    )
+  }
+  return (
+    <a
+      href={href}
+      onClick={event => {
+        if (openLocalFileLink(href)) event.preventDefault()
+      }}
+      className="group/link underline underline-offset-2 hover:text-foreground"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {!imageOnly && <LinkIcon href={href} />}
+      {children}
+    </a>
+  )
+}
+
+/** Largest sized raw HTML image that still counts as an inline icon */
+const ICON_MAX_PX = 64
 
 /**
  * Prepend leading cells into a row by cloning the tr element. Each leading
@@ -302,7 +457,7 @@ interface PromptRowProps {
   rowIndex: number
   inPrompt: boolean
   note: string
-  onSave: (rowIndex: number, note: string | null) => void
+  onSave: (rowIndex: number, note: string | null, focusChat?: boolean) => void
 }
 
 /** Move focus to the previous or next prompt row in the same table body. */
@@ -313,183 +468,63 @@ function focusSiblingRow(row: HTMLElement, step: 1 | -1) {
 }
 
 /**
- * Table row that adds itself to the prompt chip on click and opens a small
- * form under the row, with focus in the note field. The form also edits the
- * note of a row that is already in the prompt, or removes the row.
+ * Table row that toggles itself in the prompt chip on click. Adding a row
+ * moves focus to the chat input, where the user writes what to do with it
+ * (not on mobile, where focus would open the on-screen keyboard on every
+ * row). Escape there cancels the row and keeps the typed text. Notes from
+ * earlier drafts stay on their rows.
  *
- * Keyboard: Up/Down move between rows, Enter opens the note form (a second
- * Enter adds the row to the prompt), Delete/Backspace remove the row.
- *
- * Closing the form: Enter/Save keep the note, Escape discards it. After a
- * click-opened form, Enter/Save move focus to the chat input; otherwise focus
- * returns to the row. A click outside keeps a changed note, and leaves focus
- * where the click put it.
+ * Keyboard: Up/Down move between rows, Enter/Space toggle the row, and
+ * Delete/Backspace remove it. Keyboard toggles keep focus on the row, so
+ * several rows can be picked in a row.
  */
 function PromptRow({ row, rowIndex, inPrompt, note, onSave }: PromptRowProps) {
-  const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState(note)
-  const rowRef = useRef<HTMLElement>(null)
-  const noteRef = useRef<HTMLTextAreaElement>(null)
-  // Where focus goes when the form closes from inside (Enter, Save, Remove,
-  // Escape). Null after a click outside: focus stays where the click put it.
-  const closeFocusRef = useRef<'row' | 'chat' | null>(null)
-  // A click opened the form, and the click added the row to the prompt.
-  const fromClickRef = useRef(false)
   const isMobile = useIsMobile()
-  const rowNumber = rowIndex + 1
-
-  const openForm = (fromClick: boolean) => {
-    closeFocusRef.current = null
-    fromClickRef.current = fromClick
-    setDraft(note)
-    setOpen(true)
-  }
-  const closeForm = (focus: 'row' | 'chat' | null) => {
-    closeFocusRef.current = focus
-    setOpen(false)
-  }
-  const saveNote = () => {
-    if (!inPrompt || draft.trim() !== note) onSave(rowIndex, draft)
-    // Skip the chat input on mobile to avoid the on-screen keyboard popup.
-    closeForm(fromClickRef.current && !isMobile ? 'chat' : 'row')
+  const toggle = (focusChat: boolean) => {
+    if (inPrompt) {
+      onSave(rowIndex, null)
+      return
+    }
+    onSave(rowIndex, note, focusChat)
   }
 
-  return (
-    <Popover
-      open={open}
-      onOpenChange={next => {
-        if (next) return
-        // Only a click or focus outside the form gets here (Escape is
-        // handled below). Keep a changed note instead of losing it.
-        const added = inPrompt || fromClickRef.current
-        if (added && draft.trim() !== note) onSave(rowIndex, draft)
-        closeForm(null)
-      }}
-    >
-      <PopoverAnchor asChild>
-        {cloneElement(row, {
-          ref: rowRef,
-          className: cn(
-            row.props.className,
-            'cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
-            inPrompt
-              ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--primary)] hover:bg-primary/15'
-              : 'hover:bg-muted/50 focus-visible:bg-muted/50'
-          ),
-          tabIndex: 0,
-          'aria-selected': inPrompt,
-          title: note || undefined,
-          onClick: (event: React.MouseEvent<HTMLElement>) => {
-            const target = event.target as HTMLElement
-            if (target.closest(ROW_CLICK_IGNORE)) return
-            if (window.getSelection()?.toString()) return
-            if (open) {
-              // A click on the row of the open form keeps the form open.
-              noteRef.current?.focus()
-              return
-            }
-            if (!inPrompt) onSave(rowIndex, '')
-            openForm(true)
-          },
-          onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
-            if (event.target !== event.currentTarget) return
-            if (event.metaKey || event.ctrlKey || event.altKey) return
-            const row = event.currentTarget
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-              focusSiblingRow(row, event.key === 'ArrowDown' ? 1 : -1)
-            } else if (event.key === 'Enter' || event.key === ' ') {
-              openForm(false)
-            } else if (event.key === 'Delete' || event.key === 'Backspace') {
-              if (inPrompt) onSave(rowIndex, null)
-            } else {
-              return
-            }
-            event.preventDefault()
-            event.stopPropagation()
-          },
-        } as Record<string, unknown>)}
-      </PopoverAnchor>
-      <PopoverContent
-        align="start"
-        className="w-80 p-3"
-        onInteractOutside={event => {
-          // The row is the anchor: a click on it must not close the form.
-          if (rowRef.current?.contains(event.target as Node)) {
-            event.preventDefault()
-          }
-        }}
-        onEscapeKeyDown={event => {
-          event.preventDefault()
-          closeForm('row')
-        }}
-        onCloseAutoFocus={event => {
-          // Radix runs this after the close animation. After a click outside,
-          // focus is already on the clicked element (another row's form, the
-          // chat input): never pull it back.
-          event.preventDefault()
-          if (closeFocusRef.current === 'chat') {
-            window.dispatchEvent(new CustomEvent('focus-chat-input'))
-          } else if (closeFocusRef.current === 'row') {
-            rowRef.current?.focus({ preventScroll: true })
-          }
-        }}
-      >
-        <form
-          className="flex flex-col gap-2"
-          onSubmit={event => {
-            event.preventDefault()
-            saveNote()
-          }}
-        >
-          <label
-            htmlFor={`prompt-row-note-${rowIndex}`}
-            className="text-xs font-medium text-muted-foreground"
-          >
-            {inPrompt
-              ? `Row ${rowNumber} is in the prompt. Add a note (optional)`
-              : `Add row ${rowNumber} to the prompt. Note (optional)`}
-          </label>
-          <Textarea
-            ref={noteRef}
-            id={`prompt-row-note-${rowIndex}`}
-            value={draft}
-            onChange={event => setDraft(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                saveNote()
-              }
-            }}
-            placeholder="e.g. Fix this one first"
-            className="min-h-16 text-sm"
-            autoFocus
-            onFocus={event => {
-              const end = event.currentTarget.value.length
-              event.currentTarget.setSelectionRange(end, end)
-            }}
-          />
-          <div className="flex justify-end gap-2">
-            {inPrompt && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  onSave(rowIndex, null)
-                  closeForm('row')
-                }}
-              >
-                Remove
-              </Button>
-            )}
-            <Button type="submit" size="sm">
-              {inPrompt ? 'Save' : 'Add'}
-            </Button>
-          </div>
-        </form>
-      </PopoverContent>
-    </Popover>
-  )
+  return cloneElement(row, {
+    className: cn(
+      row.props.className,
+      'cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+      inPrompt
+        ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--primary)] hover:bg-primary/15'
+        : 'hover:bg-muted/50 focus-visible:bg-muted/50'
+    ),
+    tabIndex: 0,
+    'aria-selected': inPrompt,
+    'aria-label': inPrompt
+      ? `Row ${rowIndex + 1} is in the prompt`
+      : `Add row ${rowIndex + 1} to the prompt`,
+    title: note || undefined,
+    onClick: (event: React.MouseEvent<HTMLElement>) => {
+      const target = event.target as HTMLElement
+      if (target.closest(ROW_CLICK_IGNORE)) return
+      if (window.getSelection()?.toString()) return
+      toggle(!isMobile)
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.target !== event.currentTarget) return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const row = event.currentTarget
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        focusSiblingRow(row, event.key === 'ArrowDown' ? 1 : -1)
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        toggle(false)
+      } else if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (inPrompt) onSave(rowIndex, null)
+      } else {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+    },
+  } as Record<string, unknown>)
 }
 
 function ChecklistAwareThead({ children }: { children?: ReactNode }) {
@@ -666,20 +701,19 @@ function TableBlock({
   }, [sessionId, tableKey, source, tableOffset, tableEndOffset])
 
   const handleSetPromptRow = useCallback(
-    (rowIndex: number, note: string | null) => {
+    (rowIndex: number, note: string | null, focusChat = false) => {
       if (!sessionId || !tableKey || !tableRef.current) return
       // Adding a row to the prompt also checks it in the table checklist,
       // even when checklist mode is off (the check shows once it is on).
       if (note !== null) {
         useChatStore.getState().checkTableRow(sessionId, tableKey, rowIndex)
       }
-      void setTableRowInPrompt(
-        sessionId,
-        tableKey,
-        rowIndex,
-        extractTableData(tableRef.current),
-        note
-      )
+      const data = extractTableData(tableRef.current)
+      void setTableRowInPrompt(sessionId, tableKey, rowIndex, data, note)
+      if (note !== null && focusChat) {
+        rememberAddedRow(sessionId, tableKey, rowIndex, data)
+        window.dispatchEvent(new CustomEvent('focus-chat-input'))
+      }
     },
     [sessionId, tableKey]
   )
@@ -903,19 +937,7 @@ const components: Components = {
   img: MarkdownImage,
 
   // Links
-  a: ({ href, children }) => (
-    <a
-      href={href}
-      onClick={event => {
-        if (openLocalFileLink(href)) event.preventDefault()
-      }}
-      className="underline underline-offset-2 hover:text-foreground"
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      {children}
-    </a>
-  ),
+  a: MarkdownLink,
 
   // Lists - generous spacing and indentation
   ul: ({ children, className, ...props }) => (
@@ -1076,11 +1098,25 @@ const compactComponents: Components = {
 // Module-level plugin arrays keep references stable across renders.
 // remarkFixInterruptedLists runs after GFM so task lists are already parsed,
 // then nests orphan sibling ULs under the preceding OL item (issue #200).
-const remarkPlugins = [remarkGfm, remarkFixInterruptedLists]
+const remarkPlugins = [
+  remarkGfm,
+  remarkFixInterruptedLists,
+  remarkLinkInlineCodeUrls,
+]
 // rehype-raw re-parses the full accumulated text as HTML on every render —
 // the dominant per-frame cost while streaming — so streaming mode skips it
 // and only completed (non-streaming) renders apply it.
-const rehypePlugins = [rehypeRaw]
+// Raw HTML in replies is untrusted (prompt injection): sanitize it after
+// parsing. GitHub's schema, minus `<source>`: its `srcset` would load a
+// remote image without the click that `MarkdownImage` asks for.
+const sanitizeSchema = {
+  ...defaultSchema,
+  tagNames: (defaultSchema.tagNames ?? []).filter(tag => tag !== 'source'),
+}
+const rehypePlugins: ReactMarkdownOptions['rehypePlugins'] = [
+  rehypeRaw,
+  [rehypeSanitize, sanitizeSchema],
+]
 
 /**
  * Memoized markdown renderer to prevent expensive re-parsing

@@ -5,22 +5,24 @@ import { useUIStore, type InvestigationOverride } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
 import {
+  fetchIssueContext,
   fetchPullRequestContext,
   getGitHubDiscussion,
   githubQueryKeys,
 } from '@/services/github'
-import { projectsQueryKeys } from '@/services/projects'
+import { projectsQueryKeys, selectProjectWorktree } from '@/services/projects'
 import type {
   GitHubIssue,
   GitHubPullRequest,
   DependabotAlert,
   RepositoryAdvisory,
   GitHubDiscussion,
-  IssueContext,
   SecurityAlertContext,
   AdvisoryContext,
 } from '@/types/github'
 import type { LinearIssue, LinearIssueDetail } from '@/types/linear'
+import type { PlaneWorkItem } from '@/types/plane'
+import { getPlaneWorkItem } from '@/services/plane'
 import type { SentryIssue, SentryIssueContext } from '@/types/sentry'
 import type { useNewWorktreeData } from './useNewWorktreeData'
 import type { TabId } from '../new-worktree-tabs'
@@ -34,11 +36,31 @@ import {
 import type { GetContextLinkMatches } from '../ContextLinkBadge'
 import { reusesPrimaryGitHubSource } from '@/lib/remote-worktree-sources'
 
-function githubRepoArgs(repo?: string | null): { repo?: string } {
-  return repo ? { repo } : {}
+type Data = ReturnType<typeof useNewWorktreeData>
+
+function isSelectedProject(projectId: string): boolean {
+  return useProjectsStore.getState().selectedProjectId === projectId
 }
 
-type Data = ReturnType<typeof useNewWorktreeData>
+/**
+ * Open a worktree of a project that was not selected when the modal opened
+ * (a "Run on" target on another server), after `selectProjectWorktree`
+ * switched to it. That project's canvas mounts and opens the worktree.
+ */
+function openInOtherProject(
+  worktreeId: string,
+  worktreePath: string,
+  sessionId?: string
+): void {
+  const chat = useChatStore.getState()
+  chat.registerWorktreePath(worktreeId, worktreePath)
+  if (sessionId) chat.setActiveSession(worktreeId, sessionId)
+  if (chat.activeWorktreePath) {
+    chat.setActiveWorktree(worktreeId, worktreePath)
+    return
+  }
+  useUIStore.getState().markWorktreeForAutoOpenSession(worktreeId, sessionId)
+}
 
 interface Setters {
   setActiveTab: (tab: TabId) => void
@@ -83,6 +105,9 @@ export function useNewWorktreeHandlers(
   const [creatingFromLinearId, setCreatingFromLinearId] = useState<
     string | null
   >(null)
+  const [creatingFromPlaneId, setCreatingFromPlaneId] = useState<string | null>(
+    null
+  )
   const [creatingFromSentryId, setCreatingFromSentryId] = useState<
     string | null
   >(null)
@@ -104,6 +129,7 @@ export function useNewWorktreeHandlers(
       setCreatingFromNumber(null)
       setCreatingFromRepo(null)
       setCreatingFromLinearId(null)
+      setCreatingFromPlaneId(null)
       setCreatingFromSentryId(null)
       setCreatingFromBranch(null)
       setCreatingFromGhsaId(null)
@@ -176,6 +202,9 @@ export function useNewWorktreeHandlers(
           queryClient.invalidateQueries({
             queryKey: ['sentry', 'issues', selectedProjectId],
           })
+          queryClient.invalidateQueries({
+            queryKey: ['plane', 'work-items', selectedProjectId],
+          })
         }
       }
       useUIStore.getState().setNewWorktreeModalOpen(open)
@@ -200,13 +229,22 @@ export function useNewWorktreeHandlers(
       const match = getMatches?.(ref)[0]
       if (!match) return false
       handleOpenChange(false)
-      openContextLinkMatch(match)
+      if (selectedProjectId && !isSelectedProject(selectedProjectId)) {
+        selectProjectWorktree(selectedProjectId, match.worktreeId)
+        openInOtherProject(
+          match.worktreeId,
+          match.worktreePath,
+          match.sessionId
+        )
+      } else {
+        openContextLinkMatch(match)
+      }
       toast.info(
         `${label} already has a worktree — opened ${contextLinkMatchLabel(match)}`
       )
       return true
     },
-    [getMatches, handleOpenChange]
+    [getMatches, handleOpenChange, selectedProjectId]
   )
 
   const reusesExistingWorktree = useCallback(
@@ -265,8 +303,9 @@ export function useNewWorktreeHandlers(
     }
 
     if (hasBaseSession && baseSession) {
-      const { selectWorktree } = useProjectsStore.getState()
-      selectWorktree(baseSession.id)
+      // "Run on" can target another server's copy of the selected project.
+      const sameProject = isSelectedProject(selectedProjectId)
+      selectProjectWorktree(selectedProjectId, baseSession.id)
       useChatStore
         .getState()
         .registerWorktreePath(baseSession.id, baseSession.path)
@@ -274,15 +313,19 @@ export function useNewWorktreeHandlers(
       // Close NewWorktreeModal first
       handleOpenChange(false)
 
-      // Open the base session in SessionChatModal via custom event
-      window.dispatchEvent(
-        new CustomEvent('open-worktree-modal', {
-          detail: {
-            worktreeId: baseSession.id,
-            worktreePath: baseSession.path,
-          },
-        })
-      )
+      if (sameProject) {
+        // Open the base session in this canvas's SessionChatModal
+        window.dispatchEvent(
+          new CustomEvent('open-worktree-modal', {
+            detail: {
+              worktreeId: baseSession.id,
+              worktreePath: baseSession.path,
+            },
+          })
+        )
+      } else {
+        openInOtherProject(baseSession.id, baseSession.path)
+      }
       toast.success(`Switched to base session: ${baseSession.name}`)
       return
     } else {
@@ -348,37 +391,11 @@ export function useNewWorktreeHandlers(
       setCreatingFromRepo(issue.repo ?? null)
 
       try {
-        const issueDetail = await invoke<
-          GitHubIssue & {
-            comments: {
-              body: string
-              author: { login: string }
-              created_at: string
-            }[]
-          }
-        >('get_github_issue', {
+        const issueContext = await fetchIssueContext(
           projectPath,
-          issueNumber: issue.number,
-          ...githubRepoArgs(issue.repo),
-        })
-
-        const issueContext: IssueContext = {
-          number: issueDetail.number,
-          title: issueDetail.title,
-          body: issueDetail.body,
-          comments: (issueDetail.comments ?? []).flatMap(c =>
-            c && c.created_at && c.author
-              ? [
-                  {
-                    body: c.body ?? '',
-                    author: { login: c.author.login ?? '' },
-                    createdAt: c.created_at,
-                  },
-                ]
-              : []
-          ),
-          ...githubRepoArgs(issue.repo),
-        }
+          selectedProjectId,
+          issue
+        )
 
         if (background)
           useUIStore.getState().incrementPendingBackgroundCreations()
@@ -431,37 +448,11 @@ export function useNewWorktreeHandlers(
       setCreatingFromRepo(issue.repo ?? null)
 
       try {
-        const issueDetail = await invoke<
-          GitHubIssue & {
-            comments: {
-              body: string
-              author: { login: string }
-              created_at: string
-            }[]
-          }
-        >('get_github_issue', {
+        const issueContext = await fetchIssueContext(
           projectPath,
-          issueNumber: issue.number,
-          ...githubRepoArgs(issue.repo),
-        })
-
-        const issueContext: IssueContext = {
-          number: issueDetail.number,
-          title: issueDetail.title,
-          body: issueDetail.body,
-          comments: (issueDetail.comments ?? []).flatMap(c =>
-            c && c.created_at && c.author
-              ? [
-                  {
-                    body: c.body ?? '',
-                    author: { login: c.author.login ?? '' },
-                    createdAt: c.created_at,
-                  },
-                ]
-              : []
-          ),
-          ...githubRepoArgs(issue.repo),
-        }
+          selectedProjectId,
+          issue
+        )
 
         if (background)
           useUIStore.getState().incrementPendingBackgroundCreations()
@@ -518,37 +509,11 @@ export function useNewWorktreeHandlers(
 
       setIsBulkInvestigating(true)
       await runBulkInvestigation(issues, 'issue', 'issues', async issue => {
-        const issueDetail = await invoke<
-          GitHubIssue & {
-            comments: {
-              body: string
-              author: { login: string }
-              created_at: string
-            }[]
-          }
-        >('get_github_issue', {
+        const issueContext = await fetchIssueContext(
           projectPath,
-          issueNumber: issue.number,
-          ...githubRepoArgs(issue.repo),
-        })
-
-        const issueContext: IssueContext = {
-          number: issueDetail.number,
-          title: issueDetail.title,
-          body: issueDetail.body,
-          comments: (issueDetail.comments ?? []).flatMap(c =>
-            c && c.created_at && c.author
-              ? [
-                  {
-                    body: c.body ?? '',
-                    author: { login: c.author.login ?? '' },
-                    createdAt: c.created_at,
-                  },
-                ]
-              : []
-          ),
-          ...githubRepoArgs(issue.repo),
-        }
+          selectedProjectId,
+          issue
+        )
 
         useUIStore.getState().incrementPendingBackgroundCreations()
         const worktree = await createWorktree.mutateAsync({
@@ -592,7 +557,11 @@ export function useNewWorktreeHandlers(
 
       setIsBulkInvestigating(true)
       await runBulkInvestigation(prs, 'PR', 'PRs', async pr => {
-        const prContext = await fetchPullRequestContext(projectPath, pr)
+        const prContext = await fetchPullRequestContext(
+          projectPath,
+          selectedProjectId,
+          pr
+        )
 
         useUIStore.getState().incrementPendingBackgroundCreations()
         const worktree = await createWorktree.mutateAsync({
@@ -638,6 +607,7 @@ export function useNewWorktreeHandlers(
             'get_dependabot_alert',
             {
               projectPath,
+              projectId: selectedProjectId,
               alertNumber: item.alert.number,
             }
           )
@@ -669,6 +639,7 @@ export function useNewWorktreeHandlers(
           'get_repository_advisory',
           {
             projectPath,
+            projectId: selectedProjectId,
             ghsaId: item.advisory.ghsaId,
           }
         )
@@ -791,7 +762,11 @@ export function useNewWorktreeHandlers(
       setCreatingFromRepo(pr.repo ?? null)
 
       try {
-        const prContext = await fetchPullRequestContext(projectPath, pr)
+        const prContext = await fetchPullRequestContext(
+          projectPath,
+          selectedProjectId,
+          pr
+        )
 
         if (background)
           useUIStore.getState().incrementPendingBackgroundCreations()
@@ -841,7 +816,11 @@ export function useNewWorktreeHandlers(
       setCreatingFromRepo(pr.repo ?? null)
 
       try {
-        const prContext = await fetchPullRequestContext(projectPath, pr)
+        const prContext = await fetchPullRequestContext(
+          projectPath,
+          selectedProjectId,
+          pr
+        )
 
         if (background)
           useUIStore.getState().incrementPendingBackgroundCreations()
@@ -901,6 +880,7 @@ export function useNewWorktreeHandlers(
           'get_dependabot_alert',
           {
             projectPath,
+            projectId: selectedProjectId,
             alertNumber: alert.number,
           }
         )
@@ -968,6 +948,7 @@ export function useNewWorktreeHandlers(
           'get_dependabot_alert',
           {
             projectPath,
+            projectId: selectedProjectId,
             alertNumber: alert.number,
           }
         )
@@ -1039,6 +1020,7 @@ export function useNewWorktreeHandlers(
           'get_repository_advisory',
           {
             projectPath,
+            projectId: selectedProjectId,
             ghsaId: advisory.ghsaId,
           }
         )
@@ -1108,6 +1090,7 @@ export function useNewWorktreeHandlers(
           'get_repository_advisory',
           {
             projectPath,
+            projectId: selectedProjectId,
             ghsaId: advisory.ghsaId,
           }
         )
@@ -1156,6 +1139,46 @@ export function useNewWorktreeHandlers(
       handleOpenChange,
       openExistingMatch,
     ]
+  )
+
+  // =========================================================================
+  // Plane work item handlers
+  // =========================================================================
+
+  const handleSelectPlaneWorkItem = useCallback(
+    async (item: PlaneWorkItem, background = false) => {
+      if (!selectedProjectId) {
+        toast.error('No project selected')
+        return
+      }
+
+      setCreatingFromPlaneId(item.id)
+
+      try {
+        const planeContext = await getPlaneWorkItem(
+          selectedProjectId,
+          item.identifier
+        )
+
+        if (background)
+          useUIStore.getState().incrementPendingBackgroundCreations()
+        createWorktree.mutate({
+          projectId: selectedProjectId,
+          planeContext,
+          background,
+        })
+
+        if (background) {
+          setCreatingFromPlaneId(null)
+        } else {
+          handleOpenChange(false)
+        }
+      } catch (error) {
+        toast.error(`Failed to fetch Plane work item: ${error}`)
+        setCreatingFromPlaneId(null)
+      }
+    },
+    [selectedProjectId, createWorktree, handleOpenChange]
   )
 
   // =========================================================================
@@ -1345,7 +1368,11 @@ export function useNewWorktreeHandlers(
 
       setCreatingFromNumber(discussion.number)
       try {
-        const detail = await getGitHubDiscussion(projectPath, discussion.number)
+        const detail = await getGitHubDiscussion(
+          projectPath,
+          selectedProjectId,
+          discussion.number
+        )
         if (background)
           useUIStore.getState().incrementPendingBackgroundCreations()
         await createWorktree.mutateAsync({
@@ -1419,6 +1446,7 @@ export function useNewWorktreeHandlers(
     creatingFromNumber,
     creatingFromRepo,
     creatingFromLinearId,
+    creatingFromPlaneId,
     creatingFromSentryId,
     creatingFromBranch,
     creatingFromGhsaId,
@@ -1444,6 +1472,7 @@ export function useNewWorktreeHandlers(
     handleSelectLinearIssue,
     handleSelectLinearIssueAndInvestigate,
     handleBulkInvestigateLinearIssues,
+    handleSelectPlaneWorkItem,
     handleSelectSentryIssue,
     handleSelectSentryIssueAndInvestigate,
     handleBulkInvestigateSentryIssues,

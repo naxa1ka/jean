@@ -670,6 +670,12 @@ describe('useScrollManagement session scroll retention (issue #594)', () => {
     viewport.scrollTop = 1500
     fireEvent.scroll(viewport)
 
+    const frames: FrameRequestCallback[] = []
+    vi.mocked(window.requestAnimationFrame).mockImplementation(callback => {
+      frames.push(callback)
+      return 1
+    })
+
     // Background load prepends older runs: content grows by 3000px above.
     setScrollHeight(5000)
     act(() => {
@@ -677,6 +683,40 @@ describe('useScrollManagement session scroll retention (issue #594)', () => {
     })
 
     expect(viewport.scrollTop).toBe(4500)
+    // iOS momentum must stop for one frame, or WebKit drops the write.
+    expect(viewport.style.overflowY).toBe('hidden')
+    for (const frame of frames) frame(performance.now())
+    expect(viewport.style.overflowY).toBe('')
+  })
+
+  it('follows the tail when a prompt is appended outside the composer', () => {
+    const all = makeMessages(4)
+    const { viewport, getByTestId, setScrollHeight, rerenderSession } =
+      setupHook({
+        isSending: false,
+        activeSessionId: 'session-a',
+        messages: all,
+        scrollHeight: 2000,
+      })
+
+    fireEvent.wheel(viewport, { deltaY: -100 })
+    viewport.scrollTop = 500
+    fireEvent.scroll(viewport)
+    expect(getByTestId('is-at-bottom').textContent).toBe('false')
+
+    // Magic menu prompt: a user message appended without markAtBottom().
+    setScrollHeight(2600)
+    const magic = makeMessages(1).map(m => ({
+      ...m,
+      id: 'magic',
+      content: 'Commit',
+    }))
+    act(() => {
+      rerenderSession({ msgs: [...all, ...magic] })
+    })
+
+    expect(viewport.scrollTop).toBe(2600)
+    expect(getByTestId('is-at-bottom').textContent).toBe('true')
   })
 
   it('does not overwrite a snapshot while content is not ready', () => {

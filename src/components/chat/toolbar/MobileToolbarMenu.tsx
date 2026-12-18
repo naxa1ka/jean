@@ -1,7 +1,9 @@
 import { Fragment, useMemo, useState } from 'react'
-import { Star, Wand2 } from '@/components/icons/reicon'
+import { GitMerge, Star, Wand2 } from '@/components/icons/reicon'
 import { cn } from '@/lib/utils'
 import { usePatchPreferences, usePreferences } from '@/services/preferences'
+import { useEffectiveMagic } from '@/services/magic'
+import { isNativeApp } from '@/lib/environment'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,21 +13,32 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
+import { BottomSheet } from '@/components/ui/bottom-sheet'
 import {
   buildMagicColumns,
+  CREATE_MERGE_REMOVE_LABEL,
+  isCustomMagicOption,
   isMagicOptionUnavailable,
+  type MagicActionOptions,
+  type MagicMenuItemId,
   type MagicMenuOption,
+  type MagicOptionEventDetail,
+  type MagicOptionItem,
   type MagicSection,
 } from '@/components/magic/magic-options'
+import {
+  MagicOptionMenu,
+  type MagicOptionMenuItem,
+} from '@/components/magic/MagicOptionMenu'
+import { CLOSE_AFTER_OPTIONS } from '@/lib/close-session-toast-action'
 
 const EMPTY_FAVORITES: string[] = []
+const EMPTY_CUSTOM_COMMANDS: never[] = []
+
+/** Custom command keys are native-only hints; built-in letters always show. */
+function shownKey(option: MagicOptionItem): string {
+  return isCustomMagicOption(option.id) && !isNativeApp() ? '' : option.key
+}
 
 /** Moves favorited options into a leading "Favorites" section, in star order. */
 function withFavoritesFirst(
@@ -38,7 +51,7 @@ function withFavoritesFirst(
     sections.flatMap(section => section.options).map(o => [o.id, o] as const)
   )
   const favoriteOptions = favorites.flatMap(id => {
-    const option = byId.get(id as MagicMenuOption)
+    const option = byId.get(id as MagicMenuItemId)
     return option ? [option] : []
   })
   if (favoriteOptions.length === 0) return sections
@@ -55,6 +68,8 @@ function withFavoritesFirst(
 
 interface MobileToolbarMenuProps {
   isDisabled: boolean
+  /** Worktree whose custom magic commands are listed */
+  worktreeId?: string | null
   hasOpenPr: boolean
   hasIssueContexts: boolean
   hasSentryContexts?: boolean
@@ -76,6 +91,7 @@ interface MobileToolbarMenuProps {
 
 export function MobileToolbarMenu({
   isDisabled,
+  worktreeId,
   hasOpenPr,
   hasIssueContexts,
   hasSentryContexts = false,
@@ -95,7 +111,13 @@ export function MobileToolbarMenu({
 }: MobileToolbarMenuProps) {
   const isMobile = useIsMobile()
   const [menuOpen, setMenuOpen] = useState(false)
-  const magicColumns = useMemo(() => buildMagicColumns(hasOpenPr), [hasOpenPr])
+  const { data: effectiveMagic } = useEffectiveMagic({ worktreeId })
+  const customCommands =
+    effectiveMagic?.custom_magic_commands ?? EMPTY_CUSTOM_COMMANDS
+  const magicColumns = useMemo(
+    () => buildMagicColumns(hasOpenPr, customCommands),
+    [hasOpenPr, customCommands]
+  )
   const { data: preferences } = usePreferences()
   const patchPreferences = usePatchPreferences()
   const favorites = preferences?.favorite_magic_options ?? EMPTY_FAVORITES
@@ -103,7 +125,7 @@ export function MobileToolbarMenu({
     () => withFavoritesFirst(magicColumns.all, favorites),
     [magicColumns, favorites]
   )
-  const toggleFavorite = (id: MagicMenuOption) =>
+  const toggleFavorite = (id: MagicMenuItemId) =>
     patchPreferences.mutate({
       favorite_magic_options: favorites.includes(id)
         ? favorites.filter(favorite => favorite !== id)
@@ -166,6 +188,49 @@ export function MobileToolbarMenu({
       useUIStore.getState().setResolveConflictsDialogOpen(true),
   }
 
+  const runItem = (id: MagicMenuItemId) => {
+    if (!isCustomMagicOption(id)) {
+      handlers[id]()
+      return
+    }
+    // MagicModal (always mounted) runs custom commands.
+    const detail: MagicOptionEventDetail = id
+    window.dispatchEvent(new CustomEvent('magic-option', { detail }))
+  }
+
+  const runOption = (id: MagicMenuItemId, options?: MagicActionOptions) => {
+    setMenuOpen(false)
+    if (!options || isCustomMagicOption(id)) {
+      runItem(id)
+      return
+    }
+    // MagicModal runs the action and its follow-up (close session, or merge
+    // the new PR and delete the worktree).
+    const detail: MagicOptionEventDetail = { option: id, ...options }
+    window.dispatchEvent(new CustomEvent('magic-option', { detail }))
+  }
+
+  /** Alternative actions shown in a row's dropdown. */
+  const menuItemsFor = (
+    id: MagicMenuItemId,
+    label: string
+  ): MagicOptionMenuItem[] => {
+    const items: MagicOptionMenuItem[] = []
+    if (CLOSE_AFTER_OPTIONS.has(id)) {
+      items.push({
+        label: `${label} & close session`,
+        onSelect: () => runOption(id, { closeSession: true }),
+      })
+    }
+    if (id === 'open-pr' && !hasOpenPr) {
+      items.push({
+        label: CREATE_MERGE_REMOVE_LABEL,
+        onSelect: () => runOption(id, { mergeAndRemove: true }),
+      })
+    }
+    return items
+  }
+
   const trigger = (
     <button
       type="button"
@@ -182,70 +247,70 @@ export function MobileToolbarMenu({
     return (
       <>
         {trigger}
-        <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
-          <SheetContent
-            side="bottom"
-            className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-            showCloseButton={false}
-          >
-            <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-              <SheetTitle>Magic</SheetTitle>
-              <SheetDescription className="sr-only">
-                Git, pull request, release, and investigation actions.
-              </SheetDescription>
-            </SheetHeader>
-            <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-              {mobileSections.map(section => (
-                <section key={section.header} aria-label={section.header}>
-                  <h3 className="px-3 pt-3 pb-1 text-xs text-muted-foreground">
-                    {section.header}
-                  </h3>
-                  {section.options.map(option => {
-                    const Icon = option.icon
-                    const isFavorite = favorites.includes(option.id)
-                    return (
-                      <div key={option.id} className="flex items-center">
-                        <button
-                          type="button"
-                          disabled={isMagicOptionUnavailable(
-                            option.id,
-                            availability
-                          )}
-                          className="flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 text-left active:bg-accent disabled:opacity-40"
-                          onClick={() => {
-                            setMenuOpen(false)
-                            handlers[option.id]()
-                          }}
-                        >
-                          <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          <span className="truncate text-sm">
-                            {option.label}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${isFavorite ? 'Unfavorite' : 'Favorite'} ${option.label}`}
-                          aria-pressed={isFavorite}
-                          className="flex size-12 shrink-0 items-center justify-center rounded-lg active:bg-accent"
-                          onClick={() => toggleFavorite(option.id)}
-                        >
-                          <Star
-                            className={cn(
-                              'h-4 w-4',
-                              isFavorite
-                                ? 'fill-warning text-warning'
-                                : 'text-muted-foreground/40'
-                            )}
-                          />
-                        </button>
-                      </div>
-                    )
-                  })}
-                </section>
-              ))}
-            </div>
-          </SheetContent>
-        </Sheet>
+        <BottomSheet
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          title="Magic"
+          description="Git, pull request, release, and investigation actions."
+        >
+          {mobileSections.map(section => (
+            <section key={section.header} aria-label={section.header}>
+              <h3 className="px-3 pt-3 pb-1 text-xs text-muted-foreground">
+                {section.header}
+              </h3>
+              {section.options.map(option => {
+                const Icon = option.icon
+                const isFavorite = favorites.includes(option.id)
+                const unavailable = isMagicOptionUnavailable(
+                  option.id,
+                  availability
+                )
+                const menuItems = menuItemsFor(option.id, option.label)
+                return (
+                  <div key={option.id} className="flex items-center">
+                    <button
+                      type="button"
+                      disabled={unavailable}
+                      className="flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 text-left active:bg-accent disabled:opacity-40"
+                      onClick={() => runOption(option.id)}
+                    >
+                      <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span className="truncate text-sm">{option.label}</span>
+                    </button>
+                    {menuItems.length > 0 && (
+                      <MagicOptionMenu
+                        label={option.label}
+                        disabled={unavailable}
+                        items={menuItems}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`${isFavorite ? 'Unfavorite' : 'Favorite'} ${option.label}`}
+                      aria-pressed={isFavorite}
+                      className="flex size-12 shrink-0 items-center justify-center rounded-lg active:bg-accent"
+                      onClick={() => toggleFavorite(option.id)}
+                    >
+                      <Star
+                        className={cn(
+                          'h-4 w-4',
+                          isFavorite
+                            ? 'fill-warning text-warning'
+                            : 'text-muted-foreground'
+                        )}
+                      />
+                    </button>
+                  </div>
+                )
+              })}
+            </section>
+          ))}
+          <p className="px-3 pt-3 text-xs text-muted-foreground">
+            Tip: open the arrow next to Commit, Commit &amp; Push, Commit This
+            Session, or Comment &amp; Close Issue to close this session when the
+            action succeeds.
+          </p>
+        </BottomSheet>
       </>
     )
   }
@@ -266,17 +331,28 @@ export function MobileToolbarMenu({
             {section.options.map(option => {
               const Icon = option.icon
               return (
-                <DropdownMenuItem
-                  key={option.id}
-                  disabled={isMagicOptionUnavailable(option.id, availability)}
-                  onSelect={handlers[option.id]}
-                >
-                  <Icon className="h-4 w-4" />
-                  {option.label}
-                  <span className="ml-auto text-xs text-muted-foreground/70">
-                    {option.key}
-                  </span>
-                </DropdownMenuItem>
+                <Fragment key={option.id}>
+                  <DropdownMenuItem
+                    disabled={isMagicOptionUnavailable(option.id, availability)}
+                    onSelect={() => runItem(option.id)}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {option.label}
+                    <span className="ml-auto text-xs text-muted-foreground/70">
+                      {shownKey(option)}
+                    </span>
+                  </DropdownMenuItem>
+                  {option.id === 'open-pr' && !hasOpenPr && (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        runOption(option.id, { mergeAndRemove: true })
+                      }
+                    >
+                      <GitMerge className="h-4 w-4" />
+                      {CREATE_MERGE_REMOVE_LABEL}
+                    </DropdownMenuItem>
+                  )}
+                </Fragment>
               )
             })}
           </Fragment>

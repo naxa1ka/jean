@@ -38,6 +38,7 @@ vi.mock('@/services/chat', () => ({
 }))
 
 import { useChatStore } from '@/store/chat-store'
+import { applyCacheInvalidationKeys } from '@/hooks/useMainWindowEventListeners'
 
 function running(sessionId: string, statusVersion = 1) {
   return {
@@ -103,6 +104,21 @@ describe('refreshRunStates', () => {
     })
   })
 
+  it('the phone app asks only its online remotes', async () => {
+    mockIsNativeApp.mockReturnValue(true)
+    mockEnabledConnections.mockReturnValue([{ id: 'r1' }])
+    snapshot.set('r1', { status: 'online' })
+    mockInvokeForServer.mockResolvedValue([])
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 JeanMobile/1.0' })
+    try {
+      await refreshRunStates(new QueryClient())
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(mockInvokeForServer.mock.calls.map(call => call[0])).toEqual(['r1'])
+  })
+
   it('refreshes one server after its socket reconnects', async () => {
     mockIsNativeApp.mockReturnValue(true)
     useChatStore.getState().addSendingSession('local-busy', 1)
@@ -147,6 +163,28 @@ describe('refreshRunStates', () => {
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: ['chat', 'session', 'missed-done'],
     })
+  })
+
+  it('refetches session lists when the snapshot ends a run', async () => {
+    useChatStore.getState().addSendingSession('missed-done', 1)
+    mockInvoke.mockResolvedValue([])
+    const queryClient = new QueryClient()
+
+    await refreshRunStates(queryClient)
+
+    expect(applyCacheInvalidationKeys).toHaveBeenCalledWith(queryClient, [
+      'sessions',
+    ])
+  })
+
+  it('keeps session lists when every run is still running', async () => {
+    useChatStore.getState().addSendingSession('busy', 1)
+    mockInvoke.mockResolvedValue([running('busy', 2)])
+
+    await refreshRunStates(new QueryClient())
+
+    expect(useChatStore.getState().sendingSessionIds).toEqual({ busy: true })
+    expect(applyCacheInvalidationKeys).not.toHaveBeenCalled()
   })
 
   it('throttles focus refreshes', async () => {

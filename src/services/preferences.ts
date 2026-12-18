@@ -97,7 +97,8 @@ export function applyOneShotKeybindingMigrations(
 import { hasBackend, hasBackendTransport } from '@/lib/environment'
 import { preserveQueryCacheOnError } from '@/lib/query-error'
 
-const isTauri = hasBackend
+/** `magicQueryKeys.all` (services/magic imports this module). */
+const MAGIC_QUERY_KEY = ['magic'] as const
 
 // Query keys for preferences
 export const preferencesQueryKeys = {
@@ -112,7 +113,7 @@ export async function loadPreferencesForServer(
   serverId: ServerId
 ): Promise<AppPreferences> {
   if (!hasBackendTransport()) {
-    logger.debug('Not in Tauri context, using default preferences')
+    logger.debug('No backend connection, using default preferences')
     return defaultPreferences
   }
 
@@ -207,6 +208,7 @@ export function useUpdateServerPreferences() {
     onSuccess: envelope => {
       queryClient.setQueryData(['server-preferences', serverId], envelope)
       queryClient.invalidateQueries({ queryKey: preferencesQueryKeys.all })
+      queryClient.invalidateQueries({ queryKey: MAGIC_QUERY_KEY })
     },
   })
 }
@@ -259,9 +261,9 @@ export function usePatchPreferences() {
         updateClientPreferences(clientPatch)
       }
       if (Object.keys(serverPatch).length === 0) return
-      if (!isTauri()) {
+      if (!hasBackend()) {
         logger.debug(
-          'Not in Tauri context, preferences not persisted to disk',
+          'No backend connection, preferences not persisted to disk',
           { patch: serverPatch }
         )
         return
@@ -298,6 +300,7 @@ export function usePatchPreferences() {
       queryClient.invalidateQueries({
         queryKey,
       })
+      queryClient.invalidateQueries({ queryKey: MAGIC_QUERY_KEY })
       logger.info('Preferences cache invalidated after patch')
     },
     onError: () => {
@@ -315,10 +318,10 @@ export function useSavePreferences() {
     mutationFn: async (preferences: AppPreferences) => {
       const [clientPreferences] = splitClientPreferencePatch(preferences)
       updateClientPreferences(clientPreferences)
-      // Skip persistence when running outside Tauri (e.g., bun run dev in browser)
-      if (!isTauri()) {
+      // Skip persistence when running without a backend (e.g., bun run dev in browser)
+      if (!hasBackend()) {
         logger.debug(
-          'Not in Tauri context, preferences not persisted to disk',
+          'No backend connection, preferences not persisted to disk',
           { preferences }
         )
         return
@@ -346,6 +349,7 @@ export function useSavePreferences() {
       queryClient.invalidateQueries({
         queryKey: preferencesQueryKeys.preferences(),
       })
+      queryClient.invalidateQueries({ queryKey: MAGIC_QUERY_KEY })
       logger.info('Preferences cache updated')
     },
   })

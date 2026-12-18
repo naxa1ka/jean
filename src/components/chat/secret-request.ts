@@ -1,5 +1,5 @@
 import type { ToolCall } from '@/types/chat'
-import { extractJeanMcpBareToolName } from './ToolCallInline'
+import { extractJeanMcpBareToolName } from './tool-call-utils'
 
 /** A secret the agent asked for with the Jean MCP `request_secret` tool. */
 export interface SecretRequest {
@@ -88,15 +88,21 @@ export function secretDeclinedMessage(label: string): string {
 }
 
 /**
- * One user message for all secrets of a card. Saved secrets come first, so
- * `isSecretSavedMessage` still matches and the chat hides the message.
+ * One user message for all secret requests of an assistant message, or null
+ * while a request has no answer. Saved answers go first, so the chat hides the
+ * message (see `isSecretSavedMessage`).
  */
-export function secretAnswerMessage(
-  saved: { label: string; saved: SavedSecret }[],
-  declined: string[]
-): string {
-  return [
-    ...saved.map(item => secretSavedMessage(item.label, item.saved)),
-    ...declined.map(secretDeclinedMessage),
-  ].join('\n\n')
+export function combinedSecretAnswers(
+  requestIds: string[],
+  answers: Partial<Record<string, string>>
+): string | null {
+  const texts: string[] = []
+  for (const id of requestIds) {
+    const text = answers[id]
+    if (text === undefined) return null
+    texts.push(text)
+  }
+  if (texts.length === 0) return null
+  const saved = texts.filter(isSecretSavedMessage)
+  return [...saved, ...texts.filter(text => !saved.includes(text))].join('\n\n')
 }

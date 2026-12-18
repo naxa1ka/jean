@@ -12,7 +12,7 @@ describe('ProjectsStore', () => {
       projectCanvasSettings: {},
       projectCanvasActiveFilters: {},
       sidebarServerFilter: null,
-      sidebarActiveTab: 'projects',
+      sidebarDensity: 'compact',
       pinnedRecentSessionIds: [],
       addProjectDialogOpen: false,
       projectSettingsDialogOpen: false,
@@ -20,51 +20,6 @@ describe('ProjectsStore', () => {
       gitInitModalOpen: false,
       gitInitModalPath: null,
       editingFolderId: null,
-      collapsedWorktreeGroupKeys: new Set<string>(),
-      editingWorktreeGroupId: null,
-    })
-  })
-
-  describe('worktree group collapse', () => {
-    it('toggles a group key', () => {
-      const { toggleWorktreeGroupCollapsed } = useProjectsStore.getState()
-      toggleWorktreeGroupCollapsed('group-1')
-      expect(
-        useProjectsStore.getState().collapsedWorktreeGroupKeys.has('group-1')
-      ).toBe(true)
-      toggleWorktreeGroupCollapsed('group-1')
-      expect(
-        useProjectsStore.getState().collapsedWorktreeGroupKeys.has('group-1')
-      ).toBe(false)
-    })
-
-    it('sets collapse and skips no-op updates', () => {
-      const { setWorktreeGroupCollapsed } = useProjectsStore.getState()
-      setWorktreeGroupCollapsed('group-1', true)
-      const collapsed = useProjectsStore.getState().collapsedWorktreeGroupKeys
-      expect(collapsed.has('group-1')).toBe(true)
-
-      setWorktreeGroupCollapsed('group-1', true)
-      expect(useProjectsStore.getState().collapsedWorktreeGroupKeys).toBe(
-        collapsed
-      )
-
-      setWorktreeGroupCollapsed('group-1', false)
-      const expanded = useProjectsStore.getState().collapsedWorktreeGroupKeys
-      expect(expanded.has('group-1')).toBe(false)
-      setWorktreeGroupCollapsed('group-1', false)
-      expect(useProjectsStore.getState().collapsedWorktreeGroupKeys).toBe(
-        expanded
-      )
-    })
-
-    it('sets the editing group id and skips no-op updates', () => {
-      const { setEditingWorktreeGroupId } = useProjectsStore.getState()
-      setEditingWorktreeGroupId('group-1')
-      const before = useProjectsStore.getState()
-      setEditingWorktreeGroupId('group-1')
-      expect(useProjectsStore.getState()).toBe(before)
-      expect(before.editingWorktreeGroupId).toBe('group-1')
     })
   })
 
@@ -255,6 +210,18 @@ describe('ProjectsStore', () => {
       const state = useProjectsStore.getState()
       expect(state.gitInitModalOpen).toBe(true)
       expect(state.gitInitModalPath).toBe('/path/to/project')
+      expect(state.gitInitModalServerId).toBeUndefined()
+    })
+
+    it('keeps the server that owns the path', () => {
+      const { openGitInitModal, closeGitInitModal } =
+        useProjectsStore.getState()
+
+      openGitInitModal('/srv/project', 'remote-1')
+      expect(useProjectsStore.getState().gitInitModalServerId).toBe('remote-1')
+
+      closeGitInitModal()
+      expect(useProjectsStore.getState().gitInitModalServerId).toBeUndefined()
     })
 
     it('closes git init modal and clears path', () => {
@@ -295,10 +262,13 @@ describe('ProjectsStore', () => {
       expect(useProjectsStore.getState().sidebarServerFilter).toBe('server-1')
     })
 
-    it('stores the selected sidebar tab', () => {
-      useProjectsStore.getState().setSidebarActiveTab('recent')
+    it('stores one sidebar density and keeps the state on a repeat', () => {
+      useProjectsStore.getState().setSidebarDensity('detailed')
+      const afterChange = useProjectsStore.getState()
+      useProjectsStore.getState().setSidebarDensity('detailed')
 
-      expect(useProjectsStore.getState().sidebarActiveTab).toBe('recent')
+      expect(afterChange.sidebarDensity).toBe('detailed')
+      expect(useProjectsStore.getState()).toBe(afterChange)
     })
 
     it('stores worktree sort mode per project', () => {

@@ -11,14 +11,14 @@
  * available.
  */
 
-import { hasBackend, isNativeApp } from './environment'
+import { hasBackend, isDesktopWindow, isNativeApp } from './environment'
+import { destroyWindow } from './native-window'
 import { invoke } from './transport'
 
 export const SESSION_CHECK_TIMEOUT_MS = 1500
 
 export async function destroyAppWindow(): Promise<void> {
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
-  await getCurrentWindow().destroy()
+  await destroyWindow()
 }
 
 /**
@@ -48,7 +48,7 @@ export async function checkHasRunningSessions(
  * otherwise destroys the window (bypasses async close quirks on Windows).
  */
 export async function requestAppQuit(): Promise<void> {
-  if (!isNativeApp()) return
+  if (!isDesktopWindow()) return
 
   if (!import.meta.env.DEV) {
     const hasRunning = await checkHasRunningSessions()

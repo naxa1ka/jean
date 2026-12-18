@@ -1,4 +1,5 @@
 import { memo, useState, useCallback } from 'react'
+import { ToolOutputText } from './ToolOutputText'
 import type { ToolCall, Question, QuestionAnswer } from '@/types/chat'
 import {
   getAskUserQuestions,
@@ -137,7 +138,7 @@ export const ToolCallsDisplay = memo(function ToolCallsDisplay({
             {otherTools.length === 1 ? '' : 's'} used
           </button>
           {expanded && (
-            <div className="ml-4 mt-1 max-w-xl space-y-1 text-xs text-muted-foreground/60">
+            <div className="ml-4 mt-1 max-w-xl space-y-1 text-xs text-muted-foreground">
               {otherTools.map(tool => (
                 <div key={tool.id}>
                   <span className="font-medium">{tool.name}</span>
@@ -146,7 +147,7 @@ export const ToolCallsDisplay = memo(function ToolCallsDisplay({
                   )}
                   {tool.input != null && (
                     <div className="overflow-x-auto">
-                      <pre className="mt-0.5 max-w-full text-[0.625rem] leading-tight whitespace-pre-wrap break-words">
+                      <pre className="mt-0.5 max-w-full text-[length:calc(var(--chat-font-size)*0.625)] leading-tight whitespace-pre-wrap break-words">
                         {typeof tool.input === 'string'
                           ? tool.input
                           : JSON.stringify(tool.input, null, 2)}
@@ -159,12 +160,14 @@ export const ToolCallsDisplay = memo(function ToolCallsDisplay({
                     tool.name !== 'Read' &&
                     !isPlaceholderToolOutput(tool.output) && (
                       <div className="mt-1 overflow-x-auto">
-                        <div className="text-[0.625rem] text-muted-foreground/50 mb-0.5">
+                        <div className="text-[length:calc(var(--chat-font-size)*0.625)] text-muted-foreground mb-0.5">
                           Output:
                         </div>
-                        <pre className="max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-1.5 text-[0.625rem] font-mono leading-tight text-foreground/80">
-                          {tool.output}
-                        </pre>
+                        <ToolOutputText
+                          toolCall={tool}
+                          output={tool.output}
+                          className="max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-1.5 text-[length:calc(var(--chat-font-size)*0.625)] font-mono leading-tight text-foreground/80"
+                        />
                       </div>
                     )}
                 </div>

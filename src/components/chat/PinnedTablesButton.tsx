@@ -6,6 +6,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  MOBILE_FULLSCREEN_SAFE_AREA_CLASS,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Markdown } from '@/components/ui/markdown'
@@ -18,6 +19,7 @@ import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { COMPOSER_TAB_CLASS } from './composer-surface'
+import { MessageThreadContextMenu } from './message-thread-context-menu'
 
 /** Column names of a markdown table: pinned card title when it has no heading. */
 export function pinnedTableTitle(markdown: string): string {
@@ -83,7 +85,9 @@ export function PinnedTablesButton({
         <TooltipContent>Pinned tables</TooltipContent>
       </Tooltip>
       <Dialog open={isOpen} onOpenChange={setOpen}>
-        <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none !px-2 sm:!px-6 sm:!top-8 sm:!h-[calc(100dvh-2rem)] sm:!border-x-0 sm:!border-b-0 flex flex-col">
+        <DialogContent
+          className={`!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none !px-2 sm:!px-6 sm:!top-8 sm:!h-[calc(100dvh-2rem)] sm:!border-x-0 sm:!border-b-0 flex flex-col ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
+        >
           <DialogHeader className="text-left pl-2 pr-10 sm:pl-0">
             <DialogTitle className="flex items-center gap-2">
               <Thumbtack className="h-4 w-4" />
@@ -113,19 +117,23 @@ export function PinnedTablesButton({
                       <span>Show in chat</span>
                     </button>
                   </div>
-                  <div
-                    className={
-                      isMobile ? 'px-1 text-sm [&_td]:px-2 [&_th]:px-2' : 'px-3'
-                    }
-                  >
-                    <Markdown
-                      sessionId={sessionId}
-                      tableKey={pin.key}
-                      compact={isMobile}
+                  <MessageThreadContextMenu messageText={pin.markdown}>
+                    <div
+                      className={
+                        isMobile
+                          ? 'px-1 text-sm [&_td]:px-2 [&_th]:px-2'
+                          : 'px-3'
+                      }
                     >
-                      {pin.markdown}
-                    </Markdown>
-                  </div>
+                      <Markdown
+                        sessionId={sessionId}
+                        tableKey={pin.key}
+                        compact={isMobile}
+                      >
+                        {pin.markdown}
+                      </Markdown>
+                    </div>
+                  </MessageThreadContextMenu>
                 </section>
               ))}
             </div>

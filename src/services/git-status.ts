@@ -25,6 +25,12 @@ import type {
 import type { GitDiff, CommitHistoryResult } from '@/types/git-diff'
 import { toastActionLabel } from '@/lib/toast-action-label'
 import { logger } from '@/lib/logger'
+import { hasLocalMachine } from '@/lib/mobile-shell'
+import {
+  invokeOnServer,
+  serverConnectionManager,
+} from '@/lib/server-connections'
+import type { ServerId } from '@/types/server-resource'
 import { queryClient } from '@/lib/query-client'
 
 // ============================================================================
@@ -175,7 +181,19 @@ function logBackgroundPollingError(command: string, error: unknown) {
  */
 export async function setAppFocusState(focused: boolean): Promise<void> {
   if (!isTauri()) return
-  await invoke('set_app_focus_state', { focused })
+  // Each server polls only the worktrees of clients that reported focus, so
+  // tell every connected remote server too. The phone core does not poll.
+  const calls: Promise<unknown>[] = onlineRemoteServerIds().map(serverId =>
+    invokeOnServer(serverId, 'set_app_focus_state', { focused })
+  )
+  if (hasLocalMachine()) calls.push(invoke('set_app_focus_state', { focused }))
+  await Promise.all(calls)
+}
+
+function onlineRemoteServerIds(): ServerId[] {
+  return [...serverConnectionManager.getSnapshot().values()]
+    .filter(server => server.status === 'online')
+    .map(server => server.serverId)
 }
 
 /**
@@ -195,7 +213,8 @@ export async function setActiveWorktreeForPolling(
       prNumber: info.prNumber ?? null,
       prUrl: info.prUrl ?? null,
     })
-  } else {
+  } else if (hasLocalMachine()) {
+    // Clearing carries no worktree id, so the phone app has no server to tell.
     await invoke('set_active_worktree_for_polling', {
       worktreeId: null,
       worktreePath: null,
@@ -207,14 +226,34 @@ export async function setActiveWorktreeForPolling(
 }
 
 /**
+ * Ask a server to poll now. `worktreeId` routes the request to the server that
+ * owns the worktree. Without it the active transport gets it, except in the
+ * phone app: its active transport is the phone core, which does not poll.
+ * Best effort: a failed refresh must not fail the git operation before it.
+ */
+async function triggerImmediatePoll(
+  command: string,
+  worktreeId?: string | null
+): Promise<void> {
+  if (!isTauri()) return
+  if (!worktreeId && !hasLocalMachine()) return
+  try {
+    await invoke(command, worktreeId ? { worktreeId } : undefined)
+  } catch (error) {
+    logger.warn(`${command} failed`, { error })
+  }
+}
+
+/**
  * Trigger an immediate git status poll.
  *
  * This bypasses the normal polling interval and debounce timer.
  * Useful after git operations like pull, push, commit, etc.
  */
-export async function triggerImmediateGitPoll(): Promise<void> {
-  if (!isTauri()) return
-  await invoke('trigger_immediate_git_poll')
+export function triggerImmediateGitPoll(
+  worktreeId?: string | null
+): Promise<void> {
+  return triggerImmediatePoll('trigger_immediate_git_poll', worktreeId)
 }
 
 /**
@@ -225,14 +264,16 @@ export async function triggerImmediateGitPoll(): Promise<void> {
  * @returns Output from git pull command
  */
 export async function gitPull(
+  worktreeId: string,
   worktreePath: string,
   baseBranch: string,
   remote?: string
 ): Promise<string> {
   if (!isTauri()) {
-    throw new Error('Git pull only available in Tauri')
+    throw new Error('Git pull needs a backend connection')
   }
   return invoke<string>('git_pull', {
+    worktreeId,
     worktreePath,
     baseBranch,
     remote: remote ?? null,
@@ -242,21 +283,27 @@ export async function gitPull(
 /**
  * Stash all local changes including untracked files.
  */
-export async function gitStash(worktreePath: string): Promise<string> {
+export async function gitStash(
+  worktreeId: string,
+  worktreePath: string
+): Promise<string> {
   if (!isTauri()) {
-    throw new Error('Git stash only available in Tauri')
+    throw new Error('Git stash needs a backend connection')
   }
-  return invoke<string>('git_stash', { worktreePath })
+  return invoke<string>('git_stash', { worktreeId, worktreePath })
 }
 
 /**
  * Pop the most recent stash.
  */
-export async function gitStashPop(worktreePath: string): Promise<string> {
+export async function gitStashPop(
+  worktreeId: string,
+  worktreePath: string
+): Promise<string> {
   if (!isTauri()) {
-    throw new Error('Git stash pop only available in Tauri')
+    throw new Error('Git stash pop needs a backend connection')
   }
-  return invoke<string>('git_stash_pop', { worktreePath })
+  return invoke<string>('git_stash_pop', { worktreeId, worktreePath })
 }
 
 // ============================================================================
@@ -329,8 +376,8 @@ export async function performGitPull(opts: GitPullOptions): Promise<boolean> {
   }
 
   try {
-    await gitPull(worktreePath, baseBranch, remote)
-    await triggerImmediateGitPoll()
+    await gitPull(worktreeId, worktreePath, baseBranch, remote)
+    await triggerImmediateGitPoll(worktreeId)
     invalidateJeanConfigQueries()
     if (projectId) fetchWorktreesStatus(projectId)
     if (keepLoadingOnSuccess) {
@@ -362,11 +409,11 @@ export async function performGitPull(opts: GitPullOptions): Promise<boolean> {
 
       toast.loading('Auto-stashing local changes...', { id: toastId })
       try {
-        await gitStash(worktreePath)
-        await gitPull(worktreePath, baseBranch, remote)
+        await gitStash(worktreeId, worktreePath)
+        await gitPull(worktreeId, worktreePath, baseBranch, remote)
         toast.loading('Restoring stashed changes...', { id: toastId })
-        await gitStashPop(worktreePath)
-        await triggerImmediateGitPoll()
+        await gitStashPop(worktreeId, worktreePath)
+        await triggerImmediateGitPoll(worktreeId)
         invalidateJeanConfigQueries()
         if (projectId) fetchWorktreesStatus(projectId)
         if (keepLoadingOnSuccess) {
@@ -515,7 +562,7 @@ async function runGitSync(
       pushRemote,
       pull.worktreeId || pull.projectId
     )
-    await triggerImmediateGitPoll()
+    await triggerImmediateGitPoll(pull.worktreeId)
     if (pull.projectId) fetchWorktreesStatus(pull.projectId)
     if (result.permissionDenied) {
       toast.error('Sync failed', {
@@ -532,36 +579,13 @@ async function runGitSync(
       toast.success('Synced with remote', { id: toastId })
     }
   } catch (error) {
-    if (String(error).includes('Merge conflicts in:')) {
-      // Pushing merged new commits from the PR branch hit conflicts
-      toast.warning('Sync resulted in merge conflicts', {
-        id: toastId,
-        duration: Infinity,
-        action: {
-          label: toastActionLabel('Resolve Conflicts'),
-          onClick: () => {
-            if (pull.onMergeConflict) {
-              pull.onMergeConflict()
-              return
-            }
-            window.dispatchEvent(
-              new CustomEvent('magic-command', {
-                detail: { command: 'resolve-conflicts' },
-              })
-            )
-          },
-        },
-      })
-      return
-    }
     toast.error(`Sync failed: ${error}`, { id: toastId })
   }
 }
 
 /**
  * Push current branch to remote. If prNumber is provided, uses PR-aware push
- * that handles fork remotes, merges new commits from the PR branch, and never
- * force pushes.
+ * that handles fork remotes and uses --force-with-lease.
  * Falls back to creating a new branch if pushing to the PR branch fails.
  *
  * @param worktreePath - Path to the worktree/repository
@@ -575,7 +599,7 @@ export async function gitPush(
   ownerId?: string
 ): Promise<GitPushResponse> {
   if (!isTauri()) {
-    throw new Error('Git push only available in Tauri')
+    throw new Error('Git push needs a backend connection')
   }
   const endGitSync = beginGitSync(ownerId)
   try {
@@ -594,6 +618,11 @@ export interface GitRemote {
   name: string
 }
 
+/** The worktree or project whose path a repository command receives. */
+export type GitRepoOwner =
+  | { worktreeId: string; projectId?: never }
+  | { projectId: string; worktreeId?: never }
+
 function sortRemotesOriginFirst(remotes: GitRemote[]): GitRemote[] {
   const origin = remotes.find(remote => remote.name === 'origin')
   if (!origin) return remotes
@@ -603,8 +632,15 @@ function sortRemotesOriginFirst(remotes: GitRemote[]): GitRemote[] {
 /**
  * Get all git remotes for a repository.
  */
-export async function getGitRemotes(repoPath: string): Promise<GitRemote[]> {
-  const remotes = await invoke<GitRemote[]>('get_git_remotes', { repoPath })
+export async function getGitRemotes(
+  owner: GitRepoOwner,
+  repoPath: string
+): Promise<GitRemote[]> {
+  const remotes = await invoke<GitRemote[]>('get_git_remotes', {
+    worktreeId: owner.worktreeId,
+    projectId: owner.projectId,
+    repoPath,
+  })
   return sortRemotesOriginFirst(remotes)
 }
 
@@ -612,10 +648,16 @@ export async function getGitRemotes(repoPath: string): Promise<GitRemote[]> {
  * Remove a git remote from a repository.
  */
 export async function removeGitRemote(
+  owner: GitRepoOwner,
   repoPath: string,
   remoteName: string
 ): Promise<void> {
-  await invoke('remove_git_remote', { repoPath, remoteName })
+  await invoke('remove_git_remote', {
+    worktreeId: owner.worktreeId,
+    projectId: owner.projectId,
+    repoPath,
+    remoteName,
+  })
 }
 
 /**
@@ -678,9 +720,10 @@ export async function setPrWorktreesForPolling(
  * This bypasses the normal remote polling interval.
  * Useful when you want to force-refresh PR status.
  */
-export async function triggerImmediateRemotePoll(): Promise<void> {
-  if (!isTauri()) return
-  await invoke('trigger_immediate_remote_poll')
+export function triggerImmediateRemotePoll(
+  worktreeId?: string | null
+): Promise<void> {
+  return triggerImmediatePoll('trigger_immediate_remote_poll', worktreeId)
 }
 
 /** Keep a worktree id on path-based git commands so routing can see its owner. */
@@ -699,15 +742,24 @@ function withWorktreeOwner(
  * @param baseBranch - Base branch name (used for "branch" diff type)
  * @param baseRemote - Remote the base branch lives on (defaults to origin)
  */
+/** Narrows getGitDiff. */
+export interface GitDiffScope {
+  /** List the files with counts and hash, without patch text */
+  filesOnly?: boolean
+  /** Only these repo-relative paths (both paths of a rename) */
+  paths?: string[]
+}
+
 export async function getGitDiff(
   worktreePath: string,
   diffType: 'uncommitted' | 'branch',
   baseBranch?: string,
   baseRemote?: string,
-  worktreeId?: string
+  worktreeId?: string,
+  scope?: GitDiffScope
 ): Promise<GitDiff> {
   if (!isTauri()) {
-    throw new Error('Git diff only available in Tauri')
+    throw new Error('Git diff needs a backend connection')
   }
   const diff = await invoke<GitDiff>(
     'get_git_diff',
@@ -716,9 +768,11 @@ export async function getGitDiff(
       diffType,
       baseBranch,
       baseRemote,
+      ...scope,
     })
   )
-  if (worktreeId) syncGitStatusDiffTotals(worktreeId, diff)
+  // A path-limited diff has the totals of its paths only.
+  if (worktreeId && !scope?.paths) syncGitStatusDiffTotals(worktreeId, diff)
   return diff
 }
 
@@ -778,7 +832,7 @@ export async function getCommitHistory(
   worktreeId?: string
 ): Promise<CommitHistoryResult> {
   if (!isTauri()) {
-    throw new Error('Commit history only available in Tauri')
+    throw new Error('Commit history needs a backend connection')
   }
   return invoke<CommitHistoryResult>(
     'get_commit_history',
@@ -803,7 +857,7 @@ export async function getCommitDiff(
   worktreeId?: string
 ): Promise<GitDiff> {
   if (!isTauri()) {
-    throw new Error('Commit diff only available in Tauri')
+    throw new Error('Commit diff needs a backend connection')
   }
   return invoke<GitDiff>(
     'get_commit_diff',
@@ -822,7 +876,7 @@ export async function getRepoBranches(
   worktreeId?: string
 ): Promise<string[]> {
   if (!isTauri()) {
-    throw new Error('Branch listing only available in Tauri')
+    throw new Error('Branch listing needs a backend connection')
   }
   return invoke<string[]>(
     'get_repo_branches',
@@ -840,7 +894,7 @@ export async function revertFile(
   worktreeId?: string
 ): Promise<void> {
   if (!isTauri()) {
-    throw new Error('Revert file only available in Tauri')
+    throw new Error('Revert file needs a backend connection')
   }
   return invoke(
     'revert_file',
@@ -1021,15 +1075,27 @@ export function useAppFocusTracking() {
     window.addEventListener('focus', handleFocus)
     window.addEventListener('blur', handleBlur)
 
-    // Set initial focus state
-    void setAppFocusState(document.hasFocus()).catch(error =>
-      logBackgroundPollingError('set_app_focus_state', error)
-    )
+    const reportCurrentFocus = () =>
+      void setAppFocusState(document.hasFocus()).catch(error =>
+        logBackgroundPollingError('set_app_focus_state', error)
+      )
+    reportCurrentFocus()
+
+    // A server forgets a client's focus when its connection drops; report it
+    // again when the set of online remote servers changes.
+    let onlineKey = onlineRemoteServerIds().join(',')
+    const unsubscribeServers = serverConnectionManager.subscribe(() => {
+      const next = onlineRemoteServerIds().join(',')
+      if (next === onlineKey) return
+      onlineKey = next
+      reportCurrentFocus()
+    })
 
     return () => {
       isMounted.current = false
       window.removeEventListener('focus', handleFocus)
       window.removeEventListener('blur', handleBlur)
+      unsubscribeServers()
     }
   }, [wsConnected])
 }

@@ -9,6 +9,12 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  PREVIEW_DIALOG_BODY_CLASS,
+  PREVIEW_DIALOG_CONTENT_CLASS,
+  PREVIEW_DIALOG_FOOTER_BUTTON_CLASS,
+  PREVIEW_DIALOG_FOOTER_CLASS,
+  PREVIEW_DIALOG_FOOTER_PRIMARY_BUTTON_CLASS,
+  PREVIEW_DIALOG_HEADER_CLASS,
 } from '@/components/ui/dialog'
 import {
   Tooltip,
@@ -17,6 +23,7 @@ import {
 } from '@/components/ui/tooltip'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Markdown } from '@/components/ui/markdown'
+import { MessageThreadContextMenu } from './message-thread-context-menu'
 import { useChatStore } from '@/store/chat-store'
 
 function isMarkdownFile(filename: string | undefined): boolean {
@@ -168,7 +175,7 @@ export function TextFilePreview({
                     type="button"
                     aria-label={`Remove ${textFile.filename}`}
                     onClick={e => handleRemove(e, textFile)}
-                    className="absolute -top-1.5 -right-1.5 p-0.5 bg-destructive text-white rounded-full opacity-100 transition-opacity shadow-sm hover:bg-destructive/90 z-10"
+                    className="absolute -top-1.5 -right-1.5 p-0.5 bg-destructive text-destructive-foreground rounded-full opacity-100 transition-opacity shadow-sm hover:bg-destructive/90 z-10"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -185,18 +192,18 @@ export function TextFilePreview({
         open={!!openFileId}
         onOpenChange={open => !open && handleDialogClose()}
       >
-        <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-fit sm:max-h-[85vh] sm:!rounded-lg sm:p-4 bg-background/95">
-          <DialogTitle className="text-sm font-medium flex items-center gap-2">
-            <FileText className="h-4 w-4" />
-            {openFile?.filename}
-            <span className="text-muted-foreground font-normal">
+        <DialogContent className={PREVIEW_DIALOG_CONTENT_CLASS}>
+          <DialogTitle className={PREVIEW_DIALOG_HEADER_CLASS}>
+            <FileText className="h-4 w-4 shrink-0" />
+            <span className="truncate">{openFile?.filename}</span>
+            <span className="shrink-0 text-muted-foreground font-normal">
               ({openFile ? formatBytes(openFile.size) : ''})
             </span>
           </DialogTitle>
           <DialogDescription className="sr-only">
             Preview of pending text file content before sending.
           </DialogDescription>
-          <ScrollArea className="h-[calc(85vh-8rem)] mt-2">
+          <ScrollArea className={PREVIEW_DIALOG_BODY_CLASS}>
             {isEditing ? (
               <textarea
                 ref={textareaRef}
@@ -209,9 +216,16 @@ export function TextFilePreview({
               />
             ) : isMarkdownFile(openFile?.filename) ? (
               <div className="p-3 select-text cursor-text">
-                <Markdown className="text-sm">
-                  {openFile?.content ?? ''}
-                </Markdown>
+                <MessageThreadContextMenu
+                  messageText={openFile?.content ?? ''}
+                  copyMessageLabel="Copy file"
+                >
+                  <div>
+                    <Markdown className="text-sm">
+                      {openFile?.content ?? ''}
+                    </Markdown>
+                  </div>
+                </MessageThreadContextMenu>
               </div>
             ) : (
               <pre className="text-xs font-mono whitespace-pre-wrap break-words p-3 bg-muted rounded-md select-text cursor-text">
@@ -219,7 +233,7 @@ export function TextFilePreview({
               </pre>
             )}
           </ScrollArea>
-          <div className="flex items-center gap-1 pt-2 border-t border-border/50">
+          <div className={PREVIEW_DIALOG_FOOTER_CLASS}>
             {isEditing ? (
               <>
                 <Tooltip>
@@ -229,13 +243,15 @@ export function TextFilePreview({
                         type="button"
                         onClick={handleCancelEdit}
                         disabled={isSaving}
-                        className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors text-xs disabled:pointer-events-none"
+                        className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
                       >
                         Cancel
                       </button>
                     </span>
                   </TooltipTrigger>
-                  <TooltipContent>Cancel editing</TooltipContent>
+                  <TooltipContent className="max-sm:hidden">
+                    Cancel editing
+                  </TooltipContent>
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -244,14 +260,16 @@ export function TextFilePreview({
                         type="button"
                         onClick={() => openFile && handleSaveEdit(openFile)}
                         disabled={isSaving}
-                        className="px-3 py-1.5 rounded-md text-primary-foreground bg-primary hover:bg-primary/90 transition-colors flex items-center gap-1 text-xs disabled:pointer-events-none"
+                        className={PREVIEW_DIALOG_FOOTER_PRIMARY_BUTTON_CLASS}
                       >
                         <Check className="h-3.5 w-3.5" />
                         Save
                       </button>
                     </span>
                   </TooltipTrigger>
-                  <TooltipContent>Save changes</TooltipContent>
+                  <TooltipContent className="max-sm:hidden">
+                    Save changes
+                  </TooltipContent>
                 </Tooltip>
               </>
             ) : (
@@ -263,13 +281,15 @@ export function TextFilePreview({
                       onClick={() =>
                         openFile?.content && handleCopy(openFile.content)
                       }
-                      className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors flex items-center gap-1.5 text-xs"
+                      className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
                     >
                       <Copy className="h-3.5 w-3.5" />
                       Copy
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>Copy to clipboard</TooltipContent>
+                  <TooltipContent className="max-sm:hidden">
+                    Copy to clipboard
+                  </TooltipContent>
                 </Tooltip>
                 {!disabled && sessionId && (
                   <Tooltip>
@@ -280,13 +300,15 @@ export function TextFilePreview({
                           openFile?.content !== undefined &&
                           handleStartEdit(openFile.content)
                         }
-                        className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors flex items-center gap-1.5 text-xs"
+                        className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
                       >
                         <Pencil className="h-3.5 w-3.5" />
                         Edit
                       </button>
                     </TooltipTrigger>
-                    <TooltipContent>Edit content</TooltipContent>
+                    <TooltipContent className="max-sm:hidden">
+                      Edit content
+                    </TooltipContent>
                   </Tooltip>
                 )}
               </>

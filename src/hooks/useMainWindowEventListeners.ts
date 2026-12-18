@@ -4,15 +4,16 @@ import { isNativeApp, hasBackend } from '@/lib/environment'
 import { notify } from '@/lib/notifications'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useUIStore } from '@/store/ui-store'
+import { currentRightPanelWorktreeId } from '@/lib/right-panel'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
 import { isPanelTerminal, useTerminalStore } from '@/store/terminal-store'
 import { useBrowserStore } from '@/store/browser-store'
 import { projectsQueryKeys } from '@/services/projects'
+import { magicQueryKeys } from '@/services/magic'
 import { chatQueryKeys, restoreReturnedQueuedMessage } from '@/services/chat'
 import { MCP_SERVERS_KEY } from '@/services/mcp'
 import { claudeCliQueryKeys } from '@/services/claude-cli'
-import { planQueueQueryKeys } from '@/services/plan-queue'
 import type {
   AllSessionsResponse,
   QueuedMessage,
@@ -30,25 +31,29 @@ import { toast } from 'sonner'
 import { useCommandContext } from './use-command-context'
 import { useLatestRef } from './useLatestRef'
 import { usePreferences, preferencesQueryKeys } from '@/services/preferences'
-import type {
-  AppPreferences,
-  CloseConfirmBypassModifier,
-} from '@/types/preferences'
-import {
-  stripShortcutModifier,
-  type CloseSessionOrWorktreeDetail,
-} from '@/lib/confirm-bypass'
+import type { AppPreferences } from '@/types/preferences'
 import { playWaitingSound } from '@/lib/sounds'
 import { logger } from '@/lib/logger'
 import {
   eventToShortcutString,
   isModKeyEvent,
   DEFAULT_KEYBINDINGS,
+  KEYBINDING_DEFINITIONS,
   type KeybindingAction,
   type KeybindingsMap,
 } from '@/types/keybindings'
 import { installWindowKeyboardFocusRestore } from '@/lib/restore-keyboard-focus'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { openWorktreeDraftForSelectedProject } from '@/components/chat/open-worktree-draft'
+import { normalizeReleaseNotes } from '@/lib/app-update'
+
+/** `updater_check` result (desktop command contract, docs/go-rewrite/PLAN.md). */
+interface AppUpdate {
+  version: string
+  notes: string | null
+  date: string | null
+  manual: boolean
+}
 
 const PLAN_DIALOG_APPROVAL_ACTIONS = new Set<KeybindingAction>([
   'approve_plan',
@@ -68,20 +73,9 @@ interface RunEnvironmentStartedEvent {
 export function handleRunEnvironmentStarted(
   payload: RunEnvironmentStartedEvent
 ): void {
-  const terminalStore = useTerminalStore.getState()
-  terminalStore.registerStartedRun(
-    payload.worktreeId,
-    payload.terminalId,
-    payload.command
-  )
-
-  const uiState = useUIStore.getState()
-  if (
-    uiState.sessionChatModalOpen &&
-    uiState.sessionChatModalWorktreeId === payload.worktreeId
-  ) {
-    terminalStore.setModalTerminalOpen(payload.worktreeId, true)
-  }
+  useTerminalStore
+    .getState()
+    .registerStartedRun(payload.worktreeId, payload.terminalId, payload.command)
 }
 
 export function shouldLetPlanDialogHandleAction(
@@ -132,7 +126,8 @@ export function shouldLetChatInputHandleAction(
     action === 'approve_plan' &&
     !planDialogOpen &&
     target instanceof Element &&
-    target.closest('[data-chat-input]') !== null
+    // Other fields that send on Cmd/Ctrl+Enter (e.g. GitHub comments) opt in
+    target.closest('[data-chat-input], [data-mod-enter-submit]') !== null
   )
 }
 
@@ -160,11 +155,28 @@ function canCaretMove(
   )
 }
 
-/** Cmd/Ctrl+1-9 opens Recent sessions while the Recent list is visible. */
+/** Cmd/Ctrl+1-9 opens Inbox sessions while the sidebar shows Inbox rows. */
 export function isRecentSessionsShortcutActive(): boolean {
   return (
     useUIStore.getState().leftSidebarVisible &&
-    useProjectsStore.getState().sidebarActiveTab === 'recent'
+    useProjectsStore.getState().inboxHasRows
+  )
+}
+
+const NATIVE_ONLY_ACTIONS = new Set(
+  KEYBINDING_DEFINITIONS.filter(d => d.nativeOnly).map(d => d.action)
+)
+
+/** Web access leaves native-only shortcuts to the browser. */
+export function withoutUnsupportedKeybindings(
+  keybindings: KeybindingsMap,
+  native: boolean
+): KeybindingsMap {
+  if (native) return keybindings
+  return Object.fromEntries(
+    Object.entries(keybindings).filter(
+      ([action]) => !NATIVE_ONLY_ACTIONS.has(action as KeybindingAction)
+    )
   )
 }
 
@@ -184,43 +196,6 @@ export function findKeybindingAction(
   return null
 }
 
-/**
- * Resolve a shortcut to an action, honoring the close-confirmation bypass
- * modifier. The held modifier serializes into a different shortcut string
- * (e.g. `mod+shift+w` vs `mod+w`), so when the raw string matches nothing we
- * strip the configured modifier and retry, but accept the retry ONLY for the
- * close action, or a held modifier could shadow unrelated bindings.
- */
-export function resolveShortcutWithBypass(
-  shortcut: string,
-  keybindings: KeybindingsMap,
-  bypassModifier: CloseConfirmBypassModifier | undefined
-): { matchedAction: KeybindingAction | null; bypassConfirm: boolean } {
-  const direct = findKeybindingAction(shortcut, keybindings)
-  if (direct) return { matchedAction: direct, bypassConfirm: false }
-
-  const stripped = stripShortcutModifier(shortcut, bypassModifier)
-  const candidate = stripped
-    ? findKeybindingAction(stripped, keybindings)
-    : null
-  if (candidate === 'close_session_or_worktree') {
-    return { matchedAction: candidate, bypassConfirm: true }
-  }
-  return { matchedAction: null, bypassConfirm: false }
-}
-
-/**
- * The Agents page is open (section selected and Agents on for a server, the
- * same rule as useShowAgents). It has one fixed session and no worktree, so
- * the new-session and close shortcuts must not reach the project handlers.
- */
-export function isAgentsViewActive(queryClient: QueryClient): boolean {
-  if (useUIStore.getState().railSection !== 'agents') return false
-  return queryClient
-    .getQueriesData<AppPreferences>({ queryKey: preferencesQueryKeys.all })
-    .some(([, data]) => data?.agents_enabled === true)
-}
-
 export function useWindowKeyboardFocusRestore() {
   const isMobile = useIsMobile()
 
@@ -228,10 +203,8 @@ export function useWindowKeyboardFocusRestore() {
     if (!isNativeApp() || isMobile) return
     return installWindowKeyboardFocusRestore({
       subscribeToNativeFocus: async handler => {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window')
-        return getCurrentWindow().onFocusChanged(event => {
-          handler(event.payload)
-        })
+        const { onWindowFocusChanged } = await import('@/lib/native-window')
+        return onWindowFocusChanged(handler)
       },
     })
   }, [isMobile])
@@ -315,19 +288,16 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['multi-server', 'projects'],
         })
-        // Worktree marks feed the bell "Tracked" tab.
-        queryClient.invalidateQueries({
-          queryKey: ['all-sessions', 'tracked'],
-        })
+        queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         break
       case 'preferences':
         queryClient.invalidateQueries({
           queryKey: ['preferences'],
         })
-        // A mark that becomes tracked (or not) changes the tracked list.
-        queryClient.invalidateQueries({
-          queryKey: ['all-sessions', 'tracked'],
-        })
+        queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
+        break
+      case 'magic':
+        queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         break
       case 'ui-state':
         queryClient.invalidateQueries({
@@ -346,13 +316,16 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['saved-contexts'],
         })
+        // Issue contexts linked to a session (MCP `link_session_issue`).
+        queryClient.invalidateQueries({
+          queryKey: ['github', 'loaded-contexts'],
+        })
         break
       case 'secret-request':
         queryClient.invalidateQueries({ queryKey: ['secret-request'] })
         break
-      case 'plan-queue':
-        // Queue files moved: refreshes usePlanQueue and usePlanQueueSummaries.
-        queryClient.invalidateQueries({ queryKey: planQueueQueryKeys.all })
+      case 'diff-viewed':
+        queryClient.invalidateQueries({ queryKey: ['diff-viewed'] })
         break
     }
   }
@@ -612,20 +585,12 @@ export function switchActiveTerminalTabByIndexForShortcut(
 }
 
 /**
- * View → Toggle Browser and the `toggle_browser` shortcut.
- * Session chat cycles closed → modal drawer → bottom panel → closed.
- * The main window cycles closed → side pane → bottom panel → closed.
+ * View → Toggle Browser and the `toggle_browser` shortcut: toggles the
+ * right panel's Browser tab for the current worktree.
  */
 export function toggleBrowserKeybinding(): void {
-  const uiState = useUIStore.getState()
-  const chatState = useChatStore.getState()
-  const worktreeId = uiState.sessionChatModalOpen
-    ? (uiState.sessionChatModalWorktreeId ?? chatState.activeWorktreeId)
-    : chatState.activeWorktreeId
-  if (!worktreeId) return
-  useBrowserStore
-    .getState()
-    .toggleBrowserSurface(worktreeId, uiState.sessionChatModalOpen)
+  const worktreeId = currentRightPanelWorktreeId()
+  if (worktreeId) useBrowserStore.getState().toggleModal(worktreeId)
 }
 
 /**
@@ -638,8 +603,7 @@ export function toggleBrowserKeybinding(): void {
 function executeKeybindingAction(
   action: KeybindingAction,
   commandContext: ReturnType<typeof useCommandContext>,
-  queryClient: QueryClient,
-  bypassConfirm = false
+  queryClient: QueryClient
 ) {
   // Canvas-only actions: blocked when the session chat modal is open
   const CANVAS_ONLY_ACTIONS = new Set<KeybindingAction>(['focus_canvas_search'])
@@ -667,17 +631,6 @@ function executeKeybindingAction(
       const { fileBrowserVisible, setFileBrowserVisible } =
         useUIStore.getState()
       setFileBrowserVisible(!fileBrowserVisible)
-      break
-    }
-    case 'show_workspace':
-    case 'show_agents': {
-      logger.debug(`Keybinding: ${action}`)
-      // Disabled Agents falls back to Workspace in the rail
-      const ui = useUIStore.getState()
-      const section = action === 'show_agents' ? 'agents' : 'workspace'
-      // Another section: restore its panel. Same section: show it.
-      if (ui.railSection === section) ui.setLeftSidebarVisible(true)
-      else ui.setRailSection(section, true)
       break
     }
     case 'toggle_zen_mode': {
@@ -720,9 +673,12 @@ function executeKeybindingAction(
             useProjectsStore.getState().selectedWorktreeId)
 
       // Resolve path: chat store first, then fall back to worktrees query cache (canvas)
+      // The path must belong to targetWorktreeId: both go to get_run_scripts.
       let targetWorktreePath = targetWorktreeId
-        ? (chatStore.activeWorktreePath ??
-          chatStore.worktreePaths[targetWorktreeId])
+        ? (chatStore.worktreePaths[targetWorktreeId] ??
+          (targetWorktreeId === chatStore.activeWorktreeId
+            ? chatStore.activeWorktreePath
+            : null))
         : null
 
       if (!targetWorktreePath && targetWorktreeId) {
@@ -749,10 +705,11 @@ function executeKeybindingAction(
         let runScripts: string[] = []
         try {
           runScripts = await queryClient.fetchQuery<string[]>({
-            queryKey: ['run-scripts', resolvedWorktreePath],
+            queryKey: ['run-scripts', targetWorktreeId, resolvedWorktreePath],
             queryFn: () =>
               invoke<string[]>('get_run_scripts', {
                 worktreePath: resolvedWorktreePath,
+                worktreeId: targetWorktreeId,
               }),
             staleTime: 0,
           })
@@ -867,17 +824,16 @@ function executeKeybindingAction(
       if (closeActiveTerminalTabForShortcut()) break
       // Default: close session/worktree
       logger.debug('Keybinding: close_session_or_worktree')
-      window.dispatchEvent(
-        new CustomEvent<CloseSessionOrWorktreeDetail>(
-          'close-session-or-worktree',
-          { detail: { bypassConfirm } }
-        )
-      )
+      window.dispatchEvent(new CustomEvent('close-session-or-worktree'))
       break
     }
     case 'new_worktree':
       logger.debug('Keybinding: new_worktree')
       window.dispatchEvent(new CustomEvent('create-new-worktree'))
+      break
+    case 'new_worktree_draft':
+      logger.debug('Keybinding: new_worktree_draft')
+      openWorktreeDraftForSelectedProject()
       break
     case 'cycle_execution_mode': {
       logger.debug('Keybinding: cycle_execution_mode')
@@ -941,21 +897,19 @@ function executeKeybindingAction(
       break
     case 'toggle_terminal': {
       logger.debug('Keybinding: toggle_terminal')
-      const uiState = useUIStore.getState()
-      const chatState = useChatStore.getState()
-      if (uiState.sessionChatModalOpen) {
-        const wid =
-          uiState.sessionChatModalWorktreeId ?? chatState.activeWorktreeId
-        if (wid) useTerminalStore.getState().toggleModalTerminal(wid)
-      } else {
-        const wid = chatState.activeWorktreeId
-        if (wid) useTerminalStore.getState().toggleTerminal(wid)
-      }
+      const wid = currentRightPanelWorktreeId()
+      if (wid) useTerminalStore.getState().toggleModalTerminal(wid)
       break
     }
     case 'toggle_browser': {
       logger.debug('Keybinding: toggle_browser')
       toggleBrowserKeybinding()
+      break
+    }
+    case 'open_scripts_menu': {
+      logger.debug('Keybinding: open_scripts_menu')
+      const wid = currentRightPanelWorktreeId()
+      if (wid) useUIStore.getState().setScriptsModalWorktreeId(wid)
       break
     }
     case 'open_provider_dropdown':
@@ -1063,19 +1017,14 @@ export function useMainWindowEventListeners() {
 
   // Update ref when preferences change
   useEffect(() => {
-    keybindingsRef.current = {
-      ...DEFAULT_KEYBINDINGS,
-      ...(preferences?.keybindings ?? {}),
-    }
+    keybindingsRef.current = withoutUnsupportedKeybindings(
+      {
+        ...DEFAULT_KEYBINDINGS,
+        ...(preferences?.keybindings ?? {}),
+      },
+      isNativeApp()
+    )
   }, [preferences?.keybindings])
-
-  // Modifier that, held with the close shortcut, skips the session confirmation.
-  const bypassModifierRef = useRef<CloseConfirmBypassModifier | undefined>(
-    undefined
-  )
-  useEffect(() => {
-    bypassModifierRef.current = preferences?.close_confirm_bypass_modifier
-  }, [preferences?.close_confirm_bypass_modifier])
 
   // After alt-tab / OS window reactivation, WebViews often leave the document
   // without keyboard focus until a click. Restore the last focused element
@@ -1113,11 +1062,7 @@ export function useMainWindowEventListeners() {
       if (isPlainSessionTerminalFocused()) return
 
       const keybindings = keybindingsRef.current
-      const { matchedAction, bypassConfirm } = resolveShortcutWithBypass(
-        shortcut,
-        keybindings,
-        bypassModifierRef.current
-      )
+      const matchedAction = findKeybindingAction(shortcut, keybindings)
 
       if (
         matchedAction &&
@@ -1145,17 +1090,6 @@ export function useMainWindowEventListeners() {
       // Ctrl/Cmd+W cascade-closed every terminal/session under the cursor).
       // Consume the event so the browser does not handle the repeated shortcut.
       if (e.repeat && matchedAction && !allowsKeybindingRepeat(matchedAction)) {
-        e.preventDefault()
-        e.stopPropagation()
-        return
-      }
-
-      if (
-        (matchedAction === 'close_session_or_worktree' ||
-          matchedAction === 'new_session' ||
-          matchedAction === 'open_new_session_modal') &&
-        isAgentsViewActive(queryClient)
-      ) {
         e.preventDefault()
         e.stopPropagation()
         return
@@ -1220,9 +1154,7 @@ export function useMainWindowEventListeners() {
             addTerminalTabForShortcut()
             return
           }
-          // Compare the resolved action, not the raw string: with the bypass
-          // modifier held the string is e.g. `mod+shift+w`.
-          if (matchedAction === 'close_session_or_worktree') {
+          if (shortcut === kb.close_session_or_worktree) {
             e.preventDefault()
             e.stopPropagation()
             closeActiveTerminalTabForShortcut()
@@ -1231,6 +1163,7 @@ export function useMainWindowEventListeners() {
           if (
             shortcut === kb.toggle_terminal ||
             shortcut === kb.toggle_browser ||
+            shortcut === kb.open_scripts_menu ||
             shortcut === kb.open_new_session_modal ||
             shortcut === kb.cancel_prompt
           ) {
@@ -1242,8 +1175,7 @@ export function useMainWindowEventListeners() {
         }
       }
 
-      // Mod+1–9: Recent sessions (when the Recent list is
-      // visible), session tabs (when modal open), or worktree by index
+      // Mod+1–9: Inbox sessions (when the Inbox shows rows), session tabs (when modal open), or worktree by index
       // Use platform mod (Cmd on macOS native, Ctrl elsewhere) so Ctrl+digit reaches terminals.
       if (isModKeyEvent(e) && !e.shiftKey && !e.altKey) {
         // Use e.code (physical key) since e.key can vary with CMD held on macOS
@@ -1318,7 +1250,7 @@ export function useMainWindowEventListeners() {
         ) {
           return
         }
-        // Recent navigation applies only while the Recent list is visible.
+        // Inbox navigation applies only while the Inbox shows rows.
         // Elsewhere the keys keep their normal behavior (text selection).
         if (
           (action === 'next_recent_session' ||
@@ -1342,12 +1274,7 @@ export function useMainWindowEventListeners() {
         }
         e.preventDefault()
         e.stopPropagation()
-        executeKeybindingAction(
-          action,
-          commandContextRef.current,
-          queryClient,
-          bypassConfirm
-        )
+        executeKeybindingAction(action, commandContextRef.current, queryClient)
         return
       }
     }
@@ -1384,16 +1311,14 @@ export function useMainWindowEventListeners() {
         listenLocal('menu-about', async () => {
           logger.debug('About menu event received')
           if (!isNativeApp()) return
-          const [{ getVersion }, { message }] = await Promise.all([
-            import('@tauri-apps/api/app'),
-            import('@tauri-apps/plugin-dialog'),
-          ])
+          const { nativeInvoke } = await import('@/lib/native-bridge')
           // Show simple about dialog with dynamic version
-          const appVersion = await getVersion()
-          await message(
-            `Jean\n\nVersion: ${appVersion}\n\nBuilt with Tauri v2 + React + TypeScript`,
-            { title: 'About Jean', kind: 'info' }
-          )
+          const appVersion = await nativeInvoke<string>('app_get_version')
+          await nativeInvoke('dialog_message', {
+            title: 'About Jean',
+            message: `Jean\n\nVersion: ${appVersion}\n\nBuilt with Go + React + TypeScript`,
+            kind: 'info',
+          })
         }),
 
         listenLocal('menu-check-updates', async () => {
@@ -1416,15 +1341,21 @@ export function useMainWindowEventListeners() {
             return
           }
           try {
-            const { check } = await import('@tauri-apps/plugin-updater')
-            const update = await check()
+            const { nativeInvoke } = await import('@/lib/native-bridge')
+            const update = await nativeInvoke<AppUpdate | null>('updater_check')
             if (update) {
               // Pass update object to App.tsx for installation handling
               window.dispatchEvent(
                 new CustomEvent('update-available', { detail: update })
               )
               // Show the update modal (same as auto-check on startup)
-              useUIStore.getState().setUpdateModalVersion(update.version)
+              useUIStore
+                .getState()
+                .setUpdateModalVersion(
+                  update.version,
+                  normalizeReleaseNotes(update.notes),
+                  update.manual
+                )
             } else {
               commandContextRef.current.showToast(
                 'You are running the latest version',
@@ -1434,7 +1365,7 @@ export function useMainWindowEventListeners() {
           } catch (error) {
             logger.error('Update check failed:', { error: String(error) })
             commandContextRef.current.showToast(
-              'Failed to check for updates',
+              `Failed to check for updates: ${String(error)}`,
               'error'
             )
           }
@@ -1534,11 +1465,18 @@ export function useMainWindowEventListeners() {
         ),
 
         // Session naming events (automatic session renaming based on first message)
-        listen<{ session_id: string }>('session-naming-started', event => {
-          useChatStore
-            .getState()
-            .setSessionNaming(event.payload.session_id, true)
-        }),
+        listen<{ session_id: string; name?: string }>(
+          'session-naming-started',
+          event => {
+            useChatStore
+              .getState()
+              .setSessionNaming(
+                event.payload.session_id,
+                true,
+                event.payload.name
+              )
+          }
+        ),
 
         listen<{
           session_id: string

@@ -36,8 +36,8 @@ interface UseCanvasShortcutEventsResult {
   isLabelModalOpen: boolean
   /** Session ID for the label modal */
   labelModalSessionId: string | null
-  /** Current marks of the label modal session */
-  labelModalCurrentLabels: LabelData[]
+  /** Current label for the label modal session */
+  labelModalCurrentLabel: LabelData | null
   /** Close label modal */
   closeLabelModal: () => void
   /** Open label modal for a card */
@@ -63,18 +63,17 @@ export function useCanvasShortcutEvents({
   const [labelModalSessionId, setLabelModalSessionId] = useState<string | null>(
     null
   )
-  const [labelModalCurrentLabels, setLabelModalCurrentLabels] = useState<
-    LabelData[]
-  >([])
+  const [labelModalCurrentLabel, setLabelModalCurrentLabel] =
+    useState<LabelData | null>(null)
 
   const closeLabelModal = useCallback(() => {
     setLabelModalSessionId(null)
-    setLabelModalCurrentLabels([])
+    setLabelModalCurrentLabel(null)
   }, [])
 
   const handleOpenLabelModal = useCallback((card: SessionCardData) => {
     setLabelModalSessionId(card.session.id)
-    setLabelModalCurrentLabels(card.labels)
+    setLabelModalCurrentLabel(card.label)
   }, [])
 
   // Listen for keyboard shortcut events
@@ -151,7 +150,7 @@ export function useCanvasShortcutEvents({
 
     const handleToggleLabelEvent = () => {
       setLabelModalSessionId(selectedCard.session.id)
-      setLabelModalCurrentLabels(selectedCard.labels)
+      setLabelModalCurrentLabel(selectedCard.label)
     }
 
     window.addEventListener('approve-plan', handleApprovePlanEvent)
@@ -220,7 +219,7 @@ export function useCanvasShortcutEvents({
   return {
     isLabelModalOpen: !!labelModalSessionId,
     labelModalSessionId,
-    labelModalCurrentLabels,
+    labelModalCurrentLabel,
     closeLabelModal,
     handleOpenLabelModal,
   }

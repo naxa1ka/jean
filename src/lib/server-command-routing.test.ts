@@ -288,41 +288,6 @@ describe('server command routing', () => {
     })
   })
 
-  it('routes remote worktree reorders and strips every worktree id', () => {
-    expect(
-      routeServerCommand('reorder_worktrees', {
-        projectId: 'remote:p1',
-        worktreeIds: ['remote:w1', 'remote:w2'],
-      })
-    ).toEqual([
-      {
-        serverId: 'remote',
-        args: { projectId: 'p1', worktreeIds: ['w1', 'w2'] },
-      },
-    ])
-  })
-
-  it('routes a remote move to a group and keeps the raw group id', () => {
-    expect(
-      routeServerCommand('move_worktree_to_group', {
-        projectId: 'remote:p1',
-        worktreeId: 'remote:w2',
-        groupId: 'g1',
-        worktreeIds: ['remote:w2', 'remote:w1'],
-      })
-    ).toEqual([
-      {
-        serverId: 'remote',
-        args: {
-          projectId: 'p1',
-          worktreeId: 'w2',
-          groupId: 'g1',
-          worktreeIds: ['w2', 'w1'],
-        },
-      },
-    ])
-  })
-
   it('routes remote folder commands and strips the folder id', () => {
     expect(
       resolveServerCommand({ folderId: 'remote:folder', name: 'Renamed' })
@@ -362,36 +327,17 @@ describe('server command routing', () => {
     }
   })
 
-  it('scopes remote tracked items', () => {
+  it('scopes remote message search hits', () => {
     expect(
-      decorateServerResult('r1', 'list_tracked_items', {
-        entries: [
-          {
-            kind: 'session',
-            project_id: 'p1',
-            worktree_id: 'w1',
-            session: { id: 's1', worktree_id: 'w1' },
-            marks: [],
-          },
-          { kind: 'worktree', project_id: 'p1', worktree_id: 'w2', marks: [] },
-        ],
+      decorateServerResult('r1', 'search_session_messages', {
+        hits: [{ session_id: 's1', project_id: 'p1', worktree_id: 'w1' }],
+        truncated: false,
       })
     ).toEqual({
-      entries: [
-        expect.objectContaining({
-          project_id: 'r1:p1',
-          worktree_id: 'r1:w1',
-          session: expect.objectContaining({
-            id: 'r1:s1',
-            worktree_id: 'r1:w1',
-          }),
-        }),
-        expect.objectContaining({
-          project_id: 'r1:p1',
-          worktree_id: 'r1:w2',
-          session: undefined,
-        }),
+      hits: [
+        { session_id: 'r1:s1', project_id: 'r1:p1', worktree_id: 'r1:w1' },
       ],
+      truncated: false,
     })
   })
 
@@ -555,6 +501,14 @@ describe('server command routing', () => {
       worktreeId: 'r1:w1',
       status: 'investigation_started',
     })
+  })
+
+  it('scopes the worktree ids started by a prompt on models', () => {
+    expect(
+      decorateServerResult('r1', 'start_prompt_on_models', {
+        worktreeIds: ['w1', 'w2'],
+      })
+    ).toEqual({ worktreeIds: ['r1:w1', 'r1:w2'] })
   })
 
   it('strips the scope from ids owned by the target server', () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolCall } from '@/types/chat'
 import {
+  combinedSecretAnswers,
   isSecretSavedMessage,
-  secretAnswerMessage,
   secretDeclinedMessage,
   secretRequest,
   secretSavedMessage,
@@ -75,24 +75,6 @@ describe('secret messages', () => {
   })
 })
 
-describe('secretAnswerMessage', () => {
-  const saved = { path: '/s/1', retention: 'day' as const }
-
-  it('puts saved secrets first and the declined ones after', () => {
-    const text = secretAnswerMessage([{ label: 'A', saved }], ['B'])
-    expect(text).toBe(
-      `${secretSavedMessage('A', saved)}\n\n${secretDeclinedMessage('B')}`
-    )
-    expect(isSecretSavedMessage(text)).toBe(true)
-  })
-
-  it('joins only declined labels when nothing is saved', () => {
-    const text = secretAnswerMessage([], ['A', 'B'])
-    expect(text).toBe('I declined to give "A".\n\nI declined to give "B".')
-    expect(isSecretSavedMessage(text)).toBe(false)
-  })
-})
-
 describe('isSecretSavedMessage', () => {
   it('matches only the saved-secret message', () => {
     expect(
@@ -102,5 +84,27 @@ describe('isSecretSavedMessage', () => {
     ).toBe(true)
     expect(isSecretSavedMessage(secretDeclinedMessage('API token'))).toBe(false)
     expect(isSecretSavedMessage('Please save the token')).toBe(false)
+  })
+})
+
+describe('combinedSecretAnswers', () => {
+  const saved = (label: string) =>
+    secretSavedMessage(label, { path: `/s/${label}`, retention: 'day' })
+
+  it('waits until every request has an answer', () => {
+    expect(combinedSecretAnswers(['a', 'b'], { a: saved('A') })).toBeNull()
+    expect(combinedSecretAnswers([], {})).toBeNull()
+  })
+
+  it('joins all answers with saved ones first so the chat hides the message', () => {
+    const message = combinedSecretAnswers(['a', 'b', 'c'], {
+      a: secretDeclinedMessage('A'),
+      b: saved('B'),
+      c: saved('C'),
+    })
+    expect(message).toBe(
+      [saved('B'), saved('C'), secretDeclinedMessage('A')].join('\n\n')
+    )
+    expect(isSecretSavedMessage(message ?? '')).toBe(true)
   })
 })

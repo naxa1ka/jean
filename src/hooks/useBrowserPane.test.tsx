@@ -112,9 +112,7 @@ function resetBrowserStore(): void {
   useBrowserStore.setState({
     tabs: {},
     activeTabIds: {},
-    sidePaneOpen: {},
     modalOpen: {},
-    bottomPanelOpen: {},
   })
 }
 
@@ -129,7 +127,7 @@ describe('openBrowserTabFromNewWindow', () => {
       .getState()
       .addTab('worktree-1', 'https://example.com')
     useBrowserStore.getState().addTab('worktree-2', 'https://other.example')
-    useBrowserStore.getState().setBottomPanelOpen('worktree-1', true)
+    useBrowserStore.getState().setModalOpen('worktree-1', true)
 
     const createdId = openBrowserTabFromNewWindow(
       sourceId,
@@ -146,13 +144,7 @@ describe('openBrowserTabFromNewWindow', () => {
       createdId
     )
     expect(useBrowserStore.getState().getTabs('worktree-2')).toHaveLength(1)
-    expect(useBrowserStore.getState().bottomPanelOpen['worktree-1']).toBe(true)
-    expect(useBrowserStore.getState().sidePaneOpen['worktree-1'] ?? false).toBe(
-      false
-    )
-    expect(useBrowserStore.getState().modalOpen['worktree-1'] ?? false).toBe(
-      false
-    )
+    expect(useBrowserStore.getState().modalOpen['worktree-1']).toBe(true)
   })
 
   it('keeps a localhost popup url for the webview to preview-resolve', () => {
@@ -234,6 +226,39 @@ describe('useBrowserEvents new window', () => {
         .getTabs('worktree-1')
         .map(tab => tab.url)
     ).toEqual(['https://example.com', 'https://example.com/from-blank'])
+  })
+
+  it('does not show an error when a new blank tab loads', () => {
+    const blank = blankTabUrl()
+    const tabId = useBrowserStore.getState().addTab('worktree-1')
+    useBrowserStore.getState().setRequestedUrl(tabId, blank)
+    renderHook(() => useBrowserEvents())
+
+    handlers.get('browser:loaded')?.({
+      payload: { tabId, url: 'data:text/html,%3C!DOCTYPE%20html%3E' },
+    })
+
+    const tab = useBrowserStore.getState().getTabs('worktree-1')[0]
+    expect(tab?.error).toBeNull()
+    expect(tab?.requestedUrl).toBeNull()
+  })
+
+  it('shows an error when a real page falls back to a blank page', () => {
+    const tabId = useBrowserStore
+      .getState()
+      .addTab('worktree-1', 'https://example.invalid')
+    useBrowserStore
+      .getState()
+      .setRequestedUrl(tabId, 'https://example.invalid')
+    renderHook(() => useBrowserEvents())
+
+    handlers.get('browser:loaded')?.({
+      payload: { tabId, url: 'about:blank' },
+    })
+
+    expect(
+      useBrowserStore.getState().getTabs('worktree-1')[0]?.error
+    ).toContain("Couldn't load https://example.invalid")
   })
 })
 

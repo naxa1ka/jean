@@ -1,21 +1,26 @@
 import { memo, useCallback, useState, useRef, useEffect, useMemo } from 'react'
 import { StatusIndicator } from '@/components/ui/status-indicator'
 import type { IndicatorStatus } from '@/components/ui/status-indicator'
-import { ArrowDownUp } from '@/components/icons/reicon'
+import {
+  ArrowDownUp,
+  GitBranch,
+  GitPullRequestArrow,
+  MessageCircle,
+} from '@/components/icons/reicon'
 import { DisclosureChevron } from './DisclosureChevron'
 import { MiddleTruncate } from '@/components/ui/middle-truncate'
 import { cn } from '@/lib/utils'
 import { isBaseSession, type Worktree } from '@/types/projects'
 import { useProjectsStore } from '@/store/projects-store'
-import { useChatStore } from '@/store/chat-store'
-import { SessionMarkChips } from '@/components/chat/SessionMarkChips'
-import { useMarkDefinitions } from '@/lib/marks'
-import { getResourceServerId } from '@/lib/marks-level'
+import { isGeneratingSessionName, useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { pushNeedsRemotePicker, useRemotePicker } from '@/hooks/useRemotePicker'
 import { WorktreeContextMenu } from './WorktreeContextMenu'
 import { useWorktreeMenuActions } from './useWorktreeMenuActions'
+import { WorktreeMenuItems } from './WorktreeMenuItems'
+import { DeleteWorktreeDialog } from './DeleteWorktreeDialog'
+import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
 import {
   CloseWorktreeDialog,
   type CloseConfirmMode,
@@ -25,9 +30,6 @@ import { SidebarSessionContextMenu } from './SidebarSessionContextMenu'
 import { StatusGroupContextMenu } from './StatusGroupContextMenu'
 import { visibleWorktreeIds } from './sidebar-context-menu'
 import { middleClickClose } from '@/lib/middle-click'
-import { hasCloseConfirmBypassModifier } from '@/lib/confirm-bypass'
-import { usePreferences } from '@/services/preferences'
-import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import {
   decideSessionClose,
   finishedSubSessionIds,
@@ -49,17 +51,13 @@ import {
 } from '@/services/chat'
 import { useQueryClient } from '@tanstack/react-query'
 import { useHoverIntent } from '@/hooks/useHoverIntent'
-import { NO_SESSION_LABELS, type Session } from '@/types/chat'
+import { isAskUserQuestion, isPlanToolCall, type Session } from '@/types/chat'
 import {
   createSessionCardDataCache,
   groupCardsByStatus,
   statusConfig,
 } from '@/components/chat/session-card-utils'
 import { useCanvasStoreState } from '@/components/chat/hooks/useCanvasStoreState'
-import {
-  getLiveWaiting,
-  getPersistedWaiting,
-} from '@/lib/worktree-groups-activity'
 import { useGitStatus, performGitSync } from '@/services/git-status'
 import {
   Tooltip,
@@ -67,20 +65,13 @@ import {
   TooltipContent,
 } from '@/components/ui/tooltip'
 import { useSidebarWidth } from '@/components/layout/SidebarWidthContext'
-import { WorktreePrBadge } from '@/components/dashboard/WorktreePrBadge'
-import { WorktreeMarksCapsule } from '@/components/dashboard/WorktreeMarksCapsule'
-import { NO_MARK_DEFINITIONS } from '@/lib/marks'
-import type { MarkDefinition } from '@/types/preferences'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
-import { useWorktreeMarkPicker } from './useWorktreeMarkPicker'
 
 interface WorktreeItemProps {
   worktree: Worktree
   projectId: string
   projectPath: string
   defaultBranch: string
-  /** Mark list of the worktree's server, read once by the list (not per row). */
-  markDefinitions?: readonly MarkDefinition[]
 }
 
 interface WorktreeSessionListProps {
@@ -92,11 +83,7 @@ interface WorktreeSessionListProps {
   isNarrowSidebar: boolean
   onSessionSelect: (sessionId: string) => void
   /** Close a session, offering its finished sub-sessions too. */
-  onSessionRemove: (
-    session: Session,
-    finishedSubSessionIds: string[],
-    bypassConfirm?: boolean
-  ) => void
+  onSessionRemove: (session: Session, finishedSubSessionIds: string[]) => void
 }
 
 /**
@@ -119,7 +106,6 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
     state => state.activeSessionIds[worktreeId]
   )
   const namingSessionIds = useChatStore(state => state.namingSessionIds)
-  const markDefinitions = useMarkDefinitions(getResourceServerId(worktreeId))
   const storeState = useCanvasStoreState()
   // Per-session cache: a store update for one session only recomputes that
   // session's card instead of rescanning every session's messages.
@@ -137,11 +123,8 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
     () => nestStatusGroups(groupCardsByStatus(cards), collapsedLeadSessionIds),
     [cards, collapsedLeadSessionIds]
   )
-  // Client-side modifier that skips the session close confirmation.
-  const { data: localPreferences } = usePreferences(LOCAL_SERVER_ID)
-  const closeBypassModifier = localPreferences?.close_confirm_bypass_modifier
   const removeSession = useCallback(
-    (session: Session, bypassConfirm = false) =>
+    (session: Session) =>
       onSessionRemove(
         session,
         finishedSubSessionIds(
@@ -149,8 +132,7 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
           cards,
           card => card.session,
           card => !isSessionBusy(card.status)
-        ),
-        bypassConfirm
+        )
       ),
     [cards, onSessionRemove]
   )
@@ -228,10 +210,8 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
   })
 
   const [labelSessionId, setLabelSessionId] = useState<string | null>(null)
-  const currentLabels = useChatStore(state =>
-    labelSessionId
-      ? (state.sessionLabels[labelSessionId] ?? NO_SESSION_LABELS)
-      : NO_SESSION_LABELS
+  const currentLabel = useChatStore(state =>
+    labelSessionId ? (state.sessionLabels[labelSessionId] ?? null) : null
   )
 
   if (sessionGroups.length === 0) return null
@@ -259,7 +239,7 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
                   className="h-1.5 w-1.5 shrink-0"
                 />
                 <span>{group.title}</span>
-                <span className="text-muted-foreground/60">
+                <span className="text-muted-foreground">
                   {group.rows.filter(row => !row.hidden).length}
                 </span>
               </div>
@@ -268,10 +248,12 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
               if (row.hidden) return null
               const card = row.item
               const config = statusConfig[card.status]
-              const isGeneratingName =
-                namingSessionIds[card.session.id] ?? false
+              const isGeneratingName = isGeneratingSessionName(
+                namingSessionIds,
+                card.session
+              )
               const rowClassName = cn(
-                'flex w-full items-center gap-1.5 py-1 cursor-pointer text-sm truncate text-left',
+                'flex w-full items-center gap-1.5 py-1 cursor-pointer text-[13px] truncate text-left',
                 row.depth > 0 ? 'pl-3' : 'pl-5',
                 row.collapsible && 'pr-6',
                 activeSessionId === card.session.id && isSelected
@@ -328,12 +310,7 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
                       }}
                       onPointerEnter={() => sessionHover.start(card.session.id)}
                       onPointerLeave={sessionHover.cancel}
-                      {...middleClickClose(e =>
-                        removeSession(
-                          card.session,
-                          hasCloseConfirmBypassModifier(e, closeBypassModifier)
-                        )
-                      )}
+                      {...middleClickClose(() => removeSession(card.session))}
                     >
                       <StatusIndicator
                         status={config.indicatorStatus}
@@ -355,10 +332,6 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
                           {`${config.label}: ${card.session.name || 'Untitled'}`}
                         </TooltipContent>
                       </Tooltip>
-                      <SessionMarkChips
-                        labels={card.labels}
-                        definitions={markDefinitions}
-                      />
                     </button>
                   </SidebarSessionContextMenu>
                 )
@@ -408,7 +381,7 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
         isOpen={!!labelSessionId}
         onClose={() => setLabelSessionId(null)}
         sessionId={labelSessionId}
-        currentLabels={currentLabels}
+        currentLabel={currentLabel}
       />
     </div>
   )
@@ -418,13 +391,8 @@ export const WorktreeItem = memo(function WorktreeItem({
   worktree,
   projectId,
   defaultBranch,
-  markDefinitions = NO_MARK_DEFINITIONS,
 }: WorktreeItemProps) {
   const isMobile = useIsMobile()
-  const markPicker = useWorktreeMarkPicker({
-    projectId,
-    serverId: worktree.serverId,
-  })
   const selectedWorktreeId = useProjectsStore(state => state.selectedWorktreeId)
   const selectWorktree = useProjectsStore(state => state.selectWorktree)
   const selectProject = useProjectsStore(state => state.selectProject)
@@ -433,6 +401,9 @@ export const WorktreeItem = memo(function WorktreeItem({
   )
   const toggleWorktreeExpanded = useProjectsStore(
     state => state.toggleWorktreeExpanded
+  )
+  const isDetailed = useProjectsStore(
+    state => state.sidebarDensity === 'detailed'
   )
   // Check if any session in this worktree is running (chat)
   const isChatRunning = useChatStore(state =>
@@ -457,7 +428,9 @@ export const WorktreeItem = memo(function WorktreeItem({
   const unpushedCount =
     gitStatus?.unpushed_count ?? worktree.cached_unpushed_count ?? 0
   const pushCount = unpushedCount
-  const pickRemoteOrRun = useRemotePicker(worktree.path)
+  const pickRemoteOrRun = useRemotePicker(worktree.path, {
+    worktreeId: worktree.id,
+  })
 
   // Uncommitted changes (working directory)
   const uncommittedAdded =
@@ -486,13 +459,10 @@ export const WorktreeItem = memo(function WorktreeItem({
     return key
   })
 
-  // Canonical worktree actions — computed once here and passed to
-  // WorktreeContextMenu so the hook isn't run twice per row. The middle-click
-  // close reuses `handleClose` (same as the context menu).
+  // Canonical worktree actions, computed once here and shared by the
+  // right-click and "⋯" menus. The middle-click close reuses `handleClose`.
   const menuActions = useWorktreeMenuActions({ worktree, projectId })
-  const { handleClose, handleArchive } = menuActions
-  const { data: localPreferences } = usePreferences(LOCAL_SERVER_ID)
-  const closeBypassModifier = localPreferences?.close_confirm_bypass_modifier
+  const { handleClose } = menuActions
 
   const { mutate: closeSession } = useCloseSession()
   const closeSessions = useCloseSessions()
@@ -515,31 +485,138 @@ export const WorktreeItem = memo(function WorktreeItem({
     finishedSubSessionIds?: string[]
   } | null>(null)
 
-  // Waiting from live store state (streaming AskUserQuestion / plan, explicit
-  // waits). Return primitive booleans from the store selector so each sidebar
-  // row avoids subscribing to the full activeToolCalls/sessionWorktreeMap.
-  const isLiveWaitingQuestion = useChatStore(
-    state => getLiveWaiting(state, id => id === worktree.id).question
-  )
-  const isLiveWaitingPlan = useChatStore(
-    state => getLiveWaiting(state, id => id === worktree.id).plan
-  )
+  // Check if any session has streaming AskUserQuestion waiting (blinks).
+  // Return primitive booleans from the store selector so each sidebar row avoids
+  // subscribing to the full activeToolCalls/sessionWorktreeMap objects.
+  const isStreamingWaitingQuestion = useChatStore(state => {
+    for (const [sessionId, toolCalls] of Object.entries(
+      state.activeToolCalls
+    )) {
+      if (state.sessionWorktreeMap[sessionId] !== worktree.id) continue
+      if (
+        toolCalls.some(
+          tc =>
+            isAskUserQuestion(tc) && !state.isQuestionAnswered(sessionId, tc.id)
+        )
+      ) {
+        return true
+      }
+    }
+    return false
+  })
 
-  // Waiting from persisted sessions (unanswered question / plan, saved flag).
-  // `sendingSessionKey` recomputes it when this worktree's sending set changes.
-  const persistedWaiting = useMemo(
-    () =>
-      getPersistedWaiting(
-        sessionsData?.sessions ?? [],
-        useChatStore.getState().sendingSessionIds,
-        answeredQuestions
-      ),
-    [sessionsData?.sessions, sendingSessionKey, answeredQuestions]
-  )
+  // Check if any session has streaming ExitPlanMode waiting (solid)
+  const isStreamingWaitingPlan = useChatStore(state => {
+    for (const [sessionId, toolCalls] of Object.entries(
+      state.activeToolCalls
+    )) {
+      if (state.sessionWorktreeMap[sessionId] !== worktree.id) continue
+      if (
+        !(state.sendingSessionIds[sessionId] ?? false) &&
+        toolCalls.some(
+          tc =>
+            isPlanToolCall(tc) && !state.isQuestionAnswered(sessionId, tc.id)
+        )
+      ) {
+        return true
+      }
+    }
+    return false
+  })
+
+  // Check if any session has unanswered AskUserQuestion in persisted messages (blinks)
+  const hasPendingQuestion = useMemo(() => {
+    const sessions = sessionsData?.sessions ?? []
+    for (const session of sessions) {
+      // Skip sessions that are currently streaming (handled by isStreamingWaitingQuestion)
+      if (useChatStore.getState().sendingSessionIds[session.id]) continue
+
+      // Find last assistant message by iterating from end (avoids array copy from .reverse()).
+      // A later user message means its questions were answered (matches MessageItem).
+      let lastAssistantMsg = null
+      for (let i = session.messages.length - 1; i >= 0; i--) {
+        const role = session.messages[i]?.role
+        if (role === 'user') break
+        if (role === 'assistant') {
+          lastAssistantMsg = session.messages[i]
+          break
+        }
+      }
+      if (
+        lastAssistantMsg?.tool_calls?.some(
+          tc =>
+            isAskUserQuestion(tc) && !answeredQuestions[session.id]?.has(tc.id)
+        )
+      ) {
+        return true
+      }
+    }
+    return false
+  }, [sessionsData?.sessions, sendingSessionKey, answeredQuestions])
+
+  // Check if any session has unanswered ExitPlanMode in persisted messages (solid)
+  // Uses plan_approved / approved_plan_message_ids (matching session-card-utils.tsx)
+  const hasPendingPlan = useMemo(() => {
+    const sessions = sessionsData?.sessions ?? []
+    for (const session of sessions) {
+      // Skip sessions that are currently streaming (handled by isStreamingWaitingPlan)
+      if (useChatStore.getState().sendingSessionIds[session.id]) continue
+
+      const approvedPlanIds = new Set(session.approved_plan_message_ids ?? [])
+
+      // Find last assistant message by iterating from end (avoids array copy from .reverse())
+      for (let i = session.messages.length - 1; i >= 0; i--) {
+        const msg = session.messages[i]
+        if (msg?.role === 'assistant') {
+          if (
+            msg.tool_calls?.some(isPlanToolCall) &&
+            !msg.plan_approved &&
+            !approvedPlanIds.has(msg.id)
+          ) {
+            return true
+          }
+          break
+        }
+      }
+    }
+    return false
+  }, [sessionsData?.sessions, sendingSessionKey])
+
+  // Check if any session is explicitly waiting for user input
+  const isExplicitlyWaiting = useChatStore(state => {
+    for (const [sessionId, isWaiting] of Object.entries(
+      state.waitingForInputSessionIds
+    )) {
+      if (isWaiting && state.sessionWorktreeMap[sessionId] === worktree.id) {
+        return true
+      }
+    }
+    return false
+  })
+
+  // Check for persisted waiting state from session metadata (fallback when messages not loaded)
+  const hasPersistedWaitingQuestion = useMemo(() => {
+    const sessions = sessionsData?.sessions ?? []
+    return sessions.some(
+      s => s.waiting_for_input && s.waiting_for_input_type === 'question'
+    )
+  }, [sessionsData?.sessions])
+
+  const hasPersistedWaitingPlan = useMemo(() => {
+    const sessions = sessionsData?.sessions ?? []
+    return sessions.some(
+      s => s.waiting_for_input && s.waiting_for_input_type === 'plan'
+    )
+  }, [sessionsData?.sessions])
 
   // Question waiting (blinks) vs plan waiting (solid)
-  const isWaitingQuestion = isLiveWaitingQuestion || persistedWaiting.question
-  const isWaitingPlan = isLiveWaitingPlan || persistedWaiting.plan
+  const isWaitingQuestion =
+    isStreamingWaitingQuestion ||
+    hasPendingQuestion ||
+    isExplicitlyWaiting ||
+    hasPersistedWaitingQuestion
+  const isWaitingPlan =
+    isStreamingWaitingPlan || hasPendingPlan || hasPersistedWaitingPlan
 
   // Check if any session in this worktree is in review state (done, needs user review)
   const isReviewing = useChatStore(state => {
@@ -684,36 +761,22 @@ export const WorktreeItem = memo(function WorktreeItem({
   ])
 
   // Middle-click closes the worktree, mirroring the canvas/session-tab close,
-  // behind the confirmation dialog. Holding the bypass modifier archives it at
-  // once instead: archive is reversible, delete is permanent.
-  const handleWorktreeMiddleClose = useCallback(
-    (e: React.MouseEvent) => {
-      if (isBase) return
-      if (hasCloseConfirmBypassModifier(e, closeBypassModifier)) {
-        handleArchive()
-        return
-      }
-      setCloseConfirm({ mode: 'worktree' })
-    },
-    [isBase, closeBypassModifier, handleArchive]
-  )
+  // always behind the confirmation dialog.
+  const handleWorktreeMiddleClose = useCallback(() => {
+    if (isBase) return
+    setCloseConfirm({ mode: 'worktree' })
+  }, [isBase])
 
   // Middle-click or "Delete Session" on a conversation row, mirroring the
   // session tab: non-empty sessions confirm first, empty ones close at once.
-  // Holding the close bypass modifier closes at once (middle-click only).
   const handleSessionRemove = useCallback(
-    (
-      session: Session,
-      finishedSubSessionIds: string[],
-      bypassConfirm = false
-    ) => {
+    (session: Session, finishedSubSessionIds: string[]) => {
       const decision = decideSessionClose({
         target: session,
         sessions: sessionList ?? [session],
         inputDrafts: useChatStore.getState().inputDrafts,
         onLastSession: 'close-session',
         finishedSubSessionCount: finishedSubSessionIds.length,
-        bypassConfirm,
       })
       if (decision === 'close-session') handleDeleteSession(session.id)
       else if (decision === 'confirm-session') {
@@ -831,17 +894,16 @@ export const WorktreeItem = memo(function WorktreeItem({
 
   return (
     <div>
-      <WorktreeContextMenu
-        actions={menuActions}
-        serverId={worktree.serverId}
-        onSetMarks={() => markPicker.open(worktree)}
-      >
+      <WorktreeContextMenu actions={menuActions} serverId={worktree.serverId}>
         <div
           role="button"
           tabIndex={0}
           className={cn(
             'group relative flex cursor-pointer items-center gap-1.5 py-1.5 pr-2 overflow-hidden transition-colors duration-150',
             isNarrowSidebar ? 'pl-4' : 'pl-7',
+            // A fixed slot for ⋯ so badges never move or hide (#912)
+            'pr-8',
+            isDetailed && 'flex-wrap gap-y-0.5',
             isSelected
               ? 'bg-primary/10 text-foreground before:absolute before:left-0 before:top-0 before:h-full before:w-[3px] before:bg-primary'
               : 'text-muted-foreground hover:text-foreground hover:bg-accent/50'
@@ -872,12 +934,12 @@ export const WorktreeItem = memo(function WorktreeItem({
               onKeyDown={handleKeyDown}
               onBlur={handleBlur}
               onClick={e => e.stopPropagation()}
-              className="flex-1 bg-transparent text-base outline-none ring-1 ring-ring rounded px-1 md:text-sm"
+              className="flex-1 bg-transparent text-base outline-none ring-1 ring-ring rounded px-1 md:text-[13px]"
             />
           ) : (
             <span
               className={cn(
-                'flex flex-1 items-center gap-0.5 truncate text-sm',
+                'flex flex-1 items-center gap-0.5 truncate text-[13px]',
                 isBase && 'font-medium'
               )}
             >
@@ -893,14 +955,16 @@ export const WorktreeItem = memo(function WorktreeItem({
               >
                 <DisclosureChevron open={isExpanded} className="size-3" />
               </button>
+              {/* Left of the sync/diff badges so it does not move them on hover (#912) */}
+              {showStatusBadges && (
+                <CollapsedCountBadge
+                  count={sessionsData?.sessions.length ?? 0}
+                  label="sessions"
+                  isExpanded={isExpanded}
+                />
+              )}
             </span>
           )}
-
-          <WorktreeMarksCapsule
-            worktree={worktree}
-            definitions={markDefinitions}
-          />
-          <WorktreePrBadge worktree={worktree} />
 
           {/* Sync / Pull / Push badges */}
           {showStatusBadges && (behindCount > 0 || pushCount > 0) && (
@@ -955,15 +1019,57 @@ export const WorktreeItem = memo(function WorktreeItem({
               <TooltipContent>{`Uncommitted: +${uncommittedAdded}/-${uncommittedRemoved} lines`}</TooltipContent>
             </Tooltip>
           )}
-          {showStatusBadges && (
-            <CollapsedCountBadge
-              count={sessionsData?.sessions.length ?? 0}
-              label="sessions"
-              isExpanded={isExpanded}
-            />
+
+          {/* Detailed view: indented past the status dot to align with the name */}
+          {isDetailed && (
+            <span className="flex min-w-0 basis-full items-center gap-2 pl-3.5 text-2xs text-muted-foreground">
+              {/* Most worktrees are named after their branch; repeating it is noise */}
+              {worktree.branch !== worktree.name && (
+                <span className="flex min-w-0 items-center gap-1">
+                  <GitBranch className="size-3 shrink-0" />
+                  <span className="min-w-0 truncate">{worktree.branch}</span>
+                </span>
+              )}
+              {worktree.pr_number != null && (
+                <span className="flex shrink-0 items-center gap-0.5">
+                  <GitPullRequestArrow className="size-3" />#
+                  {worktree.pr_number}
+                </span>
+              )}
+              {sessionsData && (
+                <span
+                  className="flex shrink-0 items-center gap-0.5 tabular-nums"
+                  aria-label={`${sessionsData.sessions.length} sessions`}
+                >
+                  <MessageCircle className="size-3" />
+                  {sessionsData.sessions.length}
+                </span>
+              )}
+            </span>
+          )}
+
+          {menuActions.hasMenuItems && (
+            <RowOptionsMenu
+              label="Worktree options"
+              isMobile={isMobile}
+              contentClassName="w-64"
+            >
+              <WorktreeMenuItems
+                ui={dropdownMenuPrimitives}
+                actions={menuActions}
+                serverId={worktree.serverId}
+              />
+            </RowOptionsMenu>
           )}
         </div>
       </WorktreeContextMenu>
+
+      <DeleteWorktreeDialog
+        open={menuActions.showDeleteConfirm}
+        onOpenChange={menuActions.setShowDeleteConfirm}
+        worktree={worktree}
+        onDelete={menuActions.handleDelete}
+      />
 
       {/* Expandable session list grouped by status. Only mounted while
           expanded so collapsed rows skip the live card-status subscriptions. */}
@@ -977,13 +1083,6 @@ export const WorktreeItem = memo(function WorktreeItem({
           isNarrowSidebar={isNarrowSidebar}
           onSessionSelect={handleSessionSelect}
           onSessionRemove={handleSessionRemove}
-        />
-      )}
-
-      {markPicker.isOpen && (
-        <LabelModal
-          key={markPicker.targetWorktreeId}
-          {...markPicker.modalProps}
         />
       )}
 

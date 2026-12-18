@@ -16,49 +16,64 @@ import {
 import type { ExecutionMode, Session } from '@/types/chat'
 import type * as ChatService from '@/services/chat'
 
-const { mockInvoke, mockInstalledBackends, mockBackendAuthStatuses } =
-  vi.hoisted(() => ({
-    mockInvoke: vi.fn().mockResolvedValue(undefined),
-    mockInstalledBackends: {
-      installedBackends: [
-        'claude',
-        'codex',
-        'opencode',
-        'cursor',
-        'pi',
-        'commandcode',
-        'grok',
-        'kimi',
-        'antigravity',
-        'muse',
-      ] as string[],
-      isLoading: false,
-    },
-    mockBackendAuthStatuses: {
-      authByBackend: {
-        claude: true,
-        codex: true,
-        opencode: true,
-        cursor: true,
-        pi: true,
-        commandcode: true,
-        grok: true,
-        kimi: true,
-        antigravity: true,
-        muse: true,
-      } as Record<string, boolean | undefined>,
-      refetchAuth: vi.fn(),
-      isLoading: false,
-    },
-  }))
+const {
+  mockInvoke,
+  mockInstalledBackends,
+  mockBackendAuthStatuses,
+  backendProbeServerIds,
+} = vi.hoisted(() => ({
+  backendProbeServerIds: [] as (string | undefined)[],
+  mockInvoke: vi.fn().mockResolvedValue(undefined),
+  mockInstalledBackends: {
+    installedBackends: [
+      'claude',
+      'codex',
+      'opencode',
+      'cursor',
+      'pi',
+      'commandcode',
+      'grok',
+      'kimi',
+      'antigravity',
+      'muse',
+    ] as string[],
+    isLoading: false,
+  },
+  mockBackendAuthStatuses: {
+    authByBackend: {
+      claude: true,
+      codex: true,
+      opencode: true,
+      cursor: true,
+      pi: true,
+      commandcode: true,
+      grok: true,
+      kimi: true,
+      antigravity: true,
+      muse: true,
+    } as Record<string, boolean | undefined>,
+    refetchAuth: vi.fn(),
+    isLoading: false,
+  },
+}))
+
+vi.mock('@/lib/server-reachability', () => ({
+  blockWhileOffline: () => false,
+}))
 
 vi.mock('@/lib/transport', () => ({
   invoke: mockInvoke,
 }))
 
 vi.mock('@/hooks/useInstalledBackends', () => ({
-  useInstalledBackends: () => mockInstalledBackends,
-  useBackendAuthStatuses: () => mockBackendAuthStatuses,
+  useInstalledBackends: (options?: { serverId?: string }) => {
+    backendProbeServerIds.push(options?.serverId)
+    return mockInstalledBackends
+  },
+  useBackendAuthStatuses: (options?: { serverId?: string }) => {
+    backendProbeServerIds.push(options?.serverId)
+    return mockBackendAuthStatuses
+  },
   isBackendUsable: (
     installed: boolean | undefined,
     authenticated: boolean | undefined
@@ -99,6 +114,7 @@ function renderUseMessageSending({
   grokAutoSteer,
   claudeAutoSteer,
   inputValue = '/goal Ship the feature',
+  activeWorktreeId = 'worktree-1',
   selectedBackend = 'codex',
   selectedModel = 'gpt-5.5',
   selectedEffortLevel = 'high',
@@ -124,6 +140,7 @@ function renderUseMessageSending({
   grokAutoSteer?: boolean
   claudeAutoSteer?: boolean
   inputValue?: string
+  activeWorktreeId?: string
   selectedBackend?:
     | 'claude'
     | 'codex'
@@ -163,7 +180,7 @@ function renderUseMessageSending({
   const hook = renderHook(() =>
     useMessageSending({
       activeSessionId: 'session-1',
-      activeWorktreeId: 'worktree-1',
+      activeWorktreeId,
       activeWorktreePath: '/tmp/worktree',
       inputRef,
       selectedModelRef: { current: selectedModel },
@@ -284,9 +301,33 @@ describe('useMessageSending Codex /goal', () => {
 
     expect(handleCliAuthError).toHaveBeenCalledWith(
       'codex is not installed',
-      'codex'
+      'codex',
+      undefined
     )
     expect(sendMessage.mutate).not.toHaveBeenCalled()
+  })
+
+  it('checks the backend and opens login on the session server', async () => {
+    mockInstalledBackends.installedBackends = ['claude']
+    backendProbeServerIds.length = 0
+    const { result } = renderUseMessageSending({
+      inputValue: 'hello',
+      selectedBackend: 'codex',
+      activeWorktreeId: 'remote-1:worktree-1',
+    })
+
+    await act(async () => {
+      await result.current.handleSubmit({
+        preventDefault: vi.fn(),
+      } as unknown as React.FormEvent)
+    })
+
+    expect(new Set(backendProbeServerIds)).toEqual(new Set(['remote-1']))
+    expect(handleCliAuthError).toHaveBeenCalledWith(
+      'codex is not installed',
+      'codex',
+      'remote-1'
+    )
   })
 
   it('sends through the backend when the cached session list is stale', async () => {
@@ -308,6 +349,42 @@ describe('useMessageSending Codex /goal', () => {
       }),
       expect.any(Object)
     )
+  })
+
+  it('runs a Claude custom command before the slash popover loaded the lists', async () => {
+    const win = window as unknown as { __JEAN_E2E_MOCK__?: boolean }
+    win.__JEAN_E2E_MOCK__ = true
+    mockInvoke.mockImplementation(async (command: string) =>
+      command === 'list_claude_commands'
+        ? [{ name: 'deploy', path: '/repo/.claude/commands/deploy.md' }]
+        : command.startsWith('list_')
+          ? []
+          : undefined
+    )
+    try {
+      const { result, sendMessage } = renderUseMessageSending({
+        inputValue: '/deploy staging',
+        selectedBackend: 'claude',
+      })
+
+      await act(async () => {
+        await result.current.handleSubmit({
+          preventDefault: vi.fn(),
+        } as unknown as React.FormEvent)
+      })
+
+      expect(sendMessage.mutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'Run the /deploy command from /repo/.claude/commands/deploy.md with arguments: staging',
+        }),
+        expect.any(Object)
+      )
+    } finally {
+      delete win.__JEAN_E2E_MOCK__
+      mockInvoke.mockReset()
+      mockInvoke.mockResolvedValue(undefined)
+    }
   })
 
   it('enters Plan mode and starts a planning turn from /plan', async () => {
@@ -481,7 +558,8 @@ describe('useMessageSending Codex /goal', () => {
 
     expect(handleCliAuthError).toHaveBeenCalledWith(
       'codex is not authenticated',
-      'codex'
+      'codex',
+      undefined
     )
     expect(sendMessage.mutate).not.toHaveBeenCalled()
   })

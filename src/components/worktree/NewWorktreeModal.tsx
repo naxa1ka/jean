@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGhLogin } from '@/hooks/useGhLogin'
-import { usePreferences } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import { useProjects } from '@/services/projects'
 import {
   resolveMagicPromptProvider,
@@ -12,21 +12,29 @@ import { DesktopBackendModelPicker } from '@/components/chat/toolbar/DesktopBack
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import { useContextLinkUsage } from '@/hooks/useContextLinkUsage'
 import { resolveSelectedModelForBackend } from '@/lib/session-defaults'
-import { useGlabLogin } from '@/hooks/useGlabLogin'
+import { useForgeLogin } from '@/hooks/useForgeLogin'
 import { useProjectGitProvider, providerLabels } from '@/services/git-provider'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
-  DialogHeader,
   DialogTitle,
+  MOBILE_FULLSCREEN_SAFE_AREA_CLASS,
 } from '@/components/ui/dialog'
+import { X } from '@/components/icons/reicon'
 import { Kbd } from '@/components/ui/kbd'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { getModifierSymbol } from '@/lib/platform'
+import { isDesktopWindow } from '@/lib/environment'
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { SettingsTargetProvider } from '@/lib/settings-target'
+import {
+  resolveDefaultTargetProjectId,
+  useProjectServerTargets,
+} from '@/services/project-server-targets'
+import { RunOnSelect } from '@/components/projects/RunOnSelect'
 import { useNewWorktreeData } from './hooks/useNewWorktreeData'
 import { useNewWorktreeHandlers } from './hooks/useNewWorktreeHandlers'
 import { useNewWorktreeKeyboard } from './hooks/useNewWorktreeKeyboard'
@@ -40,16 +48,50 @@ import { BranchesTab } from './BranchesTab'
 import { LinearIssuesTab } from './LinearIssuesTab'
 import { SentryIssuesTab } from './SentryIssuesTab'
 import { GitHubDiscussionsTab } from './GitHubDiscussionsTab'
-import { IssuePreviewModal } from './IssuePreviewModal'
+import { GitHubItemPanel } from '@/components/github/GitHubItemPanel'
 
 export function NewWorktreeModal() {
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
-  const serverId = selectedProjectId
-    ? (parseServerResourceKey(selectedProjectId)?.serverId ?? 'local')
-    : 'local'
+  const open = useUIStore(state => state.newWorktreeModalOpen)
   const { data: projects } = useProjects()
   const isServerProject = !!projects?.find(p => p.id === selectedProjectId)
     ?.server
+  const { targets, repoKey } = useProjectServerTargets(
+    open ? selectedProjectId : null
+  )
+  // The user's "Run on" choice for the project the modal was opened from.
+  // Without one, the default follows the targets as they load.
+  const [choice, setChoice] = useState<{
+    sourceId: string
+    targetId: string
+  } | null>(null)
+  const [wasOpen, setWasOpen] = useState(open)
+  if (wasOpen !== open) {
+    setWasOpen(open)
+    if (!open) setChoice(null)
+  }
+  const defaultTargetId = useMemo(
+    () =>
+      selectedProjectId
+        ? resolveDefaultTargetProjectId(targets, selectedProjectId, repoKey)
+        : null,
+    [targets, selectedProjectId, repoKey]
+  )
+  const targetProjectId =
+    choice && choice.sourceId === selectedProjectId
+      ? choice.targetId
+      : defaultTargetId
+  const handleTargetChange = useCallback(
+    (targetId: string) => {
+      if (selectedProjectId)
+        setChoice({ sourceId: selectedProjectId, targetId })
+    },
+    [selectedProjectId]
+  )
+  const serverId = targetProjectId
+    ? (parseServerResourceKey(targetProjectId)?.serverId ?? 'local')
+    : 'local'
+
   // Servers (Servers tab) have only sessions: no worktrees, issues, or PRs.
   useEffect(() => {
     if (isServerProject) useUIStore.getState().setNewWorktreeModalOpen(false)
@@ -58,14 +100,29 @@ export function NewWorktreeModal() {
 
   return (
     <SettingsTargetProvider serverId={serverId}>
-      <NewWorktreeModalContent />
+      <NewWorktreeModalContent
+        projectId={targetProjectId}
+        sourceProjectId={selectedProjectId}
+        onTargetChange={handleTargetChange}
+      />
     </SettingsTargetProvider>
   )
 }
 
-function NewWorktreeModalContent() {
+interface NewWorktreeModalContentProps {
+  /** Project the worktree is created in (the "Run on" target). */
+  projectId: string | null
+  /** Project the modal was opened from. */
+  sourceProjectId: string | null
+  onTargetChange: (projectId: string) => void
+}
+
+function NewWorktreeModalContent({
+  projectId,
+  sourceProjectId,
+  onTargetChange,
+}: NewWorktreeModalContentProps) {
   const { triggerLogin: triggerGhLogin, isGhInstalled } = useGhLogin()
-  const { triggerLogin: triggerGlabLogin, isGlabInstalled } = useGlabLogin()
   const { newWorktreeModalOpen } = useUIStore()
 
   // Local state
@@ -97,9 +154,12 @@ function NewWorktreeModalContent() {
   }, [])
 
   // Hooks
-  const data = useNewWorktreeData(searchQuery, includeClosed)
+  const data = useNewWorktreeData(projectId, searchQuery, includeClosed)
   const targetServerId = data.selectedProject?.serverId
-  const { data: preferences } = usePreferences(targetServerId)
+  const preferences = useMagicPreferences(
+    { projectId: data.selectedProjectId },
+    targetServerId
+  )
   const { installedBackends } = useInstalledBackends({
     enabled: newWorktreeModalOpen,
     serverId: targetServerId,
@@ -107,24 +167,24 @@ function NewWorktreeModalContent() {
 
   // Resolve the project's git host provider for provider-aware auth + wording.
   const { data: providerInfo, isLoading: isProviderLoading } =
-    useProjectGitProvider(data.selectedProject?.path)
+    useProjectGitProvider(data.selectedProject?.path, {
+      projectId: data.selectedProject?.id,
+    })
   const provider = providerInfo?.provider ?? 'github'
   // Until the provider resolves it defaults to `github`; auth-error UI must wait
-  // for this so a GitLab project never flashes the GitHub sign-in prompt.
+  // for this so a GitLab or Gitea project never flashes the GitHub sign-in prompt.
   const providerResolved = !isProviderLoading
   const labels = providerLabels(provider)
-  const triggerLogin = provider === 'gitlab' ? triggerGlabLogin : triggerGhLogin
-  const isCliInstalled = provider === 'gitlab' ? isGlabInstalled : isGhInstalled
-  // Security (Dependabot/advisories) and Discussions are GitHub-only; hide
-  // them for GitLab.
-  const githubOnlyTabsEnabled = provider !== 'gitlab'
+  const { triggerLogin, isCliInstalled } = useForgeLogin(provider)
+  // Security (Dependabot/advisories) and Discussions are GitHub-only.
+  const githubOnlyTabsEnabled = provider === 'github'
   const displayTabs = TABS.filter(
     tab => !GITHUB_ONLY_TABS.has(tab.id) || githubOnlyTabsEnabled
   ).map(tab =>
     tab.id === 'prs' ? { ...tab, label: labels.pullRequestsShort } : tab
   )
   // If the active tab was hidden (e.g. Security selected, then provider resolves
-  // to GitLab), fall back to a safe default instead of a blank hidden tab.
+  // to GitLab or Gitea), fall back to a safe default instead of a blank hidden tab.
   const activeTabAvailable = displayTabs.some(tab => tab.id === activeTab)
 
   // Existing worktrees/sessions per issue/PR/alert/Linear issue (duplicate guard)
@@ -154,6 +214,15 @@ function NewWorktreeModalContent() {
         DEFAULT_INVESTIGATE_ISSUE_PROMPT,
     },
     getContextMatches
+  )
+
+  // Another target has other issues, PRs, and branches.
+  const handleTargetChange = useCallback(
+    (targetId: string) => {
+      onTargetChange(targetId)
+      setSelectedItemIndex(0)
+    },
+    [onTargetChange]
   )
 
   const handlePreviewIssue = (issue: { number: number; repo?: string }) => {
@@ -221,6 +290,8 @@ function NewWorktreeModalContent() {
     handleSelectLinearIssue: handlers.handleSelectLinearIssue,
     handleSelectLinearIssueAndInvestigate:
       handlers.handleSelectLinearIssueAndInvestigate,
+    filteredPlaneWorkItems: data.filteredPlaneWorkItems,
+    handleSelectPlaneWorkItem: handlers.handleSelectPlaneWorkItem,
     filteredSentryIssues: data.filteredSentryIssues,
     handleSelectSentryIssue: handlers.handleSelectSentryIssue,
     handleSelectSentryIssueAndInvestigate:
@@ -303,6 +374,7 @@ function NewWorktreeModalContent() {
         activeTab === 'security' ||
         activeTab === 'branches' ||
         activeTab === 'linear' ||
+        activeTab === 'plane' ||
         activeTab === 'sentry' ||
         activeTab === 'discussions') &&
       newWorktreeModalOpen
@@ -314,6 +386,43 @@ function NewWorktreeModalContent() {
     }
   }, [activeTab, newWorktreeModalOpen])
 
+  const investigatePicker = newWorktreeModalOpen && (
+    <div className="flex min-w-0 max-w-72 items-center gap-1.5">
+      <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+        Investigate with
+      </span>
+      <DesktopBackendModelPicker
+        triggerClassName="!flex h-6 min-w-0 shrink border-transparent bg-transparent px-2"
+        keyboardShortcuts={false}
+        selectedBackend={investigationBackend}
+        selectedModel={investigationModel}
+        selectedProvider={
+          investigationBackend === 'claude' &&
+          investigationProvider !== '__anthropic__'
+            ? investigationProvider
+            : null
+        }
+        installedBackends={installedBackends}
+        customCliProfiles={preferences?.custom_cli_profiles ?? []}
+        onProviderChange={provider => {
+          setInvestigationBackend('claude')
+          setInvestigationProvider(provider)
+          setInvestigationModel(
+            provider === '__anthropic__'
+              ? resolveSelectedModelForBackend('claude', undefined, preferences)
+              : 'sonnet'
+          )
+        }}
+        onModelChange={setInvestigationModel}
+        onBackendModelChange={(backend, model) => {
+          setInvestigationBackend(backend)
+          setInvestigationModel(model)
+          if (backend !== 'claude') setInvestigationProvider('__anthropic__')
+        }}
+      />
+    </div>
+  )
+
   return (
     <>
       <Dialog
@@ -324,7 +433,8 @@ function NewWorktreeModalContent() {
         }}
       >
         <DialogContent
-          className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg flex flex-col overflow-hidden"
+          showCloseButton={false}
+          className={`!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none gap-0 p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg flex flex-col overflow-hidden ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
           onKeyDown={handleKeyDown}
           onEscapeKeyDown={e => {
             if (previewItem || previewOpenRef.current) e.preventDefault()
@@ -339,59 +449,48 @@ function NewWorktreeModalContent() {
             if (previewItem || previewOpenRef.current) e.preventDefault()
           }}
         >
-          <DialogHeader className="px-4 pt-5 pb-2">
-            <DialogTitle>
-              New Session for {data.selectedProject?.name ?? 'Project'}
-            </DialogTitle>
-          </DialogHeader>
-
-          {/* Tabs */}
-          <SessionTabBar
-            activeTab={activeTab}
-            onTabChange={handleTabChange}
-            tabs={displayTabs}
-          />
-
-          {(activeTab === 'issues' || activeTab === 'prs') && (
-            <div className="shrink-0 border-b border-border px-3 py-2 flex items-center gap-2">
-              <span className="text-xs text-muted-foreground shrink-0">
-                Investigate with
+          <div className="flex h-10 shrink-0 items-center gap-3 border-b border-border px-3">
+            <DialogTitle className="shrink-0 text-sm font-medium max-sm:sr-only">
+              New session
+              <span className="hidden text-muted-foreground sm:inline">
+                {' '}
+                · {data.selectedProject?.name ?? 'Project'}
               </span>
-              {newWorktreeModalOpen && (
-                <DesktopBackendModelPicker
-                  triggerClassName="!flex min-w-0 flex-1 max-w-full"
-                  selectedBackend={investigationBackend}
-                  selectedModel={investigationModel}
-                  selectedProvider={
-                    investigationBackend === 'claude' &&
-                    investigationProvider !== '__anthropic__'
-                      ? investigationProvider
-                      : null
-                  }
-                  installedBackends={installedBackends}
-                  customCliProfiles={preferences?.custom_cli_profiles ?? []}
-                  onProviderChange={provider => {
-                    setInvestigationBackend('claude')
-                    setInvestigationProvider(provider)
-                    setInvestigationModel(
-                      provider === '__anthropic__'
-                        ? resolveSelectedModelForBackend(
-                            'claude',
-                            undefined,
-                            preferences
-                          )
-                        : 'sonnet'
-                    )
-                  }}
-                  onModelChange={setInvestigationModel}
-                  onBackendModelChange={(backend, model) => {
-                    setInvestigationBackend(backend)
-                    setInvestigationModel(model)
-                    if (backend !== 'claude')
-                      setInvestigationProvider('__anthropic__')
-                  }}
+            </DialogTitle>
+            <SessionTabBar
+              activeTab={activeTab}
+              onTabChange={handleTabChange}
+              tabs={displayTabs}
+              counts={{ issues: data.openIssueCount, prs: data.openPRCount }}
+            />
+            {/* The desktop Actions tab shows "Run on" under its composer.
+                Mobile shows it in its own row under the header. */}
+            {sourceProjectId &&
+              projectId &&
+              !isMobile &&
+              !(activeTab === 'quick' && isDesktopWindow()) && (
+                <RunOnSelect
+                  sourceProjectId={sourceProjectId}
+                  value={projectId}
+                  onChange={handleTargetChange}
+                  variant="header"
                 />
               )}
+            <DialogClose
+              aria-label="Close"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X className="size-3.5" />
+            </DialogClose>
+          </div>
+          {isMobile && sourceProjectId && projectId && (
+            <div className="flex shrink-0 items-center border-b border-border px-1 empty:hidden">
+              <RunOnSelect
+                sourceProjectId={sourceProjectId}
+                value={projectId}
+                onChange={handleTargetChange}
+                variant="strip"
+              />
             </div>
           )}
 
@@ -407,6 +506,8 @@ function NewWorktreeModalContent() {
                   data.createBaseSession.isPending
                 }
                 projectId={data.selectedProjectId}
+                sourceProjectId={sourceProjectId}
+                onTargetChange={handleTargetChange}
                 jeanConfig={data.jeanConfig}
                 remotes={data.remotes}
                 projectPath={data.selectedProject?.path}
@@ -446,6 +547,8 @@ function NewWorktreeModalContent() {
                 provider={provider}
                 providerResolved={providerResolved}
                 getContextMatches={getContextMatches}
+                groups={data.issueGroups}
+                toolbarEnd={investigatePicker}
               />
             )}
 
@@ -482,6 +585,8 @@ function NewWorktreeModalContent() {
                 provider={provider}
                 providerResolved={providerResolved}
                 getContextMatches={getContextMatches}
+                groups={data.prGroups}
+                toolbarEnd={investigatePicker}
               />
             )}
 
@@ -550,6 +655,25 @@ function NewWorktreeModalContent() {
                 isBulkInvestigating={handlers.isBulkInvestigating}
                 searchInputRef={searchInputRef}
                 getContextMatches={getContextMatches}
+              />
+            )}
+
+            {activeTab === 'plane' && (
+              <LinearIssuesTab
+                provider="plane"
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                issues={data.filteredPlaneWorkItems}
+                isLoading={data.isLoadingPlaneWorkItems}
+                isRefetching={data.isRefetchingPlaneWorkItems}
+                isSearching={data.isSearchingPlaneWorkItems}
+                error={data.planeWorkItemsError}
+                onRefresh={() => data.refetchPlaneWorkItems()}
+                selectedIndex={selectedItemIndex}
+                setSelectedIndex={setSelectedItemIndex}
+                onSelectIssue={handlers.handleSelectPlaneWorkItem}
+                creatingFromId={handlers.creatingFromPlaneId}
+                searchInputRef={searchInputRef}
               />
             )}
 
@@ -624,9 +748,9 @@ function NewWorktreeModalContent() {
           </div>
 
           {activeTab !== 'quick' && !isMobile && (
-            <div className="shrink-0 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
+            <div className="flex h-7 shrink-0 items-center border-t border-border px-3 text-2xs text-muted-foreground">
               Hold{' '}
-              <Kbd data-web-visible className="mx-0.5 text-2xs">
+              <Kbd data-web-visible className="mx-1 py-0">
                 {getModifierSymbol()}
               </Kbd>{' '}
               to open in background
@@ -635,7 +759,7 @@ function NewWorktreeModalContent() {
         </DialogContent>
       </Dialog>
       {previewItem && data.selectedProject && (
-        <IssuePreviewModal
+        <GitHubItemPanel
           open={!!previewItem}
           onOpenChange={open => {
             if (!open) {
@@ -648,6 +772,7 @@ function NewWorktreeModalContent() {
             }
           }}
           projectPath={data.selectedProject.path}
+          projectId={data.selectedProject.id}
           type={previewItem.type}
           number={previewItem.number}
           ghsaId={previewItem.ghsaId}

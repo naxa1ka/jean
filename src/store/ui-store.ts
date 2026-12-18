@@ -3,6 +3,7 @@ import { devtools } from 'zustand/middleware'
 import type { CliBackend } from '@/types/preferences'
 import type { IssueContext } from '@/types/github'
 import type { CliType } from '@/lib/cli-update'
+import type { GitRepoOwner } from '@/services/git-status'
 import { mergeSeenFailedWorkflowRunIds } from '@/components/shared/workflow-run-utils'
 import { isMobileViewport } from '@/lib/viewport'
 
@@ -33,6 +34,8 @@ export type PreferencePane =
   | 'devin'
   | 'antigravity'
   | 'muse'
+  | 'kiro'
+  | 'copilot'
   | 'github'
   | 'coderabbit'
   | 'appearance'
@@ -44,7 +47,6 @@ export type PreferencePane =
   | 'integrations'
   | 'web-access'
   | 'opinionated'
-  | 'marks'
 
 export type OnboardingStartStep = 'claude' | 'gh' | null
 
@@ -63,6 +65,7 @@ export type CliUpdateModalType =
   | 'claude'
   | 'gh'
   | 'glab'
+  | 'tea'
   | 'codex'
   | 'opencode'
   | 'pi'
@@ -82,18 +85,25 @@ export interface PendingCliUpdate {
   packageManager?: string | null
 }
 
-/** Sticky jean-server update offer for remote / Web Access clients. */
+/** Sticky host update offer for a remote Jean server. */
 export interface PendingServerUpdate {
   latestVersion: string
   currentVersion: string
   canUpdate: boolean
   reason?: string | null
+  /** 'desktop' when the remote host is the Jean desktop app. */
+  channel?: 'server' | 'desktop'
 }
+
+/** `pendingServerUpdates` key for the server a Web Access page talks to.
+ * Native shells (desktop and phone) key each remote server by its id. */
+export const ACTIVE_SERVER_UPDATE_KEY = ''
 
 export type CliLoginModalType =
   | 'claude'
   | 'gh'
   | 'glab'
+  | 'tea'
   | 'codex'
   | 'opencode'
   | 'cursor'
@@ -104,6 +114,8 @@ export type CliLoginModalType =
   | 'devin'
   | 'antigravity'
   | 'muse'
+  | 'kiro'
+  | 'copilot'
   | 'coderabbit'
   | null
 
@@ -123,36 +135,23 @@ export interface MinimizedCliUpdate {
   progress: number | null
 }
 
-/** Top-level Jean feature selected in the sidebar tabs */
-export type RailSection = 'workspace' | 'agents'
-
-/** The worktree fields the plan queue dialog needs (title, open session). */
-export interface PlanQueueTarget {
-  id: string
-  path: string
-  project_id: string
-  name: string
-}
+/** `github` shows the item in `useGitHubItemPanelStore` */
+export type RightPanelTab = 'files' | 'terminal' | 'browser' | 'github'
 
 interface UIState {
   leftSidebarVisible: boolean
-  railSection: RailSection
-  /** Last sidebar visibility of each rail section, restored on switch */
-  railSidebarVisible: Partial<Record<RailSection, boolean>>
-  /** Agent open on the Agents page */
-  selectedAgentId: string
-  /** When the user last left the Agents page (ms, 0 = never this session) */
-  agentsLeftAt: number
-  /** Agents sidebar server filter: 'all' or a server ID */
-  agentsServerFilter: string
-  /** Agent pages show every tab and tool activity (off: Chat and Schedules) */
-  agentsAdvanced: boolean
-  /** Per agent: timestamp (unix s) of the newest update reply the user saw */
-  agentUpdatesSeenAt: Record<string, number>
   leftSidebarSize: number // Width in pixels, persisted across sessions
-  /** Agents sidebar width in pixels; can shrink to an icon column */
-  /** File browser (worktree explorer) visibility */
+  /** Right panel visibility (tabs: files, terminal, browser, github) */
   fileBrowserVisible: boolean
+  /** Tab shown in the right panel */
+  rightPanelTab: RightPanelTab
+  /** Tabs open in the right panel, in display order */
+  rightPanelOpenTabs: RightPanelTab[]
+  /** The panel was last opened on a requested tab (shortcut, Add tab menu),
+   * not by a plain toggle. RightPanel then keeps that tab on mount. */
+  rightPanelOpenedOnTab: boolean
+  /** Worktree whose package scripts modal is open (scripts shortcut) */
+  scriptsModalWorktreeId: string | null
   /** File browser width in pixels, persisted across sessions */
   fileBrowserSize: number
   /** Absolute path of file open in the global FileContentModal (null = closed) */
@@ -163,8 +162,6 @@ interface UIState {
   preferencesPane: PreferencePane | null
   /** Settings search entry to scroll to when the dialog opens */
   preferencesJumpEntryId: string | null
-  /** Server that Settings targets when it opens (`openPreferencesPane` 2nd arg). */
-  preferencesTargetServerId: string | null
   commitModalOpen: boolean
   onboardingOpen: boolean
   onboardingDismissed: boolean
@@ -173,11 +170,14 @@ interface UIState {
   openInModalOpen: boolean
   remotePickerOpen: boolean
   remotePickerRepoPath: string | null
+  remotePickerOwner: GitRepoOwner | null
   loadContextModalOpen: boolean
   linkedProjectsModalOpen: boolean
   magicModalOpen: boolean
   resolveConflictsDialogOpen: boolean
   newWorktreeModalOpen: boolean
+  /** Draft composer that starts a new worktree from a first prompt (native only). */
+  worktreeDraft: { projectId: string } | null
   newWorktreeModalDefaultTab:
     | 'quick'
     | 'issues'
@@ -189,10 +189,9 @@ interface UIState {
     | null
   releaseNotesModalOpen: boolean
   updatePrModalOpen: boolean
-  /** Worktree whose plan queue dialog is open, or null when it is closed. */
-  planQueueTarget: PlanQueueTarget | null
   reviewCommentsModalOpen: boolean
   workflowRunsModalOpen: boolean
+  workflowRunsModalProjectId: string | null
   workflowRunsModalProjectPath: string | null
   workflowRunsModalBranch: string | null
   /**
@@ -202,6 +201,8 @@ interface UIState {
   seenFailedWorkflowRunIds: number[]
   cliUpdateModalOpen: boolean
   cliUpdateModalType: CliUpdateModalType
+  /** Server the install/update modal acts on; null is the local machine. */
+  cliUpdateModalServerId: string | null
   cliLoginModalOpen: boolean
   cliLoginModalType: CliLoginModalType
   cliLoginModalCommand: string | null
@@ -263,6 +264,10 @@ interface UIState {
   pendingUpdateVersion: string | null
   /** When non-null, shows the update available modal */
   updateModalVersion: string | null
+  /** Release notes (markdown) from the update manifest, shown in the update modal */
+  updateModalNotes: string | null
+  /** The app cannot update itself (deb/rpm install): the modal links to the download page */
+  updateModalManual: boolean
   /**
    * App update package installed but not applied yet — title bar shows Restart.
    * Prevents re-download loops while the old binary is still running (#507).
@@ -271,21 +276,15 @@ interface UIState {
   /** True while downloadAndInstall is in progress */
   isUpdateInstalling: boolean
   /**
-   * Pending jean-server update (remote / Web Access) — sticky title-bar
-   * indicator so dismissing the toast does not lose the offer.
+   * Pending host updates of remote servers, by server id
+   * (`ACTIVE_SERVER_UPDATE_KEY` in Web Access). Sticky so dismissing the
+   * toast does not lose the offer.
    */
-  pendingServerUpdate: PendingServerUpdate | null
+  pendingServerUpdates: Record<string, PendingServerUpdate>
   /** CLI updates detected — shown as badge+popover in title bar */
   availableCliUpdates: PendingCliUpdate[]
   toggleLeftSidebar: () => void
   setLeftSidebarVisible: (visible: boolean) => void
-  /** restoreSidebar: show the sidebar as the section last left it (desktop rail) */
-  setRailSection: (section: RailSection, restoreSidebar?: boolean) => void
-  setSelectedAgentId: (agentId: string) => void
-  setAgentsServerFilter: (serverId: string) => void
-  setAgentsAdvanced: (advanced: boolean) => void
-  markAgentUpdatesSeen: (agentId: string, timestamp: number) => void
-  setAgentUpdatesSeenAt: (seenAt: Record<string, number>) => void
   setLeftSidebarSize: (size: number) => void
   leftSidebarSwipe: {
     isDragging: boolean
@@ -295,6 +294,12 @@ interface UIState {
   setLeftSidebarSwipe: (swipe: UIState['leftSidebarSwipe']) => void
   toggleFileBrowser: () => void
   setFileBrowserVisible: (visible: boolean) => void
+  /** Open or close the package scripts modal for a worktree */
+  setScriptsModalWorktreeId: (worktreeId: string | null) => void
+  /** Show the right panel on this tab */
+  openRightPanelTab: (tab: RightPanelTab) => void
+  /** Remove a tab; hides the panel when it was the last one */
+  closeRightPanelTab: (tab: RightPanelTab) => void
   setFileBrowserSize: (size: number) => void
   setViewingFilePath: (path: string | null) => void
   toggleRightSidebar: () => void
@@ -303,8 +308,7 @@ interface UIState {
   setCommandPaletteOpen: (open: boolean) => void
   togglePreferences: () => void
   setPreferencesOpen: (open: boolean) => void
-  /** Open Settings at a pane; `serverId` also selects the Settings target server. */
-  openPreferencesPane: (pane: PreferencePane, serverId?: string) => void
+  openPreferencesPane: (pane: PreferencePane) => void
   openPreferencesEntry: (entryId: string | null) => void
   setCommitModalOpen: (open: boolean) => void
   setOnboardingOpen: (open: boolean) => void
@@ -313,6 +317,7 @@ interface UIState {
   setOpenInModalOpen: (open: boolean) => void
   openRemotePicker: (
     repoPath: string,
+    owner: GitRepoOwner,
     callback: (remote: string) => void
   ) => void
   closeRemotePicker: () => void
@@ -321,6 +326,8 @@ interface UIState {
   setMagicModalOpen: (open: boolean) => void
   setResolveConflictsDialogOpen: (open: boolean) => void
   setNewWorktreeModalOpen: (open: boolean) => void
+  openWorktreeDraft: (projectId: string) => void
+  closeWorktreeDraft: () => void
   setNewWorktreeModalDefaultTab: (
     tab:
       | 'quick'
@@ -334,16 +341,17 @@ interface UIState {
   ) => void
   setReleaseNotesModalOpen: (open: boolean) => void
   setUpdatePrModalOpen: (open: boolean) => void
-  setPlanQueueTarget: (target: PlanQueueTarget | null) => void
   setReviewCommentsModalOpen: (open: boolean) => void
   setWorkflowRunsModalOpen: (
     open: boolean,
-    projectPath?: string | null,
-    branch?: string | null
+    target?: { projectId: string; projectPath: string; branch?: string | null }
   ) => void
   markFailedWorkflowRunsSeen: (runIds: number[]) => void
   setSeenFailedWorkflowRunIds: (runIds: number[]) => void
-  openCliUpdateModal: (type: Exclude<CliUpdateModalType, null>) => void
+  openCliUpdateModal: (
+    type: Exclude<CliUpdateModalType, null>,
+    serverId?: string
+  ) => void
   closeCliUpdateModal: () => void
   openCliLoginModal: (
     type: Exclude<CliLoginModalType, null>,
@@ -409,10 +417,17 @@ interface UIState {
   setMcpServersModalOpen: (open: boolean) => void
   setUIStateInitialized: (initialized: boolean) => void
   setPendingUpdateVersion: (version: string | null) => void
-  setUpdateModalVersion: (version: string | null) => void
+  setUpdateModalVersion: (
+    version: string | null,
+    notes?: string | null,
+    manual?: boolean
+  ) => void
   setUpdateReadyVersion: (version: string | null) => void
   setIsUpdateInstalling: (installing: boolean) => void
-  setPendingServerUpdate: (update: PendingServerUpdate | null) => void
+  setPendingServerUpdate: (
+    serverKey: string,
+    update: PendingServerUpdate | null
+  ) => void
   setAvailableCliUpdates: (updates: PendingCliUpdate[]) => void
   dismissCliUpdateNotice: (type: PendingCliUpdate['type']) => void
   chatSearchOpen: boolean
@@ -459,13 +474,6 @@ export const useUIStore = create<UIState>()(
   devtools(
     (set, get) => ({
       leftSidebarVisible: false,
-      railSection: 'workspace',
-      railSidebarVisible: {},
-      selectedAgentId: 'jean',
-      agentsLeftAt: 0,
-      agentsServerFilter: 'all',
-      agentsAdvanced: false,
-      agentUpdatesSeenAt: {},
       leftSidebarSize: 250, // Default width in pixels
       leftSidebarSwipe: {
         isDragging: false,
@@ -473,14 +481,17 @@ export const useUIStore = create<UIState>()(
         dragTransition: '',
       },
       fileBrowserVisible: false,
-      fileBrowserSize: 280,
+      rightPanelTab: 'files',
+      rightPanelOpenTabs: ['files'],
+      rightPanelOpenedOnTab: false,
+      scriptsModalWorktreeId: null,
+      fileBrowserSize: 400,
       viewingFilePath: null,
       rightSidebarVisible: false,
       commandPaletteOpen: false,
       preferencesOpen: false,
       preferencesPane: null,
       preferencesJumpEntryId: null,
-      preferencesTargetServerId: null,
       commitModalOpen: false,
       onboardingOpen: false,
       onboardingDismissed: false,
@@ -489,22 +500,25 @@ export const useUIStore = create<UIState>()(
       openInModalOpen: false,
       remotePickerOpen: false,
       remotePickerRepoPath: null,
+      remotePickerOwner: null,
       loadContextModalOpen: false,
       linkedProjectsModalOpen: false,
       magicModalOpen: false,
       resolveConflictsDialogOpen: false,
       newWorktreeModalOpen: false,
+      worktreeDraft: null,
       newWorktreeModalDefaultTab: null,
       releaseNotesModalOpen: false,
       updatePrModalOpen: false,
-      planQueueTarget: null,
       reviewCommentsModalOpen: false,
       workflowRunsModalOpen: false,
+      workflowRunsModalProjectId: null,
       workflowRunsModalProjectPath: null,
       workflowRunsModalBranch: null,
       seenFailedWorkflowRunIds: [],
       cliUpdateModalOpen: false,
       cliUpdateModalType: null,
+      cliUpdateModalServerId: null,
       cliLoginModalOpen: false,
       cliLoginModalType: null,
       cliLoginModalCommand: null,
@@ -539,9 +553,11 @@ export const useUIStore = create<UIState>()(
       uiStateInitialized: false,
       pendingUpdateVersion: null,
       updateModalVersion: null,
+      updateModalNotes: null,
+      updateModalManual: false,
       updateReadyVersion: null,
       isUpdateInstalling: false,
-      pendingServerUpdate: null,
+      pendingServerUpdates: {},
       availableCliUpdates: [],
       chatSearchOpen: false,
       zenMode: false,
@@ -596,85 +612,6 @@ export const useUIStore = create<UIState>()(
           'setLeftSidebarVisible'
         ),
 
-      setRailSection: (section, restoreSidebar = false) =>
-        set(
-          state =>
-            state.railSection === section
-              ? state
-              : {
-                  railSection: section,
-                  railSidebarVisible: {
-                    ...state.railSidebarVisible,
-                    [state.railSection]: state.leftSidebarVisible,
-                  },
-                  // A section never opened before shows its panel
-                  ...(restoreSidebar && {
-                    leftSidebarVisible:
-                      state.railSidebarVisible[section] ?? true,
-                  }),
-                  ...(state.railSection === 'agents' && {
-                    agentsLeftAt: Date.now(),
-                  }),
-                },
-          undefined,
-          'setRailSection'
-        ),
-
-      setSelectedAgentId: agentId =>
-        set(
-          state =>
-            state.selectedAgentId === agentId
-              ? state
-              : { selectedAgentId: agentId },
-          undefined,
-          'setSelectedAgentId'
-        ),
-
-      setAgentsAdvanced: advanced =>
-        set(
-          state =>
-            state.agentsAdvanced === advanced
-              ? state
-              : { agentsAdvanced: advanced },
-          undefined,
-          'setAgentsAdvanced'
-        ),
-
-      markAgentUpdatesSeen: (agentId, timestamp) =>
-        set(
-          state =>
-            (state.agentUpdatesSeenAt[agentId] ?? 0) >= timestamp
-              ? state
-              : {
-                  agentUpdatesSeenAt: {
-                    ...state.agentUpdatesSeenAt,
-                    [agentId]: timestamp,
-                  },
-                },
-          undefined,
-          'markAgentUpdatesSeen'
-        ),
-
-      setAgentUpdatesSeenAt: seenAt =>
-        set(
-          state =>
-            state.agentUpdatesSeenAt === seenAt
-              ? state
-              : { agentUpdatesSeenAt: seenAt },
-          undefined,
-          'setAgentUpdatesSeenAt'
-        ),
-
-      setAgentsServerFilter: serverId =>
-        set(
-          state =>
-            state.agentsServerFilter === serverId
-              ? state
-              : { agentsServerFilter: serverId },
-          undefined,
-          'setAgentsServerFilter'
-        ),
-
       toggleRightSidebar: () =>
         set(
           state => ({ rightSidebarVisible: !state.rightSidebarVisible }),
@@ -704,7 +641,10 @@ export const useUIStore = create<UIState>()(
 
       toggleFileBrowser: () =>
         set(
-          state => ({ fileBrowserVisible: !state.fileBrowserVisible }),
+          state => ({
+            fileBrowserVisible: !state.fileBrowserVisible,
+            rightPanelOpenedOnTab: false,
+          }),
           undefined,
           'toggleFileBrowser'
         ),
@@ -714,9 +654,65 @@ export const useUIStore = create<UIState>()(
           state =>
             state.fileBrowserVisible === visible
               ? state
-              : { fileBrowserVisible: visible },
+              : { fileBrowserVisible: visible, rightPanelOpenedOnTab: false },
           undefined,
           'setFileBrowserVisible'
+        ),
+
+      setScriptsModalWorktreeId: worktreeId =>
+        set(
+          state =>
+            state.scriptsModalWorktreeId === worktreeId
+              ? state
+              : { scriptsModalWorktreeId: worktreeId },
+          undefined,
+          'setScriptsModalWorktreeId'
+        ),
+
+      openRightPanelTab: tab =>
+        set(
+          state => {
+            const isOpen = state.rightPanelOpenTabs.includes(tab)
+            if (
+              isOpen &&
+              state.fileBrowserVisible &&
+              state.rightPanelTab === tab
+            ) {
+              return state
+            }
+            return {
+              fileBrowserVisible: true,
+              rightPanelOpenedOnTab:
+                state.rightPanelOpenedOnTab || !state.fileBrowserVisible,
+              rightPanelTab: tab,
+              rightPanelOpenTabs: isOpen
+                ? state.rightPanelOpenTabs
+                : [...state.rightPanelOpenTabs, tab],
+            }
+          },
+          undefined,
+          'openRightPanelTab'
+        ),
+
+      closeRightPanelTab: tab =>
+        set(
+          state => {
+            const index = state.rightPanelOpenTabs.indexOf(tab)
+            if (index === -1) return state
+            const rightPanelOpenTabs = state.rightPanelOpenTabs.filter(
+              t => t !== tab
+            )
+            if (rightPanelOpenTabs.length === 0) {
+              return { rightPanelOpenTabs, fileBrowserVisible: false }
+            }
+            if (state.rightPanelTab !== tab) return { rightPanelOpenTabs }
+            // Select the neighbor that took the closed tab's place
+            const next =
+              rightPanelOpenTabs[Math.min(index, rightPanelOpenTabs.length - 1)]
+            return { rightPanelOpenTabs, rightPanelTab: next ?? 'files' }
+          },
+          undefined,
+          'closeRightPanelTab'
         ),
 
       setFileBrowserSize: size =>
@@ -794,15 +790,13 @@ export const useUIStore = create<UIState>()(
           'setPreferencesOpen'
         ),
 
-      openPreferencesPane: (pane, serverId) =>
+      openPreferencesPane: pane =>
         set(
           state => {
             const closeSidebar = mustCloseMobileSidebar(state)
-            const targetServerId = serverId ?? null
             if (
               state.preferencesOpen &&
               state.preferencesPane === pane &&
-              state.preferencesTargetServerId === targetServerId &&
               !closeSidebar
             ) {
               return state
@@ -810,7 +804,6 @@ export const useUIStore = create<UIState>()(
             return {
               preferencesOpen: true,
               preferencesPane: pane,
-              preferencesTargetServerId: targetServerId,
               ...(closeSidebar ? { leftSidebarVisible: false } : {}),
             }
           },
@@ -881,12 +874,13 @@ export const useUIStore = create<UIState>()(
           'setOpenInModalOpen'
         ),
 
-      openRemotePicker: (repoPath, callback) => {
+      openRemotePicker: (repoPath, owner, callback) => {
         _remotePickerCallback = callback
         set(
           {
             remotePickerOpen: true,
             remotePickerRepoPath: repoPath,
+            remotePickerOwner: owner,
           },
           undefined,
           'openRemotePicker'
@@ -899,6 +893,7 @@ export const useUIStore = create<UIState>()(
           {
             remotePickerOpen: false,
             remotePickerRepoPath: null,
+            remotePickerOwner: null,
           },
           undefined,
           'closeRemotePicker'
@@ -952,6 +947,23 @@ export const useUIStore = create<UIState>()(
           'setNewWorktreeModalOpen'
         ),
 
+      openWorktreeDraft: projectId =>
+        set(
+          state =>
+            state.worktreeDraft?.projectId === projectId
+              ? state
+              : { worktreeDraft: { projectId } },
+          undefined,
+          'openWorktreeDraft'
+        ),
+
+      closeWorktreeDraft: () =>
+        set(
+          state => (state.worktreeDraft ? { worktreeDraft: null } : state),
+          undefined,
+          'closeWorktreeDraft'
+        ),
+
       setNewWorktreeModalDefaultTab: tab =>
         set(
           { newWorktreeModalDefaultTab: tab },
@@ -978,15 +990,6 @@ export const useUIStore = create<UIState>()(
           undefined,
           'setUpdatePrModalOpen'
         ),
-      setPlanQueueTarget: target =>
-        set(
-          state =>
-            state.planQueueTarget?.id === target?.id
-              ? state
-              : { planQueueTarget: target },
-          undefined,
-          'setPlanQueueTarget'
-        ),
       setReviewCommentsModalOpen: open =>
         set(
           { reviewCommentsModalOpen: open },
@@ -994,12 +997,17 @@ export const useUIStore = create<UIState>()(
           'setReviewCommentsModalOpen'
         ),
 
-      setWorkflowRunsModalOpen: (open, projectPath, branch) =>
+      setWorkflowRunsModalOpen: (open, target) =>
         set(
           {
             workflowRunsModalOpen: open,
-            workflowRunsModalProjectPath: open ? (projectPath ?? null) : null,
-            workflowRunsModalBranch: open ? (branch ?? null) : null,
+            workflowRunsModalProjectId: open
+              ? (target?.projectId ?? null)
+              : null,
+            workflowRunsModalProjectPath: open
+              ? (target?.projectPath ?? null)
+              : null,
+            workflowRunsModalBranch: open ? (target?.branch ?? null) : null,
           },
           undefined,
           'setWorkflowRunsModalOpen'
@@ -1030,11 +1038,12 @@ export const useUIStore = create<UIState>()(
           'setSeenFailedWorkflowRunIds'
         ),
 
-      openCliUpdateModal: type =>
+      openCliUpdateModal: (type, serverId) =>
         set(
           {
             cliUpdateModalOpen: true,
             cliUpdateModalType: type,
+            cliUpdateModalServerId: serverId ?? null,
             minimizedCliUpdate: null,
           },
           undefined,
@@ -1046,6 +1055,7 @@ export const useUIStore = create<UIState>()(
           {
             cliUpdateModalOpen: false,
             cliUpdateModalType: null,
+            cliUpdateModalServerId: null,
             minimizedCliUpdate: null,
           },
           undefined,
@@ -1719,12 +1729,22 @@ export const useUIStore = create<UIState>()(
           'setPendingUpdateVersion'
         ),
 
-      setUpdateModalVersion: (version: string | null) =>
+      setUpdateModalVersion: (
+        version: string | null,
+        notes = null,
+        manual = false
+      ) =>
         set(
           state =>
-            state.updateModalVersion === version
+            state.updateModalVersion === version &&
+            state.updateModalNotes === notes &&
+            state.updateModalManual === manual
               ? state
-              : { updateModalVersion: version },
+              : {
+                  updateModalVersion: version,
+                  updateModalNotes: notes,
+                  updateModalManual: manual,
+                },
           undefined,
           'setUpdateModalVersion'
         ),
@@ -1749,23 +1769,35 @@ export const useUIStore = create<UIState>()(
           'setIsUpdateInstalling'
         ),
 
-      setPendingServerUpdate: (update: PendingServerUpdate | null) =>
+      setPendingServerUpdate: (
+        serverKey: string,
+        update: PendingServerUpdate | null
+      ) =>
         set(
           state => {
-            const prev = state.pendingServerUpdate
-            if (prev === update) return state
+            const prev = state.pendingServerUpdates[serverKey]
+            if (!update) {
+              if (!prev) return state
+              const { [serverKey]: _removed, ...rest } =
+                state.pendingServerUpdates
+              return { pendingServerUpdates: rest }
+            }
             if (
               prev &&
-              update &&
               prev.latestVersion === update.latestVersion &&
               prev.currentVersion === update.currentVersion &&
               prev.canUpdate === update.canUpdate &&
-              prev.reason === update.reason
+              prev.reason === update.reason &&
+              prev.channel === update.channel
             ) {
               return state
             }
-            if (!prev && !update) return state
-            return { pendingServerUpdate: update }
+            return {
+              pendingServerUpdates: {
+                ...state.pendingServerUpdates,
+                [serverKey]: update,
+              },
+            }
           },
           undefined,
           'setPendingServerUpdate'

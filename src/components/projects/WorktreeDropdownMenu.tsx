@@ -1,15 +1,14 @@
 import {
   Activity,
   AlertCircle,
-  Archive,
+  Category,
   CircleDot,
   Code,
   FolderOpen,
   GitBranch,
+  GitBranchPlus,
   GitPullRequestArrow,
   Globe,
-  ListChecks,
-  ListOrdered,
   Maximize,
   MoreHorizontal,
   Play,
@@ -38,6 +37,7 @@ import type { Project, Worktree } from '@/types/projects'
 import { getEditorLabel, getTerminalLabel } from '@/types/preferences'
 import { ghCliQueryKeys, useGhCliAuth } from '@/services/gh-cli'
 import { useGlabCliAuth } from '@/services/glab-cli'
+import { useTeaCliAuth } from '@/services/tea-cli'
 import { providerLabels, useProjectGitProvider } from '@/services/git-provider'
 import {
   useDependabotAlerts,
@@ -86,6 +86,8 @@ interface WorktreeDropdownMenuProps {
   serverProject?: Project | null
   /** Closes the open chat session (not the worktree) */
   onCloseSession?: () => void
+  /** Renders the trigger as a window title bar button */
+  inTitleBar?: boolean
 }
 
 const BADGE_STALE_TIME = 5 * 60 * 1000
@@ -106,6 +108,7 @@ export function WorktreeDropdownMenu({
   onRunPackageScript,
   serverProject,
   onCloseSession,
+  inTitleBar = false,
 }: WorktreeDropdownMenuProps) {
   const server = serverProject?.server
   const isServer = !!server
@@ -114,16 +117,15 @@ export function WorktreeDropdownMenu({
     showDeleteConfirm,
     setShowDeleteConfirm,
     isBase,
+    canNewWorktreeFromBranch,
     runScripts,
     preferences,
-    planQueueEnabled,
-    handleOpenPlanQueue,
     handleRun,
     handleRunCommand,
+    handleNewWorktreeFromBranch,
     handleOpenInFinder,
     handleOpenInTerminal,
     handleOpenInEditor,
-    handleArchive,
     handleDelete,
   } = useWorktreeMenuActions({ worktree, projectId })
   const isMobile = useIsMobile()
@@ -159,18 +161,25 @@ export function WorktreeDropdownMenu({
   ])
   const isGitHubAuthenticated = authData?.authenticated ?? false
   const { data: gitProviderInfo } = useProjectGitProvider(
-    isServer ? null : projectPath
+    isServer ? null : projectPath,
+    { projectId }
   )
   const gitProvider = gitProviderInfo?.provider ?? 'github'
-  const isGitlab = gitProvider === 'gitlab'
+  const isGithub = gitProvider === 'github'
   const forgeLabels = providerLabels(gitProvider)
   const { data: glabAuth } = useGlabCliAuth({
-    enabled: !isServer && isGitlab,
-    hostname: isGitlab ? gitProviderInfo?.host : null,
+    enabled: !isServer && gitProvider === 'gitlab',
+    hostname: gitProvider === 'gitlab' ? gitProviderInfo?.host : null,
   })
-  const forgeAuthenticated = isGitlab
-    ? (glabAuth?.authenticated ?? false)
-    : isGitHubAuthenticated
+  const { data: teaAuth } = useTeaCliAuth({
+    enabled: !isServer && gitProvider === 'gitea',
+    hostname: gitProvider === 'gitea' ? gitProviderInfo?.host : null,
+  })
+  const forgeAuthenticated = {
+    github: isGitHubAuthenticated,
+    gitlab: glabAuth?.authenticated ?? false,
+    gitea: teaAuth?.authenticated ?? false,
+  }[gitProvider]
   const { data: issueResult } = useGitHubIssues(projectPath, 'open', {
     enabled: !isServer && (forgeAuthenticated || projectId.includes(':')),
     staleTime: BADGE_STALE_TIME,
@@ -181,18 +190,28 @@ export function WorktreeDropdownMenu({
     staleTime: BADGE_STALE_TIME,
     ownerId: projectId,
   })
-  const { data: alerts } = useDependabotAlerts(projectPath, 'open', {
-    enabled: !isServer && isGitHubAuthenticated && !isGitlab,
+  const { data: alerts } = useDependabotAlerts(projectPath, projectId, 'open', {
+    enabled: !isServer && isGitHubAuthenticated && isGithub,
     staleTime: BADGE_STALE_TIME,
   })
-  const { data: advisories } = useRepositoryAdvisories(projectPath, undefined, {
-    enabled: !isServer && isGitHubAuthenticated && !isGitlab,
-    staleTime: BADGE_STALE_TIME,
-  })
-  const { data: workflowRuns } = useWorkflowRuns(projectPath, undefined, {
-    enabled: !isServer && isGitHubAuthenticated && !isGitlab,
-    staleTime: BADGE_STALE_TIME,
-  })
+  const { data: advisories } = useRepositoryAdvisories(
+    projectPath,
+    projectId,
+    undefined,
+    {
+      enabled: !isServer && isGitHubAuthenticated && isGithub,
+      staleTime: BADGE_STALE_TIME,
+    }
+  )
+  const { data: workflowRuns } = useWorkflowRuns(
+    projectPath,
+    projectId,
+    undefined,
+    {
+      enabled: !isServer && isGitHubAuthenticated && isGithub,
+      staleTime: BADGE_STALE_TIME,
+    }
+  )
   const seenFailedWorkflowRunIds = useUIStore(
     state => state.seenFailedWorkflowRunIds
   )
@@ -259,22 +278,36 @@ export function WorktreeDropdownMenu({
   }, [projectId])
 
   const handleOpenWorkflowRuns = useCallback(() => {
-    useUIStore.getState().setWorkflowRunsModalOpen(true, projectPath)
-  }, [projectPath])
+    useUIStore
+      .getState()
+      .setWorkflowRunsModalOpen(true, { projectId, projectPath })
+  }, [projectId, projectPath])
 
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={e => e.stopPropagation()}
-            aria-label="Actions"
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </Button>
+          {inTitleBar ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="rounded-none text-foreground/70 hover:text-foreground"
+              onClick={e => e.stopPropagation()}
+              aria-label="Actions"
+            >
+              <Category className="size-3.5" />
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={e => e.stopPropagation()}
+              aria-label="Actions"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-48">
           <DropdownMenuItem
@@ -290,6 +323,13 @@ export function WorktreeDropdownMenu({
             <DropdownMenuItem onClick={handleNewWorktree}>
               <GitBranch className="mr-2 h-4 w-4" />
               New Worktree
+            </DropdownMenuItem>
+          )}
+
+          {!isServer && canNewWorktreeFromBranch && (
+            <DropdownMenuItem onClick={handleNewWorktreeFromBranch}>
+              <GitBranchPlus className="mr-2 h-4 w-4" />
+              New Worktree from Branch
             </DropdownMenuItem>
           )}
 
@@ -356,7 +396,7 @@ export function WorktreeDropdownMenu({
             onRunPackageScript && (
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
-                  <ListChecks className="mr-2 h-4 w-4" />
+                  <Play className="mr-2 h-4 w-4" />
                   <span className="flex-1">Scripts</span>
                   <span className="ml-3 text-2xs text-muted-foreground">
                     package.json
@@ -428,13 +468,6 @@ export function WorktreeDropdownMenu({
                 Project Settings
               </DropdownMenuItem>
 
-              {planQueueEnabled && (
-                <DropdownMenuItem onClick={handleOpenPlanQueue}>
-                  <ListOrdered className="mr-2 h-4 w-4" />
-                  Plan queue…
-                </DropdownMenuItem>
-              )}
-
               <DropdownMenuSeparator />
 
               {showGitItem && (
@@ -478,7 +511,7 @@ export function WorktreeDropdownMenu({
                   : `${forgeLabels.pullRequest}s`}
               </DropdownMenuItem>
 
-              {!isGitlab && (
+              {isGithub && (
                 <DropdownMenuItem onClick={handleOpenWorkflowRuns}>
                   {failedWorkflowCount > 0 ? (
                     <AlertCircle className="mr-2 h-4 w-4 text-destructive" />
@@ -493,7 +526,7 @@ export function WorktreeDropdownMenu({
                 </DropdownMenuItem>
               )}
 
-              {!isGitlab && (showMobileGitHubItems || securityCount > 0) && (
+              {isGithub && (showMobileGitHubItems || securityCount > 0) && (
                 <DropdownMenuItem onClick={handleOpenSecurity}>
                   <ShieldAlert className="mr-2 h-4 w-4 text-warning" />
                   {securityCount > 0 ? `${securityCount} Security` : 'Security'}
@@ -550,13 +583,6 @@ export function WorktreeDropdownMenu({
             <DropdownMenuItem onClick={onCloseSession}>
               <X className="mr-2 h-4 w-4" />
               Close Session
-            </DropdownMenuItem>
-          )}
-
-          {!isBase && (
-            <DropdownMenuItem onClick={handleArchive}>
-              <Archive className="mr-2 h-4 w-4" />
-              Archive Worktree
             </DropdownMenuItem>
           )}
 

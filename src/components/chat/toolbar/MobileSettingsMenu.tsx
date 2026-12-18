@@ -14,14 +14,12 @@ import {
   Copy,
   ExternalLink,
   FolderOpen,
-  Github,
   GitMerge,
   GitPullRequest,
   MessagesSquare,
   GitPullRequestArrow,
   Globe,
   Paperclip,
-  ListChecks,
   Play,
   Plug,
   Settings,
@@ -47,6 +45,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { BackendModelPickerContent } from '@/components/chat/toolbar/BackendModelPickerContent'
 import type {
   CliBackend,
   CodexProviderProfile,
@@ -54,6 +53,7 @@ import type {
 } from '@/types/preferences'
 import type {
   EffortLevel,
+  ExecutionMode,
   McpServerInfo,
   ThinkingLevel,
   WorktreeSessions,
@@ -73,9 +73,12 @@ import type {
   AttachedSavedContext,
 } from '@/types/github'
 import type { LoadedLinearIssueContext } from '@/types/linear'
+import type { LoadedPlaneWorkItemContext } from '@/types/plane'
+import { PlaneIcon } from '@/components/icons/PlaneIcon'
 import type { SentryIssueContext } from '@/types/sentry'
 import { LinearIcon } from '@/components/icons/LinearIcon'
 import { openExternal, preOpenWindow } from '@/lib/platform'
+import { openWorktreePr } from '@/store/github-item-panel-store'
 import { copyToClipboard } from '@/lib/clipboard'
 import { invoke } from '@/lib/transport'
 import { isNativeApp } from '@/lib/environment'
@@ -83,6 +86,7 @@ import {
   CODEX_EFFORT_LEVEL_OPTIONS,
   EFFORT_LEVEL_OPTIONS,
   GROK_EFFORT_LEVEL_OPTIONS,
+  COPILOT_EFFORT_LEVEL_OPTIONS,
   KIMI_EFFORT_LEVEL_OPTIONS,
   ANTIGRAVITY_EFFORT_LEVEL_OPTIONS,
   MUSE_EFFORT_LEVEL_OPTIONS,
@@ -97,13 +101,7 @@ import {
 import type { PrDisplayStatus } from '@/types/pr-status'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
+import { BottomSheet } from '@/components/ui/bottom-sheet'
 import { BackendLabel, getBackendLabel } from '@/components/ui/backend-label'
 import { useChatStore } from '@/store/chat-store'
 import { useProjectsStore } from '@/store/projects-store'
@@ -112,6 +110,7 @@ import { useWorktreeTerminalStatus } from '@/hooks/useWorktreeTerminalStatus'
 import { TerminalActivityIcon } from '@/components/chat/TerminalActivityIcon'
 import { useUIStore } from '@/store/ui-store'
 import {
+  useOpenProjectOnGitHub,
   usePorts,
   useProjects,
   useWorktree,
@@ -126,7 +125,7 @@ import {
   issueWebUrl,
   pullRequestWebUrl,
 } from '@/lib/git-provider'
-import { GitLabIcon } from '@/components/icons/GitLabIcon'
+import { GIT_PROVIDER_ICONS } from '@/components/icons/git-provider-icons'
 import { resolveStackedOnPr } from '@/components/chat/worktree-branch-badge'
 import { chatQueryKeys } from '@/services/chat'
 import { getResumeCommand } from '@/components/chat/session-card-utils'
@@ -141,6 +140,10 @@ import {
   type MobileContextGroup,
 } from './MobileContextsSheet'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
+import {
+  ExecutionModeSheetOptions,
+  useExecutionModeDisplay,
+} from './ExecutionModeDropdown'
 
 /** Stable defaults so omit/undefined doesn't allocate a new [] each render. */
 const EMPTY_CODEX_PROVIDERS: CodexProviderProfile[] = []
@@ -174,11 +177,22 @@ interface MobileSettingsMenuProps {
   modelReasoning?: ModelReasoningCapability | null
   customCliProfiles: CustomCliProfile[]
   customCodexProviders?: CodexProviderProfile[]
+  /** Desktop: the Model row opens the backend/model picker as a submenu. */
+  installedBackends: CliBackend[]
+  sessionHasMessages?: boolean
+  onModelChange: (model: string) => void
+  onBackendModelChange: (backend: CliBackend, model: string) => void
 
+  /** Mobile: the Model row opens the picker as a bottom sheet. */
   onOpenBackendModelPicker: () => void
   handleProviderChange: (value: string) => void
   handleEffortLevelChange: (value: string) => void
   handleThinkingLevelChange: (value: string) => void
+  /** Mobile only: the plan/permission mode picker sits below Model. */
+  sessionId?: string | null
+  executionMode: ExecutionMode
+  availableExecutionModes?: ExecutionMode[]
+  onSetExecutionMode: (mode: ExecutionMode) => void
   /** Lets the toolbar open the reasoning sheet after a mobile model pick. */
   ref?: Ref<MobileSettingsMenuHandle>
 
@@ -188,6 +202,7 @@ interface MobileSettingsMenuProps {
   loadedSecurityContexts: LoadedSecurityAlertContext[]
   loadedAdvisoryContexts: LoadedAdvisoryContext[]
   loadedLinearContexts: LoadedLinearIssueContext[]
+  loadedPlaneContexts?: LoadedPlaneWorkItemContext[]
   loadedSentryContexts: SentryIssueContext[]
   attachedSavedContexts: AttachedSavedContext[]
 
@@ -197,6 +212,7 @@ interface MobileSettingsMenuProps {
   handleViewSecurityAlert: (ctx: LoadedSecurityAlertContext) => void
   handleViewAdvisory: (ctx: LoadedAdvisoryContext) => void
   handleViewLinear: (ctx: LoadedLinearIssueContext) => void
+  handleViewPlane?: (ctx: LoadedPlaneWorkItemContext) => void
   handleViewSentry: (ctx: SentryIssueContext) => void
   handleViewSavedContext: (ctx: AttachedSavedContext) => void
 
@@ -211,6 +227,7 @@ interface MobileSettingsMenuProps {
 
   worktreeId?: string | null
   onAttach?: () => void
+  onLoadContext?: () => void
   runScripts?: string[]
   onRunCommand?: (command: string) => void
   packageScripts?: PackageScript[]
@@ -221,6 +238,7 @@ interface MobileSettingsMenuProps {
 
 export function MobileSettingsMenu({
   isDisabled,
+  providerLocked,
   selectedBackend,
   selectedModel,
   selectedProvider,
@@ -236,10 +254,18 @@ export function MobileSettingsMenu({
   modelReasoning,
   customCliProfiles,
   customCodexProviders = EMPTY_CODEX_PROVIDERS,
+  installedBackends,
+  sessionHasMessages,
+  onModelChange,
+  onBackendModelChange,
   onOpenBackendModelPicker,
   handleProviderChange,
   handleEffortLevelChange,
   handleThinkingLevelChange,
+  sessionId,
+  executionMode,
+  availableExecutionModes,
+  onSetExecutionMode,
   ref,
   loadedIssueContexts,
   loadedPRContexts,
@@ -247,6 +273,7 @@ export function MobileSettingsMenu({
   loadedSecurityContexts,
   loadedAdvisoryContexts,
   loadedLinearContexts,
+  loadedPlaneContexts = [],
   loadedSentryContexts,
   attachedSavedContexts,
   handleViewIssue,
@@ -255,6 +282,7 @@ export function MobileSettingsMenu({
   handleViewSecurityAlert,
   handleViewAdvisory,
   handleViewLinear,
+  handleViewPlane,
   handleViewSentry,
   handleViewSavedContext,
   availableMcpServers,
@@ -266,6 +294,7 @@ export function MobileSettingsMenu({
   prDisplayStatus,
   worktreeId,
   onAttach,
+  onLoadContext,
   runScripts = EMPTY_RUN_SCRIPTS,
   onRunCommand,
   packageScripts = EMPTY_PACKAGE_SCRIPTS,
@@ -273,11 +302,13 @@ export function MobileSettingsMenu({
   onRunPackageScript,
   onToggleFavoritePackageScript,
 }: MobileSettingsMenuProps) {
+  const openProjectOnGitHub = useOpenProjectOnGitHub()
   const isPi = selectedBackend === 'pi'
   const isGrok = selectedBackend === 'grok'
   const isKimi = selectedBackend === 'kimi'
   const isAntigravity = selectedBackend === 'antigravity'
   const isMuse = selectedBackend === 'muse'
+  const isCopilot = selectedBackend === 'copilot'
   const singleRunScript =
     runScripts.length === 1 ? (runScripts[0] ?? null) : null
   const enabledMcpServersSet = useMemo(
@@ -306,7 +337,8 @@ export function MobileSettingsMenu({
         isGrok ||
         isKimi ||
         isAntigravity ||
-        isMuse))
+        isMuse ||
+        isCopilot))
   const effortLevelOptions =
     modelReasoning?.type === 'effort'
       ? withAdaptiveEffortOption(modelReasoning.levels, selectedModel)
@@ -331,10 +363,12 @@ export function MobileSettingsMenu({
                       GROK_EFFORT_LEVEL_OPTIONS,
                       selectedModel
                     )
-                  : withAdaptiveEffortOption(
-                      EFFORT_LEVEL_OPTIONS,
-                      selectedModel
-                    )
+                  : isCopilot
+                    ? COPILOT_EFFORT_LEVEL_OPTIONS
+                    : withAdaptiveEffortOption(
+                        EFFORT_LEVEL_OPTIONS,
+                        selectedModel
+                      )
   const thinkingLevelOptions =
     modelReasoning?.type === 'thinking'
       ? withAdaptiveEffortOption(modelReasoning.levels, selectedModel)
@@ -352,7 +386,7 @@ export function MobileSettingsMenu({
           : selectedEffortLevel === 'ultracode'
             ? 'xhigh'
             : selectedEffortLevel
-        : isGrok && selectedEffortLevel === 'ultracode'
+        : (isGrok || isCopilot) && selectedEffortLevel === 'ultracode'
           ? 'max'
           : isMuse && !effortOptionValues.has(selectedEffortLevel)
             ? 'high' // Jean omits efforts Muse rejects, so Muse uses its default
@@ -374,8 +408,20 @@ export function MobileSettingsMenu({
     selectedBackend === 'commandcode'
 
   const isMobile = useIsMobile()
+  const executionModeSelection = {
+    executionMode,
+    availableModes: availableExecutionModes,
+    backend: selectedBackend,
+    sessionId,
+  }
+  const {
+    Icon: ModeIcon,
+    tone: modeTone,
+    label: modeLabel,
+  } = useExecutionModeDisplay(executionModeSelection)
   const queryClient = useQueryClient()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [modelSubmenuOpen, setModelSubmenuOpen] = useState(false)
   const [reasoningSheetOpen, setReasoningSheetOpen] = useState(false)
   // One sheet state: the current model decides effort vs thinking at render.
   const effortSheetOpen =
@@ -383,6 +429,7 @@ export function MobileSettingsMenu({
   const thinkingSheetOpen =
     reasoningSheetOpen && !hideReasoningControl && !usesEffortControl
   const [providerSheetOpen, setProviderSheetOpen] = useState(false)
+  const [modeSheetOpen, setModeSheetOpen] = useState(false)
   const [mcpSheetOpen, setMcpSheetOpen] = useState(false)
   const [scriptsSheetOpen, setScriptsSheetOpen] = useState(false)
   const [contextsSheetOpen, setContextsSheetOpen] = useState(false)
@@ -410,17 +457,21 @@ export function MobileSettingsMenu({
     showClaudeProviders ? customCliProfiles : customCodexProviders
   ).map(profile => profile.name)
   const { data: worktree } = useWorktree(worktreeId ?? null)
-  const { data: gitProviderInfo } = useProjectGitProvider(worktree?.path)
+  const { data: gitProviderInfo } = useProjectGitProvider(worktree?.path, {
+    worktreeId: worktree?.id,
+  })
   const gitProvider = gitProviderInfo?.provider ?? 'github'
   const forgeLabels = providerLabels(gitProvider)
-  const forgeHost =
-    gitProviderInfo?.host ??
-    (gitProvider === 'gitlab' ? 'gitlab.com' : 'github.com')
+  const forgeHost = gitProviderInfo?.host ?? forgeLabels.defaultHost
+  const ForgeIcon = GIT_PROVIDER_ICONS[gitProvider]
   const { data: projects } = useProjects()
   const project = worktree
     ? projects?.find(p => p.id === worktree.project_id)
     : null
-  const { data: ports = [] } = usePorts(worktree?.path ?? null)
+  const { data: ports = [] } = usePorts(
+    worktree?.path ?? null,
+    worktree ? { worktreeId: worktree.id } : null
+  )
   const ownerServerId = worktree?.serverId
   const preferenceServerId =
     ownerServerId && ownerServerId !== LOCAL_SERVER_ID
@@ -449,6 +500,11 @@ export function MobileSettingsMenu({
   const openReasoningPicker = () => {
     setMenuOpen(false)
     requestAnimationFrame(() => setReasoningSheetOpen(true))
+  }
+
+  const openModePicker = () => {
+    setMenuOpen(false)
+    requestAnimationFrame(() => setModeSheetOpen(true))
   }
 
   const openProviderPicker = () => {
@@ -529,13 +585,17 @@ export function MobileSettingsMenu({
   const handleOpenGitHub = useCallback(() => {
     const branch = worktree?.branch
     const targetPath = worktree?.path
+    const worktreeId = worktree?.id
     if (!branch) {
       if (isNativeApp()) {
         const projectId = useProjectsStore.getState().selectedProjectId
-        if (projectId) invoke('open_project_on_github', { projectId })
+        if (projectId) openProjectOnGitHub.mutate(projectId)
       } else if (targetPath) {
         const win = preOpenWindow()
-        invoke<string>('get_github_repo_url', { repoPath: targetPath })
+        invoke<string>('get_github_repo_url', {
+          repoPath: targetPath,
+          worktreeId,
+        })
           .then(url => openExternal(url, win))
           .catch(() => {
             win?.close()
@@ -546,7 +606,10 @@ export function MobileSettingsMenu({
     }
     if (!targetPath) return
     const win = preOpenWindow()
-    invoke<GitHubRemote[]>('get_github_remotes', { repoPath: targetPath })
+    invoke<GitHubRemote[]>('get_github_remotes', {
+      repoPath: targetPath,
+      worktreeId,
+    })
       .then(remotes => {
         if (!remotes || remotes.length <= 1) {
           const url = remotes?.[0]?.url
@@ -554,25 +617,43 @@ export function MobileSettingsMenu({
           else win?.close()
         } else {
           win?.close()
-          useUIStore.getState().openRemotePicker(targetPath, remoteName => {
-            const remote = remotes.find(r => r.name === remoteName)
-            if (remote)
-              openExternal(branchWebUrl(remote.url, branch, gitProvider))
-          })
+          const ownerId = worktree?.id
+          if (!ownerId) return
+          useUIStore
+            .getState()
+            .openRemotePicker(
+              targetPath,
+              { worktreeId: ownerId },
+              remoteName => {
+                const remote = remotes.find(r => r.name === remoteName)
+                if (remote)
+                  openExternal(branchWebUrl(remote.url, branch, gitProvider))
+              }
+            )
         }
       })
       .catch(() => {
         win?.close()
         toast.error('Failed to fetch remotes')
       })
-  }, [forgeLabels.name, gitProvider, worktree?.branch, worktree?.path])
+  }, [
+    forgeLabels.name,
+    gitProvider,
+    openProjectOnGitHub,
+    worktree?.branch,
+    worktree?.id,
+    worktree?.path,
+  ])
 
   const openPrByNumber = useCallback(
     (number: number) => {
       const targetPath = worktree?.path
       if (!targetPath) return
       const win = preOpenWindow()
-      invoke<GitHubRemote[]>('get_github_remotes', { repoPath: targetPath })
+      invoke<GitHubRemote[]>('get_github_remotes', {
+        repoPath: targetPath,
+        worktreeId: worktree?.id,
+      })
         .then(remotes => {
           if (!remotes || remotes.length <= 1) {
             const url = remotes?.[0]?.url
@@ -581,11 +662,21 @@ export function MobileSettingsMenu({
             else win?.close()
           } else {
             win?.close()
-            useUIStore.getState().openRemotePicker(targetPath, remoteName => {
-              const remote = remotes.find(r => r.name === remoteName)
-              if (remote)
-                openExternal(pullRequestWebUrl(remote.url, number, gitProvider))
-            })
+            const ownerId = worktree?.id
+            if (!ownerId) return
+            useUIStore
+              .getState()
+              .openRemotePicker(
+                targetPath,
+                { worktreeId: ownerId },
+                remoteName => {
+                  const remote = remotes.find(r => r.name === remoteName)
+                  if (remote)
+                    openExternal(
+                      pullRequestWebUrl(remote.url, number, gitProvider)
+                    )
+                }
+              )
           }
         })
         .catch(() => {
@@ -593,7 +684,7 @@ export function MobileSettingsMenu({
           toast.error('Failed to fetch remotes')
         })
     },
-    [gitProvider, worktree?.path]
+    [gitProvider, worktree?.id, worktree?.path]
   )
 
   const hasLinkedPr = !!(prUrl && prNumber) || !!stackedOnPR
@@ -662,11 +753,19 @@ export function MobileSettingsMenu({
       title: 'Linear Issues',
       items: loadedLinearContexts.map(ctx => ({
         key: ctx.identifier,
-        icon: (
-          <LinearIcon className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400" />
-        ),
+        icon: <LinearIcon className="h-4 w-4 shrink-0 text-merged" />,
         label: `${ctx.identifier} ${ctx.title}`,
         onView: () => handleViewLinear(ctx),
+        externalUrl: ctx.url,
+      })),
+    },
+    {
+      title: 'Plane Work Items',
+      items: loadedPlaneContexts.map(ctx => ({
+        key: ctx.identifier,
+        icon: <PlaneIcon className="h-4 w-4 shrink-0 text-info" />,
+        label: `${ctx.identifier} ${ctx.title}`,
+        onView: () => handleViewPlane?.(ctx),
         externalUrl: ctx.url,
       })),
     },
@@ -762,7 +861,7 @@ export function MobileSettingsMenu({
             </DropdownMenuSub>
           ) : null}
 
-          {!hideModelPicker && (
+          {hideModelPicker ? null : isMobile ? (
             <DropdownMenuItem onSelect={openBackendModelPicker}>
               <Sparkles className="h-4 w-4" />
               <span>Model</span>
@@ -775,6 +874,57 @@ export function MobileSettingsMenu({
               {hasMultipleBackendModelChoices && (
                 <ChevronRight className="ml-2 h-4 w-4 shrink-0 text-foreground" />
               )}
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuSub
+              open={modelSubmenuOpen}
+              onOpenChange={setModelSubmenuOpen}
+            >
+              <DropdownMenuSubTrigger className="[&>svg:last-child]:!ml-2">
+                <Sparkles className="mr-2 h-4 w-4 text-muted-foreground" />
+                <span>Model</span>
+                <span
+                  className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1 truncate text-right text-xs text-muted-foreground"
+                  title={backendModelLabelText}
+                >
+                  {backendModelLabel}
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="flex w-[min(36rem,var(--radix-dropdown-menu-content-available-width))] min-w-72 flex-col p-0">
+                {/* Keep typing, arrows and Tab in the search picker: the menu
+                    would use them for typeahead and item navigation. */}
+                <div
+                  className="flex min-h-0 flex-col"
+                  onKeyDown={event => {
+                    if (event.key !== 'Escape') event.stopPropagation()
+                  }}
+                >
+                  <BackendModelPickerContent
+                    open={modelSubmenuOpen}
+                    selectedBackend={selectedBackend}
+                    selectedProvider={selectedProvider}
+                    selectedModel={selectedModel}
+                    installedBackends={installedBackends}
+                    customCliProfiles={customCliProfiles}
+                    sessionHasMessages={sessionHasMessages}
+                    providerLocked={providerLocked}
+                    onModelChange={onModelChange}
+                    onBackendModelChange={onBackendModelChange}
+                    onRequestClose={() => handleOpenChange(false)}
+                  />
+                </div>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
+
+          {isMobile && (
+            <DropdownMenuItem onSelect={openModePicker}>
+              <ModeIcon className={cn('h-4 w-4', modeTone)} />
+              <span>Mode</span>
+              <span className="ml-auto min-w-0 truncate text-right text-xs text-muted-foreground">
+                {modeLabel}
+              </span>
+              <ChevronRight className="ml-2 h-4 w-4 shrink-0 text-foreground" />
             </DropdownMenuItem>
           )}
 
@@ -962,6 +1112,17 @@ export function MobileSettingsMenu({
               Attachments
             </DropdownMenuItem>
           )}
+          {onLoadContext && (
+            <DropdownMenuItem
+              onSelect={() => {
+                setMenuOpen(false)
+                onLoadContext()
+              }}
+            >
+              <FolderOpen className="h-4 w-4" />
+              {contextCount > 0 ? 'Manage Contexts...' : 'Attach Context...'}
+            </DropdownMenuItem>
+          )}
           {contextCount > 0 && (
             <DropdownMenuItem onSelect={openContextsSheet}>
               <FolderOpen className="h-4 w-4" />
@@ -1000,7 +1161,7 @@ export function MobileSettingsMenu({
               )}
               {packageScripts.length > 0 && (
                 <DropdownMenuItem onSelect={openScriptsPicker}>
-                  <ListChecks className="h-4 w-4" />
+                  <Play className="h-4 w-4" />
                   <span>Scripts</span>
                   <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-foreground" />
                 </DropdownMenuItem>
@@ -1037,11 +1198,7 @@ export function MobileSettingsMenu({
                     handleOpenGitHub()
                   }}
                 >
-                  {gitProvider === 'gitlab' ? (
-                    <GitLabIcon className="h-4 w-4" />
-                  ) : (
-                    <Github className="h-4 w-4" />
-                  )}
+                  <ForgeIcon className="h-4 w-4" />
                   {forgeLabels.name}
                   <ExternalLink className="ml-auto h-3.5 w-3.5 shrink-0 opacity-60" />
                 </DropdownMenuItem>
@@ -1079,7 +1236,8 @@ export function MobileSettingsMenu({
                 <DropdownMenuItem
                   onSelect={() => {
                     setMenuOpen(false)
-                    openExternal(prUrl)
+                    if (worktree) openWorktreePr(worktree)
+                    else openExternal(prUrl)
                   }}
                 >
                   {prDisplayStatus === 'merged' ? (
@@ -1122,260 +1280,226 @@ export function MobileSettingsMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Sheet
+      <BottomSheet
         open={providerSheetOpen && showProviderMenu}
         onOpenChange={setProviderSheetOpen}
+        title="Select provider"
+        description="Choose which provider runs this session."
+        showDescription
       >
-        <SheetContent
-          side="bottom"
-          className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-          showCloseButton={false}
-        >
-          <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-            <SheetTitle>Select provider</SheetTitle>
-            <SheetDescription>
-              Choose which provider runs this session.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-            {[defaultProviderOption.value, ...customProviderNames].map(
-              (value, index) => {
-                const selected = value === selectedProviderValue
+        {[defaultProviderOption.value, ...customProviderNames].map(
+          (value, index) => {
+            const selected = value === selectedProviderValue
+            return (
+              <button
+                key={value}
+                type="button"
+                className={cn(
+                  'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
+                  selected && 'bg-accent'
+                )}
+                aria-pressed={selected}
+                onClick={() => {
+                  handleProviderChange(value)
+                  setProviderSheetOpen(false)
+                }}
+              >
+                <span className="flex-1 font-medium">
+                  {index === 0 ? defaultProviderOption.label : value}
+                </span>
+                {selected && <Check className="h-4 w-4 shrink-0" />}
+              </button>
+            )
+          }
+        )}
+      </BottomSheet>
+
+      <BottomSheet
+        open={modeSheetOpen && isMobile}
+        onOpenChange={setModeSheetOpen}
+        title="Select mode"
+        description="Choose how much the agent can do without approval."
+        showDescription
+      >
+        <ExecutionModeSheetOptions
+          {...executionModeSelection}
+          onSetExecutionMode={onSetExecutionMode}
+          onSelected={() => setModeSheetOpen(false)}
+        />
+      </BottomSheet>
+
+      <BottomSheet
+        open={effortSheetOpen}
+        onOpenChange={setReasoningSheetOpen}
+        title="Select effort"
+        description="Choose how much reasoning effort the model should use."
+        showDescription
+      >
+        {effortLevelOptions.map(option => {
+          const selected = option.value === displayedEffortLevel
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={cn(
+                'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
+                selected && 'bg-accent'
+              )}
+              aria-pressed={selected}
+              onClick={() => {
+                handleEffortLevelChange(option.value)
+                setReasoningSheetOpen(false)
+              }}
+            >
+              <span className="flex-1">
+                <span className="block font-medium">{option.label}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {option.description}
+                </span>
+              </span>
+              {selected && <Check className="h-4 w-4 shrink-0" />}
+            </button>
+          )
+        })}
+      </BottomSheet>
+
+      <BottomSheet
+        open={thinkingSheetOpen}
+        onOpenChange={setReasoningSheetOpen}
+        title="Select thinking"
+        description="Choose how much thinking the model should use."
+        showDescription
+      >
+        {thinkingLevelOptions.map(option => {
+          const selected = option.value === displayedThinkingLevel
+          const detail = 'tokens' in option ? option.tokens : option.description
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={cn(
+                'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
+                selected && 'bg-accent'
+              )}
+              aria-pressed={selected}
+              onClick={() => {
+                handleThinkingLevelChange(option.value)
+                setReasoningSheetOpen(false)
+              }}
+            >
+              <span className="flex-1">
+                <span className="block font-medium">{option.label}</span>
+                {detail ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {detail}
+                  </span>
+                ) : null}
+              </span>
+              {selected && <Check className="h-4 w-4 shrink-0" />}
+            </button>
+          )
+        })}
+      </BottomSheet>
+
+      <BottomSheet
+        open={scriptsSheetOpen}
+        onOpenChange={setScriptsSheetOpen}
+        title="Scripts"
+        description="Run a package.json script in a new terminal."
+        showDescription
+      >
+        {sortedPackageScripts.map(script => (
+          <div
+            key={script.name}
+            className="flex min-h-12 items-center rounded-lg active:bg-accent"
+          >
+            <button
+              type="button"
+              className="flex min-h-12 min-w-0 flex-1 items-center gap-3 px-3 text-left"
+              onClick={() => {
+                onRunPackageScript?.(script)
+                setScriptsSheetOpen(false)
+              }}
+            >
+              <Play className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="truncate font-mono text-sm">{script.name}</span>
+            </button>
+            <button
+              type="button"
+              className="mr-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-muted"
+              aria-label={`${favoritePackageScriptSet.has(script.name) ? 'Unfavorite' : 'Favorite'} ${script.name}`}
+              aria-pressed={favoritePackageScriptSet.has(script.name)}
+              onClick={() => onToggleFavoritePackageScript?.(script.name)}
+            >
+              <Star
+                className={cn(
+                  'h-3.5 w-3.5',
+                  favoritePackageScriptSet.has(script.name) &&
+                    'fill-warning text-warning'
+                )}
+              />
+            </button>
+          </div>
+        ))}
+      </BottomSheet>
+
+      <BottomSheet
+        open={mcpSheetOpen}
+        onOpenChange={setMcpSheetOpen}
+        title="Manage MCP servers"
+        description="Choose which MCP servers are enabled for this session."
+        showDescription
+      >
+        {(() => {
+          const grouped = groupServersByBackend(availableMcpServers)
+          const backends = Object.keys(grouped) as CliBackend[]
+          const showHeaders = backends.length > 1
+          return backends.map(backend => (
+            <div key={backend}>
+              {showHeaders && (
+                <div className="px-3 pt-3 pb-1 text-xs text-muted-foreground">
+                  <BackendLabel backend={backend} />
+                </div>
+              )}
+              {(grouped[backend] ?? []).map(server => {
+                const key = mcpKey(backend, server.name)
+                const enabled =
+                  !server.disabled && enabledMcpServersSet.has(key)
                 return (
                   <button
-                    key={value}
+                    key={key}
                     type="button"
+                    disabled={
+                      server.disabled || isAutoLoadedMcpBackend(backend)
+                    }
+                    aria-pressed={enabled}
                     className={cn(
-                      'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
-                      selected && 'bg-accent'
+                      'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent disabled:opacity-50',
+                      enabled && 'bg-accent'
                     )}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      handleProviderChange(value)
-                      setProviderSheetOpen(false)
-                    }}
+                    onClick={() => onToggleMcpServer(key)}
                   >
-                    <span className="flex-1 font-medium">
-                      {index === 0 ? defaultProviderOption.label : value}
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate font-medium">
+                        {server.name}
+                      </span>
+                      {isAutoLoadedMcpBackend(backend) && !server.disabled && (
+                        <span className="block text-xs text-muted-foreground">
+                          Loaded automatically by {getBackendLabel(backend)}
+                        </span>
+                      )}
+                      <span className="block text-xs text-muted-foreground">
+                        {server.disabled ? 'Disabled' : server.scope}
+                      </span>
                     </span>
-                    {selected && <Check className="h-4 w-4 shrink-0" />}
+                    {enabled && <Check className="h-4 w-4 shrink-0" />}
                   </button>
                 )
-              }
-            )}
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={effortSheetOpen} onOpenChange={setReasoningSheetOpen}>
-        <SheetContent
-          side="bottom"
-          className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-          showCloseButton={false}
-        >
-          <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-            <SheetTitle>Select effort</SheetTitle>
-            <SheetDescription>
-              Choose how much reasoning effort the model should use.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-            {effortLevelOptions.map(option => {
-              const selected = option.value === displayedEffortLevel
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={cn(
-                    'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
-                    selected && 'bg-accent'
-                  )}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    handleEffortLevelChange(option.value)
-                    setReasoningSheetOpen(false)
-                  }}
-                >
-                  <span className="flex-1">
-                    <span className="block font-medium">{option.label}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {option.description}
-                    </span>
-                  </span>
-                  {selected && <Check className="h-4 w-4 shrink-0" />}
-                </button>
-              )
-            })}
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={thinkingSheetOpen} onOpenChange={setReasoningSheetOpen}>
-        <SheetContent
-          side="bottom"
-          className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-          showCloseButton={false}
-        >
-          <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-            <SheetTitle>Select thinking</SheetTitle>
-            <SheetDescription>
-              Choose how much thinking the model should use.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-            {thinkingLevelOptions.map(option => {
-              const selected = option.value === displayedThinkingLevel
-              const detail =
-                'tokens' in option ? option.tokens : option.description
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={cn(
-                    'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
-                    selected && 'bg-accent'
-                  )}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    handleThinkingLevelChange(option.value)
-                    setReasoningSheetOpen(false)
-                  }}
-                >
-                  <span className="flex-1">
-                    <span className="block font-medium">{option.label}</span>
-                    {detail ? (
-                      <span className="block text-xs text-muted-foreground">
-                        {detail}
-                      </span>
-                    ) : null}
-                  </span>
-                  {selected && <Check className="h-4 w-4 shrink-0" />}
-                </button>
-              )
-            })}
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={scriptsSheetOpen} onOpenChange={setScriptsSheetOpen}>
-        <SheetContent
-          side="bottom"
-          className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-          showCloseButton={false}
-        >
-          <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-            <SheetTitle>Scripts</SheetTitle>
-            <SheetDescription>
-              Run a package.json script in a new terminal.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-            {sortedPackageScripts.map(script => (
-              <div
-                key={script.name}
-                className="flex min-h-12 items-center rounded-lg active:bg-accent"
-              >
-                <button
-                  type="button"
-                  className="flex min-h-12 min-w-0 flex-1 items-center gap-3 px-3 text-left"
-                  onClick={() => {
-                    onRunPackageScript?.(script)
-                    setScriptsSheetOpen(false)
-                  }}
-                >
-                  <Play className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate font-mono text-sm">
-                    {script.name}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="mr-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-muted"
-                  aria-label={`${favoritePackageScriptSet.has(script.name) ? 'Unfavorite' : 'Favorite'} ${script.name}`}
-                  aria-pressed={favoritePackageScriptSet.has(script.name)}
-                  onClick={() => onToggleFavoritePackageScript?.(script.name)}
-                >
-                  <Star
-                    className={cn(
-                      'h-3.5 w-3.5',
-                      favoritePackageScriptSet.has(script.name) &&
-                        'fill-warning text-warning'
-                    )}
-                  />
-                </button>
-              </div>
-            ))}
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={mcpSheetOpen} onOpenChange={setMcpSheetOpen}>
-        <SheetContent
-          side="bottom"
-          className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-          showCloseButton={false}
-        >
-          <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-            <SheetTitle>Manage MCP servers</SheetTitle>
-            <SheetDescription>
-              Choose which MCP servers are enabled for this session.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-            {(() => {
-              const grouped = groupServersByBackend(availableMcpServers)
-              const backends = Object.keys(grouped) as CliBackend[]
-              const showHeaders = backends.length > 1
-              return backends.map(backend => (
-                <div key={backend}>
-                  {showHeaders && (
-                    <div className="px-3 pt-3 pb-1 text-xs text-muted-foreground">
-                      <BackendLabel backend={backend} />
-                    </div>
-                  )}
-                  {(grouped[backend] ?? []).map(server => {
-                    const key = mcpKey(backend, server.name)
-                    const enabled =
-                      !server.disabled && enabledMcpServersSet.has(key)
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        disabled={
-                          server.disabled || isAutoLoadedMcpBackend(backend)
-                        }
-                        aria-pressed={enabled}
-                        className={cn(
-                          'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent disabled:opacity-50',
-                          enabled && 'bg-accent'
-                        )}
-                        onClick={() => onToggleMcpServer(key)}
-                      >
-                        <span className="flex-1 min-w-0">
-                          <span className="block truncate font-medium">
-                            {server.name}
-                          </span>
-                          {isAutoLoadedMcpBackend(backend) &&
-                            !server.disabled && (
-                              <span className="block text-xs text-muted-foreground">
-                                Loaded automatically by{' '}
-                                {getBackendLabel(backend)}
-                              </span>
-                            )}
-                          <span className="block text-xs text-muted-foreground">
-                            {server.disabled ? 'Disabled' : server.scope}
-                          </span>
-                        </span>
-                        {enabled && <Check className="h-4 w-4 shrink-0" />}
-                      </button>
-                    )
-                  })}
-                </div>
-              ))
-            })()}
-          </div>
-        </SheetContent>
-      </Sheet>
+              })}
+            </div>
+          ))
+        })()}
+      </BottomSheet>
 
       <MobileContextsSheet
         open={contextsSheetOpen}

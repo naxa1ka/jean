@@ -13,7 +13,7 @@ import {
   steerPiTurn,
   steerClaudeTurn,
 } from '@/services/chat'
-import { skillQueryKeys } from '@/services/skills'
+import { skillQueries } from '@/services/skills'
 import { buildMcpConfigJson } from '@/services/mcp'
 import { buildMessageWithRefs } from '@/components/chat/message-with-refs'
 import {
@@ -35,6 +35,7 @@ import {
   isLoginSlashCommand,
   openBackendLoginModal,
 } from '@/lib/cli-auth'
+import { parseServerResourceKey } from '@/lib/server-resource'
 import {
   isBackendAutoSteerEnabled,
   isSteerCapableBackend,
@@ -44,10 +45,10 @@ import {
   useBackendAuthStatuses,
   useInstalledBackends,
 } from '@/hooks/useInstalledBackends'
+import { blockWhileOffline } from '@/lib/server-reachability'
 import { applySessionSettingToSession } from './session-setting-sync'
 import { saveQueuedMessageEdit } from './useQueuedPromptActions'
 import { CODEX_GOAL_TURN_PREFIX } from '../goal-utils'
-import { resolveMentions, type MentionCandidate } from '../agent-mentions'
 
 interface UseMessageSendingParams {
   activeSessionId: string | null | undefined
@@ -64,8 +65,6 @@ interface UseMessageSendingParams {
   mcpServersDataRef: RefObject<McpServerInfo[] | undefined>
   enabledMcpServersRef: RefObject<string[]>
   selectedBackendRef: RefObject<CliBackend>
-  /** Agent chats: `@` mention candidates; undefined in project chats */
-  mentionCandidatesRef?: RefObject<MentionCandidate[] | undefined>
   preferences:
     | {
         custom_cli_profiles?: { name: string }[]
@@ -139,7 +138,6 @@ export function useMessageSending({
   mcpServersDataRef,
   enabledMcpServersRef,
   selectedBackendRef,
-  mentionCandidatesRef,
   preferences,
   sendMessage,
   createSession,
@@ -149,13 +147,17 @@ export function useMessageSending({
   clearChatInputState,
 }: UseMessageSendingParams) {
   // Installed backends for availability; auth map for login gate at send time.
+  // Probe the server that owns the session, not always the local machine.
+  const sessionServerId = activeWorktreeId
+    ? parseServerResourceKey(activeWorktreeId)?.serverId
+    : undefined
   const { installedBackends, isLoading: backendsLoading } =
-    useInstalledBackends()
+    useInstalledBackends({ serverId: sessionServerId })
   const {
     authByBackend,
     refetchAuth,
     isLoading: authLoading,
-  } = useBackendAuthStatuses()
+  } = useBackendAuthStatuses({ serverId: sessionServerId })
 
   // Helper to resolve custom CLI profile name for the active provider.
   // Claude: custom_cli_profiles; Codex: custom_codex_providers (same wire field).
@@ -348,6 +350,7 @@ export function useMessageSending({
       }
     ) => {
       e?.preventDefault()
+      if (blockWhileOffline(activeWorktreeId)) return
 
       const {
         inputDrafts,
@@ -374,10 +377,6 @@ export function useMessageSending({
       const files = getPendingFiles(activeSessionId ?? '')
       const skills = getPendingSkills(activeSessionId ?? '')
       const textFiles = getPendingTextFiles(activeSessionId ?? '')
-      const mentionCandidates = mentionCandidatesRef?.current
-      const mentions = mentionCandidates
-        ? resolveMentions(textMessage, mentionCandidates)
-        : []
 
       if (
         !textMessage &&
@@ -403,7 +402,6 @@ export function useMessageSending({
             pendingFiles: files,
             pendingSkills: skills,
             pendingTextFiles: textFiles,
-            ...(mentionCandidates ? { mentions } : {}),
           }
         )
         if (saved) {
@@ -429,7 +427,7 @@ export function useMessageSending({
         clearInputDraft(activeSessionId)
         clearChatInputState()
         const backend = selectedBackendRef.current
-        void openBackendLoginModal(backend).then(opened => {
+        void openBackendLoginModal(backend, sessionServerId).then(opened => {
           if (opened) {
             toast.message(
               `Opening ${backend} login… Interactive /login is not available in Jean chat.`
@@ -449,7 +447,11 @@ export function useMessageSending({
       const usingCustomProvider =
         !!provider && provider !== '__anthropic__' && provider !== '__default__'
       if (!backendsLoading && !installedBackends.includes(sendBackend)) {
-        handleCliAuthError(`${sendBackend} is not installed`, sendBackend)
+        handleCliAuthError(
+          `${sendBackend} is not installed`,
+          sendBackend,
+          sessionServerId
+        )
         return
       }
       if (
@@ -460,7 +462,11 @@ export function useMessageSending({
         // Cached `false` may be stale — re-probe once before blocking.
         !isBackendUsable(true, await refetchAuth(sendBackend))
       ) {
-        handleCliAuthError(`${sendBackend} is not authenticated`, sendBackend)
+        handleCliAuthError(
+          `${sendBackend} is not authenticated`,
+          sendBackend,
+          sessionServerId
+        )
         return
       }
 
@@ -612,47 +618,26 @@ export function useMessageSending({
       ) {
         const slashName = textMessage.slice(1).split(/\s/)[0] ?? ''
         const params = textMessage.slice(1 + slashName.length).trim()
-        const claudeSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.claudeSkills(activeWorktreePath)
-          ) ?? []
-        const codexSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.codexSkills(activeWorktreePath)
-          ) ?? []
-        const opencodeSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.opencodeSkills()
-          ) ?? []
-        const cursorSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.cursorSkills()
-          ) ?? []
-        const piSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.piSkills()
-          ) ?? []
-        const commandcodeSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.commandcodeSkills()
-          ) ?? []
-        const grokSkills =
-          queryClient.getQueryData<{ name: string }[]>(
-            skillQueryKeys.grokSkills()
-          ) ?? []
-        const isSkill =
-          claudeSkills.some(s => s.name === slashName) ||
-          codexSkills.some(s => s.name === slashName) ||
-          opencodeSkills.some(s => s.name === slashName) ||
-          cursorSkills.some(s => s.name === slashName) ||
-          piSkills.some(s => s.name === slashName) ||
-          commandcodeSkills.some(s => s.name === slashName) ||
-          grokSkills.some(s => s.name === slashName)
+        // The slash popover loads these lists only while it is open, so a
+        // pasted or recalled command may run before they are cached.
+        const skillLists = await Promise.all(
+          [
+            skillQueries.claudeSkills(activeWorktreeId, activeWorktreePath),
+            skillQueries.codexSkills(activeWorktreeId, activeWorktreePath),
+            skillQueries.opencodeSkills(activeWorktreeId),
+            skillQueries.cursorSkills(activeWorktreeId),
+            skillQueries.piSkills(activeWorktreeId),
+            skillQueries.commandcodeSkills(activeWorktreeId),
+            skillQueries.grokSkills(activeWorktreeId),
+          ].map(query => queryClient.ensureQueryData(query))
+        )
+        const isSkill = skillLists.some(list =>
+          list.some(s => s.name === slashName)
+        )
         if (!isSkill) {
-          const claudeCommands =
-            queryClient.getQueryData<{ name: string; path: string }[]>(
-              skillQueryKeys.claudeCommands(activeWorktreePath)
-            ) ?? []
+          const claudeCommands = await queryClient.ensureQueryData(
+            skillQueries.claudeCommands(activeWorktreeId, activeWorktreePath)
+          )
           const cmd = claudeCommands.find(c => c.name === slashName)
           if (cmd) {
             message = `Run the /${slashName} command from ${cmd.path}${params ? ` with arguments: ${params}` : ''}`
@@ -702,7 +687,6 @@ export function useMessageSending({
         pendingFiles: files,
         pendingSkills: skills,
         pendingTextFiles: textFiles,
-        ...(mentions.length > 0 ? { mentions } : {}),
         model: selectedModelRef.current,
         provider: selectedProviderRef.current,
         executionMode: mode,
@@ -834,8 +818,8 @@ export function useMessageSending({
       queryClient,
       refetchAuth,
       sendMessageNow,
+      sessionServerId,
       inputRef,
-      mentionCandidatesRef,
       selectedBackendRef,
       selectedProviderRef,
       executionModeRef,

@@ -1,7 +1,7 @@
 /** Antigravity CLI management service. */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { invoke, invokeForOptionalServer } from '@/lib/transport'
+import { invokeForOptionalServer } from '@/lib/transport'
 import { logger } from '@/lib/logger'
 import { toast } from 'sonner'
 import { hasBackendTransport } from '@/lib/environment'
@@ -13,8 +13,6 @@ import type {
   AntigravityModelInfo,
   AntigravityReleaseInfo,
 } from '@/types/antigravity-cli'
-
-const isTauri = hasBackendTransport
 
 export const antigravityCliQueryKeys = {
   all: ['antigravity-cli'] as const,
@@ -44,7 +42,7 @@ export function useAntigravityPathDetection(options?: { enabled?: boolean }) {
       version: string | null
       packageManager: string | null
     }> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -82,7 +80,8 @@ export function useAntigravityCliStatus(options?: {
   return useQuery({
     queryKey: [...antigravityCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<AntigravityCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
         return await invokeForOptionalServer<AntigravityCliStatus>(
           serverId,
@@ -90,7 +89,8 @@ export function useAntigravityCliStatus(options?: {
         )
       } catch (error) {
         logger.error('Failed to check Antigravity CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -100,15 +100,19 @@ export function useAntigravityCliStatus(options?: {
   })
 }
 
-export function useAntigravityCliAuth(options?: { enabled?: boolean }) {
-  const serverId = useOptionalSettingsTargetServerId()
+export function useAntigravityCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
     queryKey: [...antigravityCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<AntigravityAuthStatus> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           authenticated: false,
-          error: 'Not in Tauri context',
+          error: 'No backend connection',
           timedOut: false,
         }
       }
@@ -119,11 +123,8 @@ export function useAntigravityCliAuth(options?: { enabled?: boolean }) {
         )
       } catch (error) {
         logger.error('Failed to check Antigravity CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-          timedOut: false,
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -141,7 +142,7 @@ export function useAvailableAntigravityModels(options?: {
   return useQuery({
     queryKey: [...antigravityCliQueryKeys.models(), serverId ?? 'local'],
     queryFn: async (): Promise<AntigravityModelInfo[]> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return [{ id: 'default', label: 'Configured default', isDefault: true }]
       }
       try {
@@ -170,7 +171,7 @@ export function useAvailableAntigravityVersions(options?: {
   return useQuery({
     queryKey: [...antigravityCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<AntigravityReleaseInfo[]> => {
-      if (!isTauri()) return fallbackAntigravityVersions
+      if (!hasBackendTransport()) return fallbackAntigravityVersions
       try {
         const versions = await invokeForOptionalServer<
           {
@@ -223,8 +224,10 @@ export function useInstallAntigravityCli() {
 
 export function useUninstallAntigravityCli() {
   const queryClient = useQueryClient()
+  const serverId = useOptionalSettingsTargetServerId()
   return useMutation({
-    mutationFn: () => invoke<null>('uninstall_antigravity_cli'),
+    mutationFn: () =>
+      invokeForOptionalServer<null>(serverId, 'uninstall_antigravity_cli'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: antigravityCliQueryKeys.all })
       toast.success('Jean-managed Antigravity CLI removed')

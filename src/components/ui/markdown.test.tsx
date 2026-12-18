@@ -4,6 +4,7 @@ import { Markdown, headingBefore } from './markdown'
 import { PreviewDialogHost } from './preview-dialog-host'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
+import { usePreviewStore } from '@/store/preview-store'
 
 const { mockSetRow, mockReadImage } = vi.hoisted(() => ({
   mockSetRow: vi.fn(),
@@ -70,6 +71,7 @@ describe('Markdown', () => {
     const focusChat = vi.fn()
     window.addEventListener('focus-chat-input', focusChat)
     fireEvent.click(screen.getByText('a'))
+    // One click adds the row; the user writes the request in the chat input.
     expect(mockSetRow).toHaveBeenCalledWith(
       's1',
       't1',
@@ -77,23 +79,31 @@ describe('Markdown', () => {
       expect.any(Array),
       ''
     )
-    // One click adds the row and opens the note form with focus in it.
-    const note = screen.getByLabelText(/row 1/i)
-    await waitFor(() => expect(document.activeElement).toBe(note))
-    expect(focusChat).not.toHaveBeenCalled()
+    expect(focusChat).toHaveBeenCalledTimes(1)
+    expect(screen.queryByPlaceholderText('Note (optional)')).toBeNull()
+    window.removeEventListener('focus-chat-input', focusChat)
+  })
 
-    // Enter saves the note, then focus goes on to the chat input.
-    fireEvent.change(note, { target: { value: 'fix it' } })
-    fireEvent.keyDown(note, { key: 'Enter' })
-    expect(mockSetRow).toHaveBeenLastCalledWith(
-      's1',
-      't1',
+  it('removes a row that is in the prompt on a second click', () => {
+    mockSetRow.mockReset()
+    useChatStore.setState({
+      pendingTextFiles: {
+        s6: [{ id: 'tf', tableRows: { tableKey: 't6', rows: [0] } }],
+      },
+    } as never)
+    render(
+      <Markdown sessionId="s6" tableKey="t6">
+        {'| Name |\n| --- |\n| a |'}
+      </Markdown>
+    )
+    fireEvent.click(screen.getByText('a'))
+    expect(mockSetRow).toHaveBeenCalledWith(
+      's6',
+      't6',
       0,
       expect.any(Array),
-      'fix it'
+      null
     )
-    await waitFor(() => expect(focusChat).toHaveBeenCalledTimes(1))
-    window.removeEventListener('focus-chat-input', focusChat)
   })
 
   it('checks the checklist row when the row is added to the prompt', () => {
@@ -131,7 +141,7 @@ describe('Markdown', () => {
     ).toBe('checked')
   })
 
-  it('supports keyboard row navigation, add with note, and removal', () => {
+  it('supports keyboard row navigation, adding, and removal', () => {
     mockSetRow.mockReset()
     const table = '| Name |\n| --- |\n| a |\n| b |'
     const { rerender } = render(
@@ -148,19 +158,16 @@ describe('Markdown', () => {
     fireEvent.keyDown(rowB, { key: 'ArrowUp' })
     expect(document.activeElement).toBe(rowA)
 
-    // Enter opens the note form without adding the row yet.
+    // Enter adds the row and keeps focus on it, so more rows can follow.
     fireEvent.keyDown(rowA, { key: 'Enter' })
-    expect(mockSetRow).not.toHaveBeenCalled()
-    const note = screen.getByLabelText(/Add row 1 to the prompt/)
-    fireEvent.change(note, { target: { value: 'first' } })
-    fireEvent.keyDown(note, { key: 'Enter' })
     expect(mockSetRow).toHaveBeenCalledWith(
       's2',
       't2',
       0,
       expect.any(Array),
-      'first'
+      ''
     )
+    expect(document.activeElement).toBe(rowA)
 
     // Delete does nothing for a row not in the prompt.
     mockSetRow.mockReset()
@@ -193,89 +200,162 @@ describe('Markdown', () => {
     )
   })
 
-  it('keeps focus on the next note form when one form closes another', async () => {
-    useChatStore.setState({
-      pendingTextFiles: {
-        s4: [{ id: 'tf', tableRows: { tableKey: 't4', rows: [0, 1] } }],
-      },
-    } as never)
-    render(
-      <Markdown sessionId="s4" tableKey="t4">
-        {'| Name |\n| --- |\n| a |\n| b |'}
+  it('links inline code that holds only a web URL', () => {
+    const { container } = render(
+      <Markdown>
+        {'Open `https://dev.example.ts.net:20420/app/x` and `npm test`.'}
       </Markdown>
     )
-
-    fireEvent.click(screen.getByText('a'))
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByLabelText(/Row 1 is in the prompt/)
-      )
+    const link = screen.getByRole('link', {
+      name: 'https://dev.example.ts.net:20420/app/x',
+    })
+    expect(link.getAttribute('href')).toBe(
+      'https://dev.example.ts.net:20420/app/x'
     )
-
-    // A click on the next row closes the first form and opens the next one.
-    // The first form's deferred close must not pull focus back to its row.
-    const rowB = screen.getByText('b')
-    fireEvent.pointerDown(rowB)
-    fireEvent.click(rowB)
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
-    expect(screen.queryByLabelText(/Row 1 is in the prompt/)).toBeNull()
-    expect(document.activeElement).toBe(
-      screen.getByLabelText(/Row 2 is in the prompt/)
-    )
+    expect(link.querySelector('code')).not.toBeNull()
+    expect(container.querySelectorAll('a')).toHaveLength(1)
   })
 
-  it('keeps a typed note when the user clicks its row or outside the form', async () => {
-    mockSetRow.mockReset()
-    useChatStore.setState({
-      pendingTextFiles: {
-        s5: [{ id: 'tf', tableRows: { tableKey: 't5', rows: [0] } }],
-      },
-    } as never)
-    render(
-      <Markdown sessionId="s5" tableKey="t5">
-        {'| Name |\n| --- |\n| a |\n| b |'}
+  it('does not nest a link for inline code already inside a link', () => {
+    const { container } = render(
+      <Markdown>{'[`https://a.example/x`](https://b.example/y)'}</Markdown>
+    )
+    const links = container.querySelectorAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0]?.getAttribute('href')).toBe('https://b.example/y')
+  })
+
+  it('puts a decorative link icon inside the link without changing its text', () => {
+    const { container } = render(
+      <Markdown>
+        {
+          'See [the report](out/report.pdf) and [docs](https://docs.example/x).\n\n```\n[x](y.ts)\n```'
+        }
       </Markdown>
     )
-    const rowA = screen.getByText('a')
-    const noteLabel = /Row 1 is in the prompt/
+    const report = screen.getByRole('link', { name: 'the report' })
+    expect(report.textContent?.trim()).toBe('the report')
+    expect(report.querySelector('[data-link-icon="pdf"]')).not.toBeNull()
 
-    fireEvent.click(rowA)
-    fireEvent.change(screen.getByLabelText(noteLabel), {
-      target: { value: 'draft' },
+    // Web links get a globe; no favicon request is made.
+    const docs = screen.getByRole('link', { name: 'docs' })
+    expect(docs.querySelector('[data-link-icon="web"]')).not.toBeNull()
+    expect(container.querySelector('img')).toBeNull()
+
+    // Fenced code stays plain text.
+    expect(container.querySelector('pre svg')).toBeNull()
+  })
+
+  describe('remote images', () => {
+    it('load only after a click on the placeholder', () => {
+      const { container } = render(
+        <Markdown>{'![Chart](https://cdn.click-a.example/chart.png)'}</Markdown>
+      )
+      expect(container.querySelector('img')).toBeNull()
+      const placeholder = screen.getByRole('button', {
+        name: 'Load image: Chart from cdn.click-a.example',
+      })
+
+      fireEvent.click(placeholder)
+
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(
+        'https://cdn.click-a.example/chart.png'
+      )
     })
-    // Radix starts to listen for outside clicks one tick after it opens.
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
 
-    // A click on the row of the open form keeps the form and the draft.
-    fireEvent.pointerDown(rowA)
-    fireEvent.click(rowA)
-    const note = screen.getByLabelText(noteLabel) as HTMLTextAreaElement
-    expect(note.value).toBe('draft')
-    expect(document.activeElement).toBe(note)
+    it('stay loaded when the message renders again', () => {
+      const md = '![Chart](https://cdn.click-b.example/chart.png)'
+      const { unmount } = render(<Markdown>{md}</Markdown>)
+      fireEvent.click(screen.getByRole('button', { name: /Chart/ }))
+      unmount()
 
-    // Escape discards the draft and returns focus to the row.
-    fireEvent.keyDown(note, { key: 'Escape' })
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
-    expect(screen.queryByLabelText(noteLabel)).toBeNull()
-    expect(mockSetRow).not.toHaveBeenCalled()
-    expect(document.activeElement).toBe(rowA.closest('tr'))
-
-    // A click outside the form saves a changed note.
-    fireEvent.click(rowA)
-    fireEvent.change(screen.getByLabelText(noteLabel), {
-      target: { value: 'kept' },
+      const { container } = render(<Markdown>{md}</Markdown>)
+      expect(container.querySelector('img')).not.toBeNull()
     })
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
-    // Radix Popover dismisses on the click that follows the outside pointerdown.
-    fireEvent.pointerDown(document.body)
-    fireEvent.click(document.body)
-    expect(mockSetRow).toHaveBeenCalledWith(
-      's5',
-      't5',
-      0,
-      expect.any(Array),
-      'kept'
-    )
+
+    it('load a badge inside a link without following the link', () => {
+      const { container } = render(
+        <Markdown>
+          {'[![CI](https://img.click-c.example/b.svg)](https://ci.example/run)'}
+        </Markdown>
+      )
+      const link = container.querySelector('a[href="https://ci.example/run"]')
+      // A link around an image gets no link icon.
+      expect(link?.querySelector('[data-link-icon]')).toBeNull()
+
+      const placeholder = screen.getByRole('button', { name: /CI/ })
+      const clicked = fireEvent.click(placeholder)
+
+      expect(clicked).toBe(false) // default action (navigation) prevented
+      expect(link?.querySelector('img')).not.toBeNull()
+    })
+
+    it('do not block data URLs or same-origin images', () => {
+      const { container } = render(
+        <Markdown>{`![b](${window.location.origin}/api/x.png)`}</Markdown>
+      )
+      expect(container.querySelector('img')).not.toBeNull()
+      expect(container.querySelector('[data-remote-placeholder]')).toBeNull()
+    })
+  })
+
+  describe('raw HTML sanitizing', () => {
+    it('removes script vectors from raw HTML', () => {
+      const { container } = render(
+        <Markdown>
+          {
+            'hi\n\n<iframe srcdoc="<script>parent.x=1</script>"></iframe>\n\n<script>window.x=1</script>\n\n<img src="/api/a.png" onerror="alert(1)">\n\n<a href="javascript:alert(1)">bad</a>\n\n<div style="background:url(https://t.example/p.png)">styled</div>\n\n<object data="x"></object><embed src="x">'
+          }
+        </Markdown>
+      )
+      expect(
+        container.querySelector('iframe, script, object, embed, [style]')
+      ).toBeNull()
+      expect(container.querySelector('img')?.getAttribute('onerror')).toBeNull()
+      expect(container.querySelector('a[href^="javascript"]')).toBeNull()
+      // Text content is kept.
+      expect(container.textContent).toContain('styled')
+    })
+
+    it('drops <source srcset> so pictures cannot load remote images', () => {
+      const { container } = render(
+        <Markdown>
+          {
+            '<picture><source srcset="https://t.example/dark.png"><img src="https://t.example/light.png" alt="Logo"></picture>'
+          }
+        </Markdown>
+      )
+      expect(container.querySelector('source')).toBeNull()
+      expect(container.querySelector('img')).toBeNull()
+      expect(screen.getByRole('button', { name: /Logo/ })).toBeTruthy()
+    })
+
+    it('keeps the HTML that replies use (details, summary, sized icons)', () => {
+      const { container } = render(
+        <Markdown>
+          {
+            '<details open><summary>More</summary>\n\nBody <kbd>K</kbd> <sub>s</sub>\n\n</details>'
+          }
+        </Markdown>
+      )
+      expect(
+        container.querySelector('details[open] summary')?.textContent
+      ).toBe('More')
+      expect(container.querySelector('kbd')?.textContent).toBe('K')
+    })
+
+    it('jumps to footnotes inside the message', () => {
+      const scrollIntoView = vi.fn()
+      Element.prototype.scrollIntoView = scrollIntoView
+      render(<Markdown>{'Claim[^1].\n\n[^1]: Source.'}</Markdown>)
+
+      const ref = screen.getByRole('link', { name: '1' })
+      const clicked = fireEvent.click(ref)
+
+      expect(clicked).toBe(false)
+      expect(scrollIntoView).toHaveBeenCalledTimes(1)
+      expect(ref.getAttribute('target')).toBeNull()
+    })
   })
 
   it('opens relative file links in the active worktree viewer', () => {
@@ -529,7 +609,7 @@ describe('Markdown', () => {
     }
   )
 
-  it('renders a screenshots block as a gallery with a +N tile and lightbox', async () => {
+  it('renders a screenshots block as a card stack that opens a gallery', async () => {
     mockReadImage.mockReset()
     mockReadImage.mockImplementation(
       async (_server: unknown, _cmd: string, { path }: { path: string }) => ({
@@ -553,12 +633,8 @@ describe('Markdown', () => {
         <PreviewDialogHost />
       </>
     )
-    expect(screen.getByRole('button', { name: 'Open a.png' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Open b.png' })).toBeTruthy()
-    const more = screen.getByRole('button', {
-      name: 'Open screenshots (2 more)',
-    })
-    expect(more).toHaveTextContent('+2')
+    const stack = screen.getByRole('button', { name: 'Open 5 screenshots' })
+    // Only the front card and two back cards load
     expect(mockReadImage).toHaveBeenCalledWith('remote-1', 'read_file_base64', {
       path: '/tmp/c.png',
     })
@@ -568,15 +644,43 @@ describe('Markdown', () => {
       { path: '/tmp/d.png' }
     )
 
-    fireEvent.click(more)
-    expect(await screen.findByText('3 / 5 · c.png')).toBeTruthy()
+    fireEvent.click(stack)
+    expect(await screen.findByText('1 / 5')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Next screenshot' }))
-    expect(screen.getByText('4 / 5 · d.png')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Next screenshot' }))
+    expect(screen.getByText('2 / 5')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous screenshot' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Previous screenshot' }))
+    expect(screen.getByText('5 / 5')).toBeTruthy()
     const last = await screen.findByAltText('e.png')
     expect(last.getAttribute('src')).toBe('https://x.dev/e.png')
-    fireEvent.click(screen.getByRole('button', { name: 'Next screenshot' }))
-    expect(screen.getByText('1 / 5 · a.png')).toBeTruthy()
+
+    // Arrow keys step while open, and reach the app again after close
+    const right = () => fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(right()).toBe(false)
+    expect(screen.getByText('1 / 5')).toBeTruthy()
+    act(() => usePreviewStore.getState().closePreview())
+    expect(right()).toBe(true)
+  })
+
+  it('opens content images full screen but keeps small icons inline', async () => {
+    act(() => usePreviewStore.getState().closePreview())
+    render(
+      <>
+        <Markdown>
+          {
+            'Icon <img src="/api/icon.svg" width="16" height="16" alt="icon">\n\n<img src="/api/shot.png" width="1330" height="708" alt="Shot">'
+          }
+        </Markdown>
+        <PreviewDialogHost />
+      </>
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Open image: icon' })
+    ).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open image: Shot' }))
+    const preview = await screen.findByAltText('shot.png')
+    expect(preview.getAttribute('src')).toBe('/api/shot.png')
   })
 
   it('does not display the previous server image after switching sessions', async () => {
@@ -614,6 +718,7 @@ describe('Markdown', () => {
     const { container } = render(
       <Markdown sessionId="remote-1:session-1">{`![Shot](${url})`}</Markdown>
     )
+    fireEvent.click(screen.getByRole('button', { name: /Load image: Shot/ }))
     expect(container.querySelector('img')?.getAttribute('src')).toBe(url)
     expect(mockReadImage).not.toHaveBeenCalled()
   })

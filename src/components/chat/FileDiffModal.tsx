@@ -7,6 +7,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  PREVIEW_DIALOG_CONTENT_CLASS,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import {
@@ -17,7 +18,7 @@ import { getGitDiff } from '@/services/git-status'
 import { useTheme } from '@/hooks/use-theme'
 import { usePreferences } from '@/services/preferences'
 import type { GitDiff } from '@/types/git-diff'
-import { getFileLineStats } from '@/lib/diff-stats'
+import { findBackendFile, getFileLineStats } from '@/lib/diff-stats'
 import { getFilename } from '@/lib/path-utils'
 import {
   PierreEditProvider,
@@ -178,10 +179,10 @@ export function FileDiffModal({
   return (
     <Dialog open={!!filePath} onOpenChange={open => !open && onClose()}>
       <DialogContent
-        className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg sm:p-4 bg-background/95 overflow-hidden flex flex-col"
+        className={cn(PREVIEW_DIALOG_CONTENT_CLASS, 'sm:!h-[85vh]')}
         style={{ fontSize: 'var(--ui-font-size)' }}
       >
-        <DialogTitle className="flex items-center gap-2 shrink-0">
+        <DialogTitle className="flex min-w-0 shrink-0 items-center gap-2 border-b px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-3 pr-14 sm:border-b-0 sm:p-0 sm:pr-10">
           <FileText
             className={cn(
               'h-4 w-4',
@@ -213,7 +214,7 @@ export function FileDiffModal({
         </DialogDescription>
 
         {/* Content area */}
-        <div className="flex-1 min-h-0 mt-2 overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:mt-2 sm:p-0">
           {/* Loading state */}
           {isLoading && (
             <div className="flex items-center justify-center h-full text-muted-foreground">
@@ -260,14 +261,21 @@ export function FileDiffModal({
                     </span>
                   )}
               </div>
-              {/* Diff render — Pierre edit mode for review & correct */}
-              <PierreEditProvider>
-                <FileDiff
-                  fileDiff={matchingFile.fileDiff}
-                  options={fileDiffOptions}
-                  edit
-                />
-              </PierreEditProvider>
+              {findBackendFile(matchingFile.fileDiff, diff?.files)
+                ?.too_large ? (
+                <div className="px-4 py-8 text-center text-muted-foreground text-sm">
+                  Diff too large to display
+                </div>
+              ) : (
+                /* Diff render — Pierre edit mode for review & correct */
+                <PierreEditProvider>
+                  <FileDiff
+                    fileDiff={matchingFile.fileDiff}
+                    options={fileDiffOptions}
+                    edit
+                  />
+                </PierreEditProvider>
+              )}
             </div>
           )}
         </div>

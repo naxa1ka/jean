@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { invoke, invokeForOptionalServer, listen } from '@/lib/transport'
+import { invokeForOptionalServer, listen } from '@/lib/transport'
 import { logger } from '@/lib/logger'
 import { toast } from 'sonner'
 import { hasBackendTransport } from '@/lib/environment'
@@ -17,8 +17,6 @@ import type {
   DevinModelInfo,
   DevinReleaseInfo,
 } from '@/types/devin-cli'
-
-const isTauri = hasBackendTransport
 
 export const devinCliQueryKeys = {
   all: ['devin-cli'] as const,
@@ -34,19 +32,20 @@ const fallbackDevinVersions: DevinReleaseInfo[] = [
 ]
 
 export function useDevinPathDetection(options?: { enabled?: boolean }) {
+  const serverId = useOptionalSettingsTargetServerId()
   return useQuery({
-    queryKey: [...devinCliQueryKeys.all, 'path-detection'],
+    queryKey: [...devinCliQueryKeys.all, 'path-detection', serverId ?? 'local'],
     queryFn: async (): Promise<{
       found: boolean
       path: string | null
       version: string | null
       packageManager: string | null
     }> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return { found: false, path: null, version: null, packageManager: null }
       }
       try {
-        return await invoke('detect_devin_in_path')
+        return await invokeForOptionalServer(serverId, 'detect_devin_in_path')
       } catch (error) {
         logger.debug('Devin path detection failed', { error })
         return { found: false, path: null, version: null, packageManager: null }
@@ -62,18 +61,22 @@ export function useDevinCliStatus(options?: {
   enabled?: boolean
   serverId?: string
 }) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
-    queryKey: [...devinCliQueryKeys.status(), options?.serverId ?? 'local'],
+    queryKey: [...devinCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<DevinCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
         return await invokeForOptionalServer<DevinCliStatus>(
-          options?.serverId,
+          serverId,
           'check_devin_cli_installed'
         )
       } catch (error) {
         logger.error('Failed to check Devin CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -83,26 +86,31 @@ export function useDevinCliStatus(options?: {
   })
 }
 
-export function useDevinCliAuth(options?: { enabled?: boolean }) {
+export function useDevinCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
-    queryKey: devinCliQueryKeys.auth(),
+    queryKey: [...devinCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<DevinAuthStatus> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           authenticated: false,
-          error: 'Not in Tauri context',
+          error: 'No backend connection',
           timedOut: false,
         }
       }
       try {
-        return await invoke<DevinAuthStatus>('check_devin_cli_auth')
+        return await invokeForOptionalServer<DevinAuthStatus>(
+          serverId,
+          'check_devin_cli_auth'
+        )
       } catch (error) {
         logger.error('Failed to check Devin CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-          timedOut: false,
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -112,14 +120,18 @@ export function useDevinCliAuth(options?: { enabled?: boolean }) {
 }
 
 export function useAvailableDevinModels(options?: { enabled?: boolean }) {
+  const serverId = useOptionalSettingsTargetServerId()
   return useQuery({
-    queryKey: devinCliQueryKeys.models(),
+    queryKey: [...devinCliQueryKeys.models(), serverId ?? 'local'],
     queryFn: async (): Promise<DevinModelInfo[]> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return [{ id: 'default', label: 'Configured default', isDefault: true }]
       }
       try {
-        const models = await invoke<DevinModelInfo[]>('list_devin_models')
+        const models = await invokeForOptionalServer<DevinModelInfo[]>(
+          serverId,
+          'list_devin_models'
+        )
         return models.length
           ? models
           : [{ id: 'default', label: 'Configured default', isDefault: true }]
@@ -139,7 +151,7 @@ export function useAvailableDevinVersions(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...devinCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<DevinReleaseInfo[]> => {
-      if (!isTauri()) return fallbackDevinVersions
+      if (!hasBackendTransport()) return fallbackDevinVersions
       try {
         const versions = await invokeForOptionalServer<
           (DevinReleaseInfo & {
@@ -196,7 +208,7 @@ export function useDevinInstallProgress(): [
   const resetProgress = useCallback(() => setProgress(null), [])
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!hasBackendTransport()) return
     let unlistenFn: (() => void) | null = null
     const setup = async () => {
       unlistenFn = await listen<DevinInstallProgress>(
@@ -257,6 +269,11 @@ export function useDevinCliSetup() {
   }
 }
 
-export async function getDevinInstallCommand(): Promise<DevinInstallCommand> {
-  return invoke<DevinInstallCommand>('get_devin_install_command')
+export async function getDevinInstallCommand(
+  serverId?: string
+): Promise<DevinInstallCommand> {
+  return invokeForOptionalServer<DevinInstallCommand>(
+    serverId,
+    'get_devin_install_command'
+  )
 }

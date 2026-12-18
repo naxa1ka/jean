@@ -4,6 +4,7 @@ import type { SessionCardData } from './session-card-utils'
 import {
   decideSessionClose,
   finishedSubSessionIds,
+  groupRunningTabs,
   isActiveSessionGone,
   isSessionEmpty,
   leadIdsOf,
@@ -16,7 +17,6 @@ import {
   selectNeighborAfterClose,
   sessionsForTabBar,
   sortSessionCardsForTabs,
-  tabIdsToClose,
 } from './session-lifecycle'
 
 function session(id: string, order: number, created_at = order): Session {
@@ -95,6 +95,34 @@ describe('session tab ordering', () => {
       'old-running',
       'older-planning',
     ])
+  })
+})
+
+describe('groupRunningTabs', () => {
+  const tabs = (...cards: SessionCardData[]) => cards.map(item => ({ item }))
+  const ids = (list: { item: SessionCardData }[]) =>
+    list.map(tab => tab.item.session.id)
+
+  it('moves 2+ running sessions into the group, but not the active one', () => {
+    const result = groupRunningTabs(
+      tabs(
+        card('idle', 'idle', 0),
+        card('waiting', 'waiting', 1),
+        card('active-run', 'vibing', 2),
+        card('run-a', 'planning', 3),
+        card('run-b', 'yoloing', 4)
+      ),
+      'active-run'
+    )
+    expect(ids(result.tabs)).toEqual(['idle', 'waiting', 'active-run'])
+    expect(ids(result.running)).toEqual(['run-a', 'run-b'])
+  })
+
+  it('keeps a single running session as a plain tab', () => {
+    const input = tabs(card('idle', 'idle', 0), card('run', 'vibing', 1))
+    const result = groupRunningTabs(input, 'idle')
+    expect(ids(result.tabs)).toEqual(['idle', 'run'])
+    expect(result.running).toEqual([])
   })
 })
 
@@ -189,27 +217,6 @@ describe('openSessions', () => {
   })
 })
 
-describe('tabIdsToClose', () => {
-  const tabs = ['a', 'b', 'c', 'd']
-
-  it('others: every tab except the target, in order', () => {
-    expect(tabIdsToClose(tabs, 'b', 'others')).toEqual(['a', 'c', 'd'])
-  })
-
-  it('right: only the tabs after the target', () => {
-    expect(tabIdsToClose(tabs, 'b', 'right')).toEqual(['c', 'd'])
-  })
-
-  it('right: the last tab has nothing to close', () => {
-    expect(tabIdsToClose(tabs, 'd', 'right')).toEqual([])
-  })
-
-  it('closes nothing for an unknown target', () => {
-    expect(tabIdsToClose(tabs, 'x', 'others')).toEqual([])
-    expect(tabIdsToClose(tabs, 'x', 'right')).toEqual([])
-  })
-})
-
 describe('selectNeighborAfterClose', () => {
   const tabs = ['a', 'b', 'c']
 
@@ -270,7 +277,6 @@ describe('decideSessionClose', () => {
       onLastSession?: 'close-session' | 'confirm-worktree'
       keepWorktree?: boolean
       finishedSubSessionCount?: number
-      bypassConfirm?: boolean
     } = {}
   ) =>
     decideSessionClose({
@@ -280,39 +286,7 @@ describe('decideSessionClose', () => {
       onLastSession: options.onLastSession ?? 'close-session',
       keepWorktree: options.keepWorktree,
       finishedSubSessionCount: options.finishedSubSessionCount,
-      bypassConfirm: options.bypassConfirm,
     })
-
-  it('bypass closes a non-empty lead alone instead of confirming', () => {
-    expect(decide(used, [used, other], { bypassConfirm: true })).toBe(
-      'close-session'
-    )
-    expect(
-      decide(empty, [empty, other], {
-        inputDrafts: { s1: 'draft' },
-        finishedSubSessionCount: 2,
-        bypassConfirm: true,
-      })
-    ).toBe('close-session')
-  })
-
-  it('bypass never skips the worktree delete confirmation or a noop', () => {
-    expect(
-      decide(used, [used], {
-        onLastSession: 'confirm-worktree',
-        bypassConfirm: true,
-      })
-    ).toBe('confirm-worktree')
-    expect(decide(used, [], { bypassConfirm: true })).toBe('confirm-worktree')
-    expect(decide(used, [], { keepWorktree: true, bypassConfirm: true })).toBe(
-      'noop'
-    )
-    expect(
-      decide({ ...used, archived_at: 1 }, [used, other], {
-        bypassConfirm: true,
-      })
-    ).toBe('noop')
-  })
 
   it('confirms an empty lead so the dialog can offer its finished sub-sessions', () => {
     expect(decide(empty, [empty, other], { finishedSubSessionCount: 2 })).toBe(

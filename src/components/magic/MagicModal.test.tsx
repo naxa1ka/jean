@@ -1,8 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { act, render, screen, waitFor, within } from '@/test/test-utils'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@/test/test-utils'
 import { MagicModal } from './MagicModal'
 import type { CliBackend } from '@/types/preferences'
+import { queryClient } from '@/lib/query-client'
+import { chatQueryKeys } from '@/services/chat'
 
 const mocks = vi.hoisted(() => {
   const worktree = {
@@ -38,6 +47,7 @@ const mocks = vi.hoisted(() => {
     toastError: vi.fn(),
     toastLoading: vi.fn(() => 'toast-1'),
     startCommitJob: vi.fn(),
+    closeSession: vi.fn(),
     gitPush: vi.fn(),
     openExternal: vi.fn(),
     activeWorktreePath: null as string | null,
@@ -56,6 +66,15 @@ const mocks = vi.hoisted(() => {
     preferencesServerId: vi.fn(),
     worktreePaths: {} as Record<string, string>,
     worktree,
+    customCommands: [] as {
+      id: string
+      name: string
+      prompt: string
+      target: 'new_session' | 'current_session'
+      source: 'global' | 'jean_json' | 'project'
+    }[],
+    runCustomMagicCommand: vi.fn(),
+    isNativeApp: false,
   }
 })
 
@@ -162,6 +181,8 @@ vi.mock('@/store/chat-store', () => ({
         clearInputDraft: mocks.clearInputDraft,
         setEnabledMcpServers: mocks.setEnabledMcpServers,
         copySessionSettings: vi.fn(),
+        sendingSessionIds: {},
+        waitingForInputSessionIds: {},
       }),
     }
   ),
@@ -232,6 +253,8 @@ vi.mock('@/services/preferences', () => ({
 vi.mock('@/services/chat', async importOriginal => ({
   ...(await importOriginal()),
   useSession: () => ({ data: mocks.investigationSession }),
+  useCloseSession: () => ({ mutate: mocks.closeSession }),
+  useRestoreSession: () => ({ mutate: vi.fn() }),
 }))
 
 vi.mock('@/services/opencode-cli', () => ({
@@ -263,6 +286,19 @@ vi.mock('@/services/commit-jobs', () => ({
 }))
 
 vi.mock('@/lib/transport', () => ({ invoke: mocks.invokeMock }))
+vi.mock('@/services/magic', async importOriginal => ({
+  ...(await importOriginal()),
+  useEffectiveMagic: () => ({
+    data: { custom_magic_commands: mocks.customCommands },
+  }),
+}))
+vi.mock('@/lib/custom-magic-command', () => ({
+  runCustomMagicCommand: mocks.runCustomMagicCommand,
+}))
+vi.mock('@/lib/environment', async importOriginal => ({
+  ...(await importOriginal()),
+  isNativeApp: () => mocks.isNativeApp,
+}))
 vi.mock('@/lib/platform', () => ({
   openExternal: mocks.openExternal,
   isMacOS: false,
@@ -329,6 +365,8 @@ describe('MagicModal manual PR link', () => {
     mocks.selectedWorktreeId = 'wt-1'
     mocks.installedBackends = ['claude', 'codex']
     mocks.resolveConflictsBackend = 'codex'
+    mocks.customCommands = []
+    mocks.isNativeApp = false
     mocks.invokeMock.mockImplementation((command: string) => {
       if (command === 'detect_and_link_pr') return Promise.resolve(null)
       if (command === 'link_worktree_pr') {
@@ -378,6 +416,7 @@ describe('MagicModal manual PR link', () => {
           {
             command: 'investigate',
             type: 'issue',
+            separate: false,
             override: { backend, model },
           },
         ])
@@ -430,6 +469,7 @@ describe('MagicModal manual PR link', () => {
           {
             command: 'investigate',
             type: 'issue',
+            separate: false,
             ...(source === 'magic-settings'
               ? {}
               : {
@@ -552,6 +592,79 @@ describe('MagicModal manual PR link', () => {
     expect(
       await screen.findByRole('dialog', { name: /link pull request/i })
     ).toBeInTheDocument()
+  })
+
+  it('creates a PR, merges it, and deletes the worktree with Shift-click on Create', async () => {
+    mocks.invokeMock.mockImplementation((command: string) => {
+      if (command === 'create_pr_with_ai_content') {
+        return Promise.resolve({
+          pr_number: 7,
+          pr_url: 'https://github.com/o/r/pull/7',
+          title: 'Add feature',
+          existing: false,
+        })
+      }
+      if (command === 'merge_github_pr') {
+        return Promise.resolve({ merged: true, message: 'Merged: Add feature' })
+      }
+      return Promise.resolve(null)
+    })
+    render(<MagicModal />)
+
+    const create = screen.getByRole('button', { name: 'Create O' })
+    expect(
+      screen.queryByRole('button', { name: 'Create options' })
+    ).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Shift', shiftKey: true })
+    expect(create).toHaveTextContent('(merge & remove worktree)')
+    fireEvent.click(create, { shiftKey: true })
+
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith('delete_worktree', {
+        worktreeId: 'wt-1',
+      })
+    })
+    const commands = mocks.invokeMock.mock.calls.map(call => call[0])
+    expect(commands.indexOf('create_pr_with_ai_content')).toBeLessThan(
+      commands.indexOf('merge_github_pr')
+    )
+    expect(commands.indexOf('merge_github_pr')).toBeLessThan(
+      commands.indexOf('delete_worktree')
+    )
+    // One toast for the whole flow: one loading state, one final result.
+    expect(mocks.toastLoading).toHaveBeenCalledTimes(1)
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(
+      'PR merged and "feature" deleted',
+      { id: 'toast-1' }
+    )
+  })
+
+  it('does not merge or delete the worktree when PR creation fails', async () => {
+    mocks.invokeMock.mockImplementation((command: string) =>
+      command === 'create_pr_with_ai_content'
+        ? Promise.reject(new Error('push failed'))
+        : Promise.resolve(null)
+    )
+    render(<MagicModal />)
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('magic-option', {
+          detail: { option: 'open-pr', mergeAndRemove: true },
+        })
+      )
+    })
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        'Failed to create PR: Error: push failed',
+        expect.any(Object)
+      )
+    })
+    const commands = mocks.invokeMock.mock.calls.map(call => call[0])
+    expect(commands).not.toContain('merge_github_pr')
+    expect(commands).not.toContain('delete_worktree')
   })
 
   it('opens a Link PR dialog and links the selected PR number', async () => {
@@ -864,6 +977,65 @@ describe('MagicModal manual PR link', () => {
     expect(screen.queryByRole('button', { name: /release post/i })).toBeNull()
   })
 
+  it('runs a custom command from the Custom section on canvas', async () => {
+    const user = userEvent.setup()
+    mocks.customCommands = [
+      {
+        id: 'lint',
+        name: 'Lint Fix',
+        prompt: 'Fix lint on {branch}',
+        target: 'current_session',
+        source: 'jean_json',
+      },
+    ]
+    render(<MagicModal />)
+
+    const section = screen.getByTestId('magic-column-right')
+    expect(within(section).getByText('Custom')).toBeInTheDocument()
+    const action = screen.getByRole('button', { name: 'Lint Fix' })
+    expect(action).toBeEnabled()
+    expect(action).toHaveAttribute('title', 'From jean.json')
+    await user.click(action)
+
+    expect(mocks.runCustomMagicCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: expect.objectContaining({ id: 'lint' }),
+        worktree: expect.objectContaining({
+          id: 'wt-1',
+          path: '/repo/worktree',
+        }),
+      })
+    )
+  })
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    'digit keys run custom commands only in the native app (native=%s)',
+    async (native, calls) => {
+      const user = userEvent.setup()
+      mocks.isNativeApp = native
+      mocks.customCommands = [
+        {
+          id: 'docs',
+          name: 'Docs',
+          prompt: 'Write docs',
+          target: 'new_session',
+          source: 'global',
+        },
+      ]
+      render(<MagicModal />)
+
+      expect(
+        screen.getByRole('button', { name: native ? 'Docs 1' : 'Docs' })
+      ).toBeInTheDocument()
+      await user.keyboard('1')
+
+      expect(mocks.runCustomMagicCommand).toHaveBeenCalledTimes(calls)
+    }
+  )
+
   it('shows the fork session magic command', () => {
     render(<MagicModal />)
 
@@ -1018,7 +1190,7 @@ describe('MagicModal manual PR link', () => {
     await waitFor(() => {
       expect(mocks.invokeMock).toHaveBeenCalledWith(
         'revert_last_local_commit',
-        { worktreePath: '/repo/worktree' }
+        { worktreeId: 'wt-1', worktreePath: '/repo/worktree' }
       )
     })
     expect(
@@ -1031,5 +1203,89 @@ describe('MagicModal manual PR link', () => {
     expect(mocks.toastSuccess).toHaveBeenCalledWith('Reverted: Test commit', {
       id: 'toast-1',
     })
+  })
+})
+
+describe('MagicModal commit and close session', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1024,
+    })
+    mocks.activeWorktreePath = '/repo/worktree'
+    mocks.activeSessionIds = { 'wt-1': 's-1' }
+    mocks.selectedWorktreeId = 'wt-1'
+    mocks.worktree.pr_number = null
+    queryClient.setQueryData(chatQueryKeys.sessions('wt-1'), {
+      worktree_id: 'wt-1',
+      sessions: [{ id: 's-1' }],
+      active_session_id: 's-1',
+      version: 1,
+    })
+    mocks.startCommitJob.mockImplementation(
+      async (
+        _params: unknown,
+        onDone: (job: { status: string; response: unknown }) => void
+      ) =>
+        onDone({
+          status: 'completed',
+          response: { commit_hash: 'abc123', message: 'feat: add thing' },
+        })
+    )
+  })
+
+  afterEach(() => {
+    mocks.activeWorktreePath = null
+    mocks.activeSessionIds = {}
+    queryClient.clear()
+  })
+
+  it('Shift+C commits, then closes the session on screen', async () => {
+    const user = userEvent.setup()
+    render(<MagicModal />)
+
+    await user.keyboard('{Shift>}C{/Shift}')
+
+    await waitFor(() =>
+      expect(mocks.closeSession).toHaveBeenCalledWith(
+        {
+          worktreeId: 'wt-1',
+          worktreePath: '/repo/worktree',
+          sessionId: 's-1',
+        },
+        expect.anything()
+      )
+    )
+  })
+
+  it('marks close-after options with (and close) only while Shift is held', async () => {
+    render(<MagicModal />)
+    const commit = () => screen.getByRole('button', { name: 'Commit C' })
+
+    expect(commit()).not.toHaveTextContent('(and close)')
+
+    fireEvent.keyDown(window, { key: 'Shift', shiftKey: true })
+    expect(commit()).toHaveTextContent('(and close)')
+    expect(
+      screen.getByRole('button', { name: 'Pull D' })
+    ).not.toHaveTextContent('(and close)')
+
+    fireEvent.keyUp(window, { key: 'Shift', shiftKey: false })
+    expect(commit()).not.toHaveTextContent('(and close)')
+  })
+
+  it('plain C commits and only offers Close session on the toast', async () => {
+    const user = userEvent.setup()
+    render(<MagicModal />)
+
+    await user.keyboard('c')
+
+    await waitFor(() => expect(mocks.startCommitJob).toHaveBeenCalled())
+    expect(mocks.closeSession).not.toHaveBeenCalled()
+    const successOptions = mocks.toastSuccess.mock.calls.at(-1)?.[1] as {
+      action?: { onClick: () => void }
+    }
+    expect(successOptions.action).toBeDefined()
   })
 })

@@ -45,6 +45,7 @@ export type EffortLevel =
   | 'xhigh'
   | 'max'
   | 'ultra'
+  | 'persistent'
   | 'ultracode'
   | (string & {})
 
@@ -63,6 +64,8 @@ export type Backend =
   | 'devin'
   | 'antigravity'
   | 'muse'
+  | 'kiro'
+  | 'copilot'
 
 /** Wire-compatible execution policies. Plan remains a read-only workflow. */
 export type ExecutionMode = 'plan' | 'build' | 'yolo' | 'supervised' | 'auto'
@@ -107,16 +110,14 @@ export function getSupportedPermissionModes(
 export function getSupportedExecutionModes(
   backend: Backend | undefined
 ): ExecutionMode[] {
-  // Retain legacy Build for existing sessions, except Cursor, which never supported it.
-  return backend === 'cursor'
-    ? ['plan', 'yolo']
-    : [
-        ...new Set<ExecutionMode>([
-          'plan',
-          'build',
-          ...getSupportedPermissionModes(backend),
-        ]),
-      ]
+  // Build is the sandboxed implement mode; Cursor maps it to `--sandbox enabled`.
+  return [
+    ...new Set<ExecutionMode>([
+      'plan',
+      'build',
+      ...getSupportedPermissionModes(backend),
+    ]),
+  ]
 }
 
 export function isExecutionModeSupported(
@@ -133,18 +134,6 @@ export function normalizeExecutionModeForBackend(
   if (isExecutionModeSupported(backend, mode)) return mode
   // Never turn an unsupported restricted policy into unrestricted execution.
   return 'plan'
-}
-
-/**
- * Agents run unattended and need the Jean MCP tools, which Plan mode blocks.
- * Same rule as the backend wake: use Build, or Yolo for Cursor (no Build).
- */
-export function agentExecutionMode(
-  backend: Backend | undefined,
-  mode: ExecutionMode
-): ExecutionMode {
-  if (mode !== 'plan') return mode
-  return backend === 'cursor' ? 'yolo' : 'build'
 }
 
 export function permissionModeForExecution(
@@ -178,6 +167,9 @@ export interface ToolCall {
   input: unknown
   /** Output/result from tool execution (from tool_result messages) */
   output?: string
+  /** Set when `output` is a preview: the length of the full output, which
+   *  `get_tool_call_output` loads. */
+  full_output_length?: number
   /** True when the tool result was an error (failed/denied). Only set on error. */
   is_error?: boolean
   /** Parent tool use ID for sub-agent tool calls (for parallel task attribution) */
@@ -318,6 +310,10 @@ export interface Session {
   messages: ChatMessage[]
   /** Message count (populated separately for efficiency when full messages not needed) */
   message_count?: number
+  /** Session-wide token totals across runs that reported usage (derived). */
+  total_usage?: UsageData | null
+  /** Usage of the most recent run that reported tokens (derived). */
+  latest_usage?: UsageData | null
   /** Backend used for this session. */
   backend?: Backend
   /** Claude CLI session ID for resuming conversations */
@@ -347,6 +343,8 @@ export interface Session {
   antigravity_session_id?: string
   /** Muse Code MSP session ID for resuming conversations */
   muse_session_id?: string | null
+  /** GitHub Copilot CLI ACP session ID for resuming conversations */
+  copilot_session_id?: string
   /** Selected model for this session */
   selected_model?: string
   /** Selected thinking level for this session */
@@ -434,9 +432,7 @@ export interface Session {
   last_run_execution_mode?: ExecutionMode
   /** Unix timestamp when the last run started */
   last_run_started_at?: number
-  /** User-assigned marks with colors (e.g. "Needs testing") */
-  labels?: LabelData[]
-  /** Legacy single mark (old servers); new servers send the first entry of `labels` */
+  /** User-assigned label with color (e.g. "Needs testing") */
   label?: LabelData
   /** Messages queued for sending (synced between native + web clients) */
   queued_messages?: QueuedMessage[]
@@ -535,6 +531,8 @@ export interface WorktreeSessions {
   version: number
   /** Whether branch naming has been attempted for this worktree */
   branch_naming_completed?: boolean
+  /** Latest activity of deleted sessions, so deleting one keeps the worktree's last activity */
+  deleted_session_activity_at?: number
 }
 
 /**
@@ -566,6 +564,8 @@ export interface UsageData {
   cache_read_input_tokens?: number
   /** Cache creation tokens (cached for future requests) */
   cache_creation_input_tokens?: number
+  /** Cost in USD as reported by the CLI (Claude, OpenCode); absent otherwise */
+  cost_usd?: number
 }
 
 // ============================================================================
@@ -784,6 +784,8 @@ export interface ToolResultEvent {
   output: string
   /** True when the tool result was an error (omitted otherwise) */
   is_error?: boolean
+  /** Set when `output` is a preview; `get_tool_call_output` loads the rest. */
+  full_output_length?: number
 }
 
 /**
@@ -1545,7 +1547,7 @@ export interface PendingImage {
 }
 
 /**
- * Response from the save_pasted_image Tauri command
+ * Response from the save_pasted_image command
  */
 export interface SaveImageResponse {
   /** Unique ID for this image */
@@ -1597,7 +1599,7 @@ export interface PendingTextFile {
 }
 
 /**
- * Response from the save_pasted_text Tauri command
+ * Response from the save_pasted_text command
  */
 export interface SaveTextResponse {
   /** Unique ID for this text file */
@@ -1619,7 +1621,7 @@ export interface SaveFileResponse {
 }
 
 /**
- * Response from the read_pasted_text Tauri command
+ * Response from the read_pasted_text command
  */
 export interface ReadTextResponse {
   /** Content of the text file */
@@ -1699,7 +1701,7 @@ export interface ClaudeCommand {
 
 /**
  * A group of skills from an installed Claude plugin
- * Returned by the list_plugin_skills Tauri command
+ * Returned by the list_plugin_skills command
  */
 export interface PluginSkillGroup {
   /** Plugin display name (e.g., "Superpowers", "Frontend Design") */
@@ -1799,23 +1801,6 @@ export interface ReviewFinding {
  * A message waiting in the queue to be sent
  * Captures all settings at the time of queueing so they're preserved
  */
-export type ChatMentionType = 'agent' | 'project' | 'remote_jean'
-
-/**
- * `@` mention in an agent chat. It only adds context for the agent; it does
- * not run an action. See `src/components/chat/agent-mentions.ts`.
- */
-export interface ChatMention {
-  type: ChatMentionType
-  /** Agent ID or project ID on its own server, or the remote Jean's ID */
-  id: string
-  name: string
-  /** Set when the item is on another Jean than the chat */
-  serverName?: string
-  /** Remote Jean URL (remote_jean only) */
-  url?: string
-}
-
 export interface QueuedMessage {
   /** Unique ID for this queued message (for reordering/removal) */
   id: string
@@ -1829,8 +1814,6 @@ export interface QueuedMessage {
   pendingSkills: PendingSkill[]
   /** Snapshot of pending text files at time of queue */
   pendingTextFiles: PendingTextFile[]
-  /** `@` mentions of agents, projects, and remote Jeans (agent chats only) */
-  mentions?: ChatMention[]
   /** Model to use for this message (snapshot at queue time) */
   model: string
   /** Provider profile name to use (snapshot at queue time, null = default) */
@@ -1861,7 +1844,6 @@ export type QueuedMessageEdit = Pick<
   | 'pendingFiles'
   | 'pendingSkills'
   | 'pendingTextFiles'
-  | 'mentions'
 >
 
 // ============================================================================
@@ -1926,14 +1908,14 @@ export interface SavedContext {
 }
 
 /**
- * Response from list_saved_contexts Tauri command
+ * Response from list_saved_contexts command
  */
 export interface SavedContextsResponse {
   contexts: SavedContext[]
 }
 
 /**
- * Response from save_context_file Tauri command
+ * Response from save_context_file command
  */
 export interface SaveContextResponse {
   /** Unique ID for this context */
@@ -1970,35 +1952,10 @@ export interface AllSessionsEntry {
 }
 
 /**
- * Response from list_all_sessions Tauri command
+ * Response from list_all_sessions command
  */
 export interface AllSessionsResponse {
   entries: AllSessionsEntry[]
-}
-
-/** A session or worktree with tracked marks (bell "Tracked" tab). */
-export interface TrackedItemEntry {
-  kind: 'session' | 'worktree'
-  project_id: string
-  project_name: string
-  worktree_id: string
-  worktree_name: string
-  worktree_path: string
-  /** Set when `kind === 'session'`. */
-  session?: Session
-  /** Only the tracked marks of the item. */
-  marks: LabelData[]
-  /** Newest `added_at` (ms) of `marks`. */
-  added_at?: number
-  /** Owning Jean instance. Present on native multi-server results. */
-  serverId?: string
-  /** Display name of the owning Jean instance. */
-  serverName?: string
-}
-
-/** Response from `list_tracked_items`. */
-export interface TrackedItemsResponse {
-  entries: TrackedItemEntry[]
 }
 
 export interface SessionSearchHit {
@@ -2080,22 +2037,6 @@ export interface LabelData {
   color: string
   /** Show this worktree label as a project-view filter tab when used in the current project */
   pinned?: boolean
-  /** Unix timestamp (ms) when this mark was added to its session */
-  added_at?: number
-}
-
-/** Stable empty mark list for selectors (a new `[]` per call would re-render forever). */
-export const NO_SESSION_LABELS: LabelData[] = []
-
-/** All marks of a session, with a fallback to the legacy single `label`. */
-export function getSessionLabels(
-  session: Pick<Session, 'labels' | 'label'>
-): LabelData[] {
-  return session.labels?.length
-    ? session.labels
-    : session.label
-      ? [session.label]
-      : []
 }
 
 /** ACP-advertised controls; Jean must not invent supported values. */

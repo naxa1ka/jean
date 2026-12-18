@@ -9,6 +9,7 @@ import type {
   EffortLevel,
   ExecutionMode,
   Backend,
+  UsageData,
 } from '@/types/chat'
 import type { McpServerInfo } from '@/types/chat'
 import type { PrDisplayStatus, CheckStatus } from '@/types/pr-status'
@@ -26,18 +27,9 @@ import type { LoadedLinearIssueContext } from '@/types/linear'
 import type { SentryIssueContext } from '@/types/sentry'
 
 export interface ViewingContext {
-  type:
-    | 'issue'
-    | 'pr'
-    | 'discussion'
-    | 'saved'
-    | 'security'
-    | 'advisory'
-    | 'linear'
-    | 'sentry'
+  type: 'discussion' | 'saved' | 'linear' | 'plane' | 'sentry'
   number?: number
   slug?: string
-  ghsaId?: string
   identifier?: string
   title: string
   content: string
@@ -49,8 +41,6 @@ export interface ChatToolbarProps {
   hasPendingAttachments: boolean
   hasInputValue: boolean
   executionMode: ExecutionMode
-  /** Agent chats cannot use Plan mode */
-  hidePlanMode?: boolean
   selectedBackend: Backend
   selectedModel: string
   selectedProvider: string | null
@@ -84,6 +74,10 @@ export interface ChatToolbarProps {
   runScripts?: string[]
   packageScripts?: PackageScript[]
   favoritePackageScripts?: string[]
+  /** Latest run's token breakdown (context size chip). */
+  sessionLatestUsage?: UsageData | null
+  /** Session-wide token totals across runs. */
+  sessionTotalUsage?: UsageData | null
 
   loadedIssueContexts: LoadedIssueContext[]
   loadedPRContexts: LoadedPullRequestContext[]

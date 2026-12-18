@@ -1,13 +1,13 @@
 import { Maximize, Minus, Minimize, Square, X } from '@/components/icons/reicon'
 
 import type { AppCommand } from './types'
-import { isNativeApp } from '@/lib/environment'
+import { isDesktopWindow } from '@/lib/environment'
 import { requestAppQuit } from '@/lib/window-close'
-
-const getAppWindow = async () => {
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
-  return getCurrentWindow()
-}
+import {
+  minimizeWindow,
+  setWindowFullScreen,
+  toggleMaximizeWindow,
+} from '@/lib/native-window'
 
 export const windowCommands: AppCommand[] = [
   {
@@ -16,7 +16,7 @@ export const windowCommands: AppCommand[] = [
     icon: X,
     group: 'window',
     execute: async () => {
-      if (!isNativeApp()) return
+      if (!isDesktopWindow()) return
       // Use destroy-based quit so Windows doesn't silently ignore close() when
       // an async onCloseRequested handler is registered (loading or otherwise).
       await requestAppQuit()
@@ -28,9 +28,8 @@ export const windowCommands: AppCommand[] = [
     icon: Minus,
     group: 'window',
     execute: async () => {
-      if (!isNativeApp()) return
-      const appWindow = await getAppWindow()
-      await appWindow.minimize()
+      if (!isDesktopWindow()) return
+      await minimizeWindow()
     },
   },
   {
@@ -39,9 +38,8 @@ export const windowCommands: AppCommand[] = [
     icon: Maximize,
     group: 'window',
     execute: async () => {
-      if (!isNativeApp()) return
-      const appWindow = await getAppWindow()
-      await appWindow.setFullscreen(true)
+      if (!isDesktopWindow()) return
+      await setWindowFullScreen(true)
     },
   },
   {
@@ -50,9 +48,8 @@ export const windowCommands: AppCommand[] = [
     icon: Minimize,
     group: 'window',
     execute: async () => {
-      if (!isNativeApp()) return
-      const appWindow = await getAppWindow()
-      await appWindow.setFullscreen(false)
+      if (!isDesktopWindow()) return
+      await setWindowFullScreen(false)
     },
   },
   {
@@ -61,9 +58,8 @@ export const windowCommands: AppCommand[] = [
     icon: Square,
     group: 'window',
     execute: async () => {
-      if (!isNativeApp()) return
-      const appWindow = await getAppWindow()
-      await appWindow.toggleMaximize()
+      if (!isDesktopWindow()) return
+      await toggleMaximizeWindow()
     },
   },
 ]

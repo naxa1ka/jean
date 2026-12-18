@@ -14,15 +14,15 @@ import { TitleBar } from '@/components/titlebar/TitleBar'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useIsTouchDevice } from '@/hooks/use-touch-device'
 import { useSwipeDown } from '@/hooks/useSwipeDown'
+import { trackKeyboardInset } from '@/lib/mobile-keyboard'
 import { DevModeBanner } from './DevModeBanner'
 import { SidebarWidthProvider } from './SidebarWidthContext'
-import { SidebarHoverPreview } from './SidebarHoverPreview'
 import { MainWindowContent } from './MainWindowContent'
 import { CommandPalette } from '@/components/command-palette/CommandPalette'
+import { ScriptsModal } from '@/components/open-in/ScriptsModal'
 import { BranchConflictDialog } from '@/components/worktree/BranchConflictDialog'
 import { ImportExistingWorktreeDialog } from '@/components/worktree/ImportExistingWorktreeDialog'
 import { TeardownOutputDialog } from '@/components/worktree/TeardownOutputDialog'
-import { WindowResizeHandles } from './WindowResizeHandles'
 
 // Lazy-loaded heavy modals (code splitting)
 const LeftSideBar = lazyWithPreload(() =>
@@ -30,9 +30,9 @@ const LeftSideBar = lazyWithPreload(() =>
     default: mod.LeftSideBar,
   }))
 )
-const FileBrowserSidebar = lazyWithPreload(() =>
-  import('@/components/file-browser').then(mod => ({
-    default: mod.FileBrowserSidebar,
+const RightPanel = lazyWithPreload(() =>
+  import('./RightPanel').then(mod => ({
+    default: mod.RightPanel,
   }))
 )
 const MobileFileBrowser = lazyWithPreload(() =>
@@ -110,11 +110,6 @@ const UpdatePrDialog = lazyWithPreload(() =>
     default: mod.UpdatePrDialog,
   }))
 )
-const PlanQueueDialog = lazyWithPreload(() =>
-  import('@/components/plan-queue/PlanQueueDialog').then(mod => ({
-    default: mod.PlanQueueDialog,
-  }))
-)
 const ReviewCommentsDialog = lazyWithPreload(() =>
   import('@/components/magic/ReviewCommentsDialog').then(mod => ({
     default: mod.ReviewCommentsDialog,
@@ -138,11 +133,6 @@ const GlobalServerDialog = lazyWithPreload(() =>
 const GitInitModal = lazyWithPreload(() =>
   import('@/components/projects/GitInitModal').then(mod => ({
     default: mod.GitInitModal,
-  }))
-)
-const CloneProjectModal = lazyWithPreload(() =>
-  import('@/components/projects/CloneProjectModal').then(mod => ({
-    default: mod.CloneProjectModal,
   }))
 )
 const ReleaseNotesDialog = lazyWithPreload(() =>
@@ -196,7 +186,6 @@ const IDLE_PRELOADS = [
   ReviewCommentsDialog,
   ReleaseNotesDialog,
   AddProjectDialog,
-  CloneProjectModal,
   GitInitModal,
   GlobalServerDialog,
   CliLoginModal,
@@ -205,16 +194,13 @@ const IDLE_PRELOADS = [
   OnboardingDialog,
   FeatureTourDialog,
   JeanConfigWizard,
-  FileBrowserSidebar,
+  RightPanel,
   MobileFileBrowser,
 ]
 import { Toaster } from '@/components/ui/sonner'
 import { PreviewDialogHost } from '@/components/ui/preview-dialog-host'
 import { MobileLeftSidebar } from './MobileLeftSidebar'
-import { useShowAgents } from '@/components/agents/agents-feature'
-import { AgentsTitleSync, resolveWindowTitle } from './window-title'
-import { BrowserSidePane } from '@/components/browser/BrowserSidePane'
-import { BrowserPanel } from '@/components/browser/BrowserPanel'
+import { resolveWindowTitle } from './window-title'
 import { useBrowserEvents } from '@/hooks/useBrowserPane'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { useToasterOffset } from '@/hooks/useToasterOffset'
@@ -229,10 +215,8 @@ import { useGlobalInputSanitizer } from '@/hooks/useGlobalInputSanitizer'
 import { useCloseSessionOrWorktreeKeybinding } from '@/services/chat'
 import { useUIStatePersistence } from '@/hooks/useUIStatePersistence'
 import { useClientViewStatePersistence } from '@/hooks/useClientViewStatePersistence'
-import { useRevealSelectedWorktreeGroup } from '@/hooks/useRevealSelectedWorktreeGroup'
 import { useSessionStatePersistence } from '@/hooks/useSessionStatePersistence'
 import { usePrWorktreeSweep } from '@/hooks/usePrWorktreeSweep'
-import { usePrStatusEvents } from '@/services/pr-status'
 import {
   useAppFocusTracking,
   useGitStatusEvents,
@@ -245,16 +229,16 @@ import {
   useCreateWorktreeKeybinding,
   useWorktreeEvents,
 } from '@/services/projects'
-import { isNativeApp } from '@/lib/environment'
-import { isLinux, isWindows } from '@/lib/platform'
-import { usePreferences } from '@/services/preferences'
+import { isDesktopWindow, isNativeApp } from '@/lib/environment'
+import { isWindows } from '@/lib/platform'
 
 // Left sidebar resize constraints (pixels)
 const MIN_SIDEBAR_WIDTH = 150
 const MAX_SIDEBAR_WIDTH = 500
 // File browser sidebar resize constraints (pixels)
-const MIN_FILE_BROWSER_WIDTH = 180
-const MAX_FILE_BROWSER_WIDTH = 520
+const MIN_FILE_BROWSER_WIDTH = 240
+// Wide enough for the terminal and browser tabs
+const MAX_FILE_BROWSER_WIDTH = 1400
 
 function useRetainedMount(active: boolean) {
   const [shouldMount, setShouldMount] = useState(active)
@@ -279,7 +263,6 @@ const UIStatePersistence = memo(function UIStatePersistence({
 }) {
   const { isInitialized } = useUIStatePersistence()
   useClientViewStatePersistence(isInitialized)
-  useRevealSelectedWorktreeGroup(isInitialized)
 
   useEffect(() => {
     // react-doctor-disable-next-line react-doctor/no-pass-data-to-parent -- intentional isolation leaf: keeps persistence hook re-renders out of MainWindow; only the one-time isInitialized flip is reported
@@ -297,8 +280,7 @@ export function MainWindow() {
   const { offset: toasterOffset, mobileOffset: toasterMobileOffset } =
     useToasterOffset()
   const leftSidebarVisible = useUIStore(state => state.leftSidebarVisible)
-  const showAgents = useShowAgents()
-  // One width for every sidebar tab (Projects, Recent, Agents)
+  // One width for every sidebar tab (Workspace, Recent)
   const leftSidebarSize = useUIStore(state => state.leftSidebarSize)
   const setLeftSidebarVisible = useUIStore(state => state.setLeftSidebarVisible)
   const fileBrowserVisible = useUIStore(state => state.fileBrowserVisible)
@@ -325,7 +307,6 @@ export function MainWindow() {
   const newWorktreeModalOpen = useUIStore(state => state.newWorktreeModalOpen)
   const releaseNotesModalOpen = useUIStore(state => state.releaseNotesModalOpen)
   const updatePrModalOpen = useUIStore(state => state.updatePrModalOpen)
-  const planQueueOpen = useUIStore(state => state.planQueueTarget !== null)
   const reviewCommentsModalOpen = useUIStore(
     state => state.reviewCommentsModalOpen
   )
@@ -336,7 +317,6 @@ export function MainWindow() {
   const newSessionModeTarget = useUIStore(state => state.newSessionModeTarget)
   const sessionChatModalOpen = useUIStore(state => state.sessionChatModalOpen)
   const modalSidebarSwipe = useUIStore(state => state.leftSidebarSwipe)
-  const { data: preferences } = usePreferences()
   const selectedWorktreeId = useProjectsStore(state => state.selectedWorktreeId)
   const addProjectDialogOpen = useProjectsStore(
     state => state.addProjectDialogOpen
@@ -348,13 +328,16 @@ export function MainWindow() {
     state => state.projectSettingsDialogOpen
   )
   const gitInitModalOpen = useProjectsStore(state => state.gitInitModalOpen)
-  const cloneModalOpen = useProjectsStore(state => state.cloneModalOpen)
   const jeanConfigWizardOpen = useProjectsStore(
     state => state.jeanConfigWizardOpen
   )
 
   const isMobile = useIsMobile()
   const isTouch = useIsTouchDevice()
+
+  useEffect(() => {
+    if (isTouch) return trackKeyboardInset()
+  }, [isTouch])
   const canSwipeOpenSidebar =
     isMobile && !leftSidebarVisible && !sessionChatModalOpen
   const swipeOpenSidebar = useSwipeBack({
@@ -394,25 +377,16 @@ export function MainWindow() {
     ? projects?.find(p => p.id === worktree.project_id)
     : null
 
-  // Selected agent name, reported only while the Agents view is mounted.
-  const [agentName, setAgentName] = useState<string | undefined>(undefined)
-  const handleAgentName = useCallback((name: string | undefined) => {
-    setAgentName(current => (current === name ? current : name))
-  }, [])
-
   // Project pages: project name on mobile, project › worktree on desktop.
-  // Agents view: the selected agent's name, in the title bar and browser tab.
   const windowTitle = useMemo(
     () =>
       resolveWindowTitle({
-        showAgents,
-        agentName,
         projectName: project?.name,
         worktreeName: worktree?.name,
         worktreeBranch: worktree?.branch,
         isMobile,
       }),
-    [showAgents, agentName, project, worktree, isMobile]
+    [project, worktree, isMobile]
   )
 
   // Compute polling info - null if no worktree or data not loaded.
@@ -479,9 +453,6 @@ export function MainWindow() {
   // Listen for git status updates from the background task
   useGitStatusEvents()
 
-  // Listen for PR status updates (canvas and sidebar capsules need them without a chat open)
-  usePrStatusEvents()
-
   // Listen for background worktree events (creation/deletion) - must be here
   // (not in sidebar) so events are received even when sidebar is closed
   useWorktreeEvents()
@@ -489,7 +460,7 @@ export function MainWindow() {
   // Handle CMD+N keybinding to create new worktree
   useCreateWorktreeKeybinding()
 
-  // Set browser tab title in web mode (native app sets window title via Tauri)
+  // Set browser tab title in web mode (the native app sets the window title)
   useEffect(() => {
     if (!isNativeApp()) {
       document.title = windowTitle
@@ -580,7 +551,6 @@ export function MainWindow() {
   const shouldRenderMcpServersModal = useRetainedMount(mcpServersModalOpen)
   const shouldRenderRemotePickerModal = useRetainedMount(remotePickerOpen)
   const shouldRenderUpdatePrDialog = useRetainedMount(updatePrModalOpen)
-  const shouldRenderPlanQueueDialog = useRetainedMount(planQueueOpen)
   const shouldRenderReviewCommentsDialog = useRetainedMount(
     reviewCommentsModalOpen
   )
@@ -596,7 +566,6 @@ export function MainWindow() {
   const shouldRenderAddProjectDialog = useRetainedMount(addProjectDialogOpen)
   const shouldRenderServerDialog = useRetainedMount(serverDialogOpen)
   const shouldRenderGitInitModal = useRetainedMount(gitInitModalOpen)
-  const shouldRenderCloneProjectModal = useRetainedMount(cloneModalOpen)
   const shouldRenderCloseWorktreeDialog = useRetainedMount(closeConfirmOpen)
   const shouldRenderNewSessionModeModal = useRetainedMount(
     newSessionModeTarget !== null
@@ -606,25 +575,38 @@ export function MainWindow() {
   // On other platforms, use rounded-xl only in native app mode
   const roundedClass = isWindows
     ? !isMaximized && 'rounded-sm'
-    : isNativeApp() && 'rounded-xl'
+    : isDesktopWindow() && 'rounded-xl'
 
   return (
     <div
       ref={isTouch ? swipeDown.containerRef : undefined}
       className={cn(
-        'flex h-dvh w-full flex-col overflow-hidden bg-background',
+        // The iPhone app and home-screen web apps draw under the status bar.
+        // --keyboard-inset keeps the chat input above the iOS keyboard.
+        'flex h-[calc(100dvh-var(--keyboard-inset,0px))] w-full flex-col overflow-hidden bg-background pt-[var(--safe-area-top)]',
         roundedClass
       )}
     >
       <UIStatePersistence onInitializedChange={setIsInitialized} />
-      {showAgents && <AgentsTitleSync onName={handleAgentName} />}
-      {isNativeApp() && isLinux && <WindowResizeHandles />}
+
+      {/* iOS 26 (app and Safari) draws a scroll edge line under the status
+          bar unless a fixed element touches the top edge; then it fills the
+          strip with that element's colour. 1px over the title bar's own
+          background, so it is invisible. Below dialogs (z-70). */}
+      {isMobile && (
+        <div
+          aria-hidden
+          className="pointer-events-none fixed inset-x-0 top-0 z-[55] h-[calc(var(--safe-area-top)+1px)] bg-background"
+        />
+      )}
 
       {/* Touch swipe-down pull indicator */}
       {isTouch && swipeDown.isSwiping && (
         <div
           className="pointer-events-none absolute left-1/2 z-[60] flex -translate-x-1/2 items-center justify-center"
-          style={{ top: swipeDown.translateY - 8 }}
+          style={{
+            top: `calc(var(--safe-area-top) + ${swipeDown.translateY - 8}px)`,
+          }}
         >
           <div
             className="rounded-full bg-muted-foreground/30 transition-transform"
@@ -651,7 +633,14 @@ export function MainWindow() {
               ? leftSidebarSize + 1 // sidebar + 1px resize handle
               : 0
         }
-        className="absolute top-0 left-0 right-0"
+        // Mobile: in the layout flow with an opaque background, not an
+        // overlay. iOS WebKit drops the paint of an overlay above the
+        // scrolling worktree list, so the bar flickered and vanished.
+        className={
+          isMobile
+            ? 'bg-background'
+            : 'absolute top-[var(--safe-area-top)] left-0 right-0'
+        }
       />
 
       {/* Dev Mode Banner */}
@@ -659,22 +648,6 @@ export function MainWindow() {
 
       {/* Main Content Area */}
       <div className="flex flex-1 overflow-hidden">
-        <SidebarHoverPreview
-          enabled={
-            !isMobile &&
-            isInitialized &&
-            !leftSidebarVisible &&
-            (preferences?.sidebar_hover_open_enabled ?? false)
-          }
-          width={leftSidebarSize}
-        >
-          <SidebarWidthProvider value={leftSidebarSize}>
-            <Suspense fallback={null}>
-              <LeftSideBar />
-            </Suspense>
-          </SidebarWidthProvider>
-        </SidebarHoverPreview>
-
         {/* Desktop: in-flow left sidebar (shifts layout). Only after UI state init. */}
         {!isMobile && leftSidebarVisible && isInitialized && (
           <SidebarWidthProvider value={leftSidebarSize}>
@@ -728,7 +701,7 @@ export function MainWindow() {
           />
         )}
 
-        {/* Mobile: file browser overlay drawer */}
+        {/* Mobile: right panel overlay drawer */}
         {isMobile && isInitialized && (
           <Suspense fallback={null}>
             <MobileFileBrowser
@@ -738,8 +711,13 @@ export function MainWindow() {
           </Suspense>
         )}
 
-        {/* Main Content + bottom browser panel stacked vertically */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden pt-8">
+        {/* Main Content */}
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 flex-col overflow-hidden',
+            !isMobile && 'pt-8'
+          )}
+        >
           <div className="relative min-w-0 flex-1 overflow-hidden">
             <MainWindowContent
               sidebarSwipeContainerRef={
@@ -748,17 +726,15 @@ export function MainWindow() {
               sidebarSwipeIndicator={sidebarSwipeIndicator}
             />
           </div>
-          {/* Browser bottom panel - native-only, pinned to bottom */}
-          <BrowserPanel />
         </div>
 
-        {/* Desktop: resize handle for file browser */}
+        {/* Desktop: resize handle for the right panel */}
         {!isMobile && fileBrowserVisible && isInitialized && (
           <div
             role="separator"
             tabIndex={-1}
             aria-orientation="vertical"
-            aria-label="Resize file browser"
+            aria-label="Resize right panel"
             className="relative z-20 h-full w-px shrink-0 cursor-col-resize bg-border/20"
             onMouseDown={handleFileBrowserResizeStart}
           >
@@ -766,7 +742,7 @@ export function MainWindow() {
           </div>
         )}
 
-        {/* Desktop: file browser sidebar */}
+        {/* Desktop: right panel (files, terminal, browser) */}
         {!isMobile && fileBrowserVisible && isInitialized && (
           <div
             ref={fileBrowserRef}
@@ -774,17 +750,15 @@ export function MainWindow() {
             style={{ width: fileBrowserSize }}
           >
             <Suspense fallback={null}>
-              <FileBrowserSidebar />
+              <RightPanel />
             </Suspense>
           </div>
         )}
-
-        {/* Browser side pane - native-only, mounts on right edge */}
-        <BrowserSidePane />
       </div>
 
       {/* Global UI Components (hidden until triggered) */}
       <CommandPalette />
+      <ScriptsModal />
       {/* Global attachment/image preview (opened from chat messages) */}
       <PreviewDialogHost />
       {/* Global file viewer/editor (tool clicks + file browser) */}
@@ -893,11 +867,6 @@ export function MainWindow() {
           <UpdatePrDialog />
         </Suspense>
       )}
-      {shouldRenderPlanQueueDialog && (
-        <Suspense fallback={null}>
-          <PlanQueueDialog />
-        </Suspense>
-      )}
       {shouldRenderReviewCommentsDialog && (
         <Suspense fallback={null}>
           <ReviewCommentsDialog />
@@ -928,11 +897,6 @@ export function MainWindow() {
           <GitInitModal />
         </Suspense>
       )}
-      {shouldRenderCloneProjectModal && (
-        <Suspense fallback={null}>
-          <CloneProjectModal />
-        </Suspense>
-      )}
       {shouldRenderCloseWorktreeDialog && (
         <Suspense fallback={null}>
           <CloseWorktreeDialog
@@ -956,7 +920,7 @@ export function MainWindow() {
         toastOptions={{
           classNames: {
             toast:
-              'group toast group-[.toaster]:bg-[var(--toast-background)] group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg',
+              'group toast group-[.toaster]:bg-[var(--toast-background)] group-[.toaster]:text-foreground group-[.toaster]:border-[var(--toast-border,var(--border))] group-[.toaster]:shadow-lg',
             description: 'group-[.toast]:text-muted-foreground',
             actionButton:
               'group-[.toast]:bg-primary group-[.toast]:text-primary-foreground',

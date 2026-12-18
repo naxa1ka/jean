@@ -27,7 +27,6 @@ import type {
 import { hasBackendTransport } from '@/lib/environment'
 import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 
-const isTauri = hasBackendTransport
 const USAGE_REFRESH_MS = 1000 * 60 * 5
 
 // Query keys for Codex CLI
@@ -52,7 +51,7 @@ export function useCodexPathDetection(options?: { enabled?: boolean }) {
       version: string | null
       package_manager: string | null
     }> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -109,7 +108,7 @@ export function useCodexCliStatus(options?: {
   return useQuery({
     queryKey: [...codexCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<CodexCliStatus> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return { installed: false, version: null, path: null }
       }
 
@@ -124,7 +123,8 @@ export function useCodexCliStatus(options?: {
       } catch (error) {
         console.debug('[ONBOARDING:SVC] codex: status check FAILED:', error)
         logger.error('Failed to check Codex CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -137,13 +137,17 @@ export function useCodexCliStatus(options?: {
 /**
  * Hook to check if Codex CLI is authenticated
  */
-export function useCodexCliAuth(options?: { enabled?: boolean }) {
-  const serverId = useOptionalSettingsTargetServerId()
+export function useCodexCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
     queryKey: [...codexCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<CodexAuthStatus> => {
-      if (!isTauri()) {
-        return { authenticated: false, error: 'Not in Tauri context' }
+      if (!hasBackendTransport()) {
+        return { authenticated: false, error: 'No backend connection' }
       }
 
       try {
@@ -157,10 +161,8 @@ export function useCodexCliAuth(options?: { enabled?: boolean }) {
       } catch (error) {
         console.debug('[ONBOARDING:SVC] codex: auth check FAILED:', error)
         logger.error('Failed to check Codex CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -177,8 +179,8 @@ export function useCodexUsage(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...codexCliQueryKeys.usage(), serverId ?? 'local'],
     queryFn: async (): Promise<CodexUsageSnapshot> => {
-      if (!isTauri()) {
-        throw new Error('Codex usage is only available in Tauri context')
+      if (!hasBackendTransport()) {
+        throw new Error('Codex usage is needs a backend connection')
       }
       return invokeForOptionalServer<CodexUsageSnapshot>(
         serverId,
@@ -241,7 +243,7 @@ export function useAvailableCodexVersions(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...codexCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<CodexReleaseInfo[]> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return []
       }
 
@@ -316,7 +318,7 @@ export function useCodexInstallProgress(): [
   }, [])
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!hasBackendTransport()) return
 
     let unlistenFn: (() => void) | null = null
     const listenerId = Math.random().toString(36).substring(7)

@@ -98,11 +98,16 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
-      'src-tauri/dist/**',
+      'build/**',
+      // Go side: scripts embedded in the binary and MyGo's generated bindings.
+      'internal/**',
+      'mygo.ts',
+      // Phone app (mobile/): Go code, MyGo's generated bindings and build output.
+      'mobile/**',
       'node_modules/**',
-      'src-tauri/target/**',
-      'src-tauri/gen/**',
       'e2e/**',
+      // CI scripts that run with Bun on GitHub runners, outside the app's tsconfig.
+      '.github/**',
       '*.config.js',
       '*.config.ts',
       'vite.config.ts',

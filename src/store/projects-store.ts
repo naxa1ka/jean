@@ -2,7 +2,12 @@ import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
 import { closeLeftSidebarOnMobile } from '@/store/ui-store'
 import type { LabelData } from '@/types/chat'
-import type { Project, WorktreeSortMode } from '@/types/projects'
+import type {
+  Project,
+  WorktreeGroupMode,
+  WorktreeSortMode,
+} from '@/types/projects'
+import type { CanvasServerFilter } from '@/lib/canvas-server-members'
 
 /** Add or remove ids. Returns null when the set would not change. */
 function withMembership(
@@ -26,12 +31,25 @@ function withMembership(
 
 export interface ProjectCanvasSettings {
   worktreeSortMode?: WorktreeSortMode
+  /** Client-only: how the canvas groups rows. Absent = 'state'. */
+  worktreeGroupMode?: WorktreeGroupMode
+  /** Client-only: server ids in the order of their canvas groups. */
+  serverGroupOrder?: string[]
   pinnedLabels?: LabelData[]
   labels?: LabelData[]
 }
 
-/** Panel view inside the Workspace rail section. */
-export type SidebarTab = 'projects' | 'recent'
+export type SidebarDensity = 'detailed' | 'compact'
+
+export interface RecentViewOptions {
+  showSnoozed: boolean
+  showStatusText: boolean
+}
+
+export const DEFAULT_RECENT_VIEW_OPTIONS: RecentViewOptions = {
+  showSnoozed: true,
+  showStatusText: true,
+}
 
 interface ProjectsUIState {
   // Selection state
@@ -50,18 +68,25 @@ interface ProjectsUIState {
   // Expansion state for folders
   expandedFolderIds: Set<string>
 
-  // Collapsed worktree groups: group UUID, or project id for Ungrouped
-  collapsedWorktreeGroupKeys: Set<string>
-
   // Last-accessed timestamps per project (for recency sorting in command palette)
   projectAccessTimestamps: Record<string, number>
 
   // Project canvas settings per project
   projectCanvasSettings: Record<string, ProjectCanvasSettings>
   projectCanvasActiveFilters: Record<string, string>
+  // Project canvas server filter per repo key (same repo on several servers).
+  // Missing = 'all'. Keyed by repo, not project: every copy shares it.
+  canvasServerFilters: Record<string, CanvasServerFilter>
   sidebarServerFilter: string | null
-  sidebarActiveTab: SidebarTab
+  sidebarDensity: SidebarDensity
+  // Left sidebar section headers (Folders, Projects, Servers, Snoozed): true=collapsed
+  sidebarSectionCollapsed: Record<string, boolean>
+  // Inbox rows reachable by Cmd/Ctrl+1-9 and Cmd/Ctrl+Shift+Arrow
+  inboxHasRows: boolean
+  recentViewOptions: RecentViewOptions
   pinnedRecentSessionIds: string[]
+  /** Inbox sessions snoozed by hand: session ID → snooze time (Unix seconds). */
+  snoozedRecentSessions: Record<string, number>
 
   // Add project dialog state
   addProjectDialogOpen: boolean
@@ -78,9 +103,8 @@ interface ProjectsUIState {
   // Git init modal state
   gitInitModalOpen: boolean
   gitInitModalPath: string | null
-
-  // Clone project modal state
-  cloneModalOpen: boolean
+  /** Server that owns gitInitModalPath (undefined = this Jean) */
+  gitInitModalServerId: string | undefined
 
   // Jean.json config wizard state
   jeanConfigWizardOpen: boolean
@@ -88,9 +112,6 @@ interface ProjectsUIState {
 
   // Folder editing state (for auto-rename on create)
   editingFolderId: string | null
-
-  // Worktree group being renamed inline (for auto-rename on create)
-  editingWorktreeGroupId: string | null
 
   // Actions
   selectProject: (id: string | null) => void
@@ -125,25 +146,26 @@ interface ProjectsUIState {
   setFoldersExpanded: (ids: readonly string[], expanded: boolean) => void
   setProjectsExpanded: (ids: readonly string[], expanded: boolean) => void
   setWorktreesExpanded: (ids: readonly string[], expanded: boolean) => void
+  setSidebarSectionCollapsed: (id: string, collapsed: boolean) => void
 
   setAddProjectDialogOpen: (
     open: boolean,
     parentFolderId?: string | null
   ) => void
   setServerDialog: (serverDialog: { project?: Project } | null) => void
-  setSidebarActiveTab: (tab: SidebarTab) => void
+  setSidebarDensity: (density: SidebarDensity) => void
+  setInboxHasRows: (hasRows: boolean) => void
+  setRecentViewOption: <K extends keyof RecentViewOptions>(
+    key: K,
+    value: RecentViewOptions[K]
+  ) => void
   openProjectSettings: (projectId: string, pane?: string) => void
   closeProjectSettings: () => void
-  openGitInitModal: (path: string) => void
+  openGitInitModal: (path: string, serverId?: string) => void
   closeGitInitModal: () => void
-  openCloneModal: () => void
-  closeCloneModal: () => void
   openJeanConfigWizard: (projectId: string) => void
   closeJeanConfigWizard: () => void
   setEditingFolderId: (id: string | null) => void
-  toggleWorktreeGroupCollapsed: (key: string) => void
-  setWorktreeGroupCollapsed: (key: string, collapsed: boolean) => void
-  setEditingWorktreeGroupId: (id: string | null) => void
   setProjectAccessTimestamps: (timestamps: Record<string, number>) => void
   setProjectCanvasSettings: (
     settings: Record<string, ProjectCanvasSettings>
@@ -152,14 +174,25 @@ interface ProjectsUIState {
     projectId: string,
     sortMode: WorktreeSortMode
   ) => void
+  setProjectCanvasWorktreeGroupMode: (
+    projectId: string,
+    groupMode: WorktreeGroupMode
+  ) => void
+  setProjectCanvasServerGroupOrder: (
+    projectId: string,
+    serverIds: string[]
+  ) => void
   setProjectCanvasPinnedLabels: (
     projectId: string,
     pinnedLabels: LabelData[]
   ) => void
   setProjectCanvasLabels: (projectId: string, labels: LabelData[]) => void
   setProjectCanvasActiveFilter: (projectId: string, filter: string) => void
+  setCanvasServerFilter: (repoKey: string, filter: CanvasServerFilter) => void
   setSidebarServerFilter: (serverId: string | null) => void
   setPinnedRecentSessionIds: (sessionIds: string[]) => void
+  /** Snooze an Inbox session until its next activity, or clear the snooze. */
+  setRecentSessionSnoozed: (sessionId: string, snoozed: boolean) => void
 }
 
 export const useProjectsStore = create<ProjectsUIState>()(
@@ -172,13 +205,17 @@ export const useProjectsStore = create<ProjectsUIState>()(
       expandedWorktreeIds: new Set<string>(),
       dashboardWorktreeCollapseOverrides: {},
       expandedFolderIds: new Set<string>(),
-      collapsedWorktreeGroupKeys: new Set<string>(),
       projectAccessTimestamps: {},
       projectCanvasSettings: {},
       projectCanvasActiveFilters: {},
+      canvasServerFilters: {},
       sidebarServerFilter: null,
-      sidebarActiveTab: 'projects',
+      sidebarDensity: 'compact',
+      sidebarSectionCollapsed: {},
+      inboxHasRows: false,
+      recentViewOptions: DEFAULT_RECENT_VIEW_OPTIONS,
       pinnedRecentSessionIds: [],
+      snoozedRecentSessions: {},
       addProjectDialogOpen: false,
       addProjectParentFolderId: null,
       serverDialog: null,
@@ -187,11 +224,10 @@ export const useProjectsStore = create<ProjectsUIState>()(
       projectSettingsInitialPane: null,
       gitInitModalOpen: false,
       gitInitModalPath: null,
-      cloneModalOpen: false,
+      gitInitModalServerId: undefined,
       jeanConfigWizardOpen: false,
       jeanConfigWizardProjectId: null,
       editingFolderId: null,
-      editingWorktreeGroupId: null,
 
       // Selection actions
       selectProject: id =>
@@ -328,6 +364,10 @@ export const useProjectsStore = create<ProjectsUIState>()(
                     worktreeSortMode:
                       state.projectCanvasSettings[projectId]
                         ?.worktreeSortMode ?? projectSettings.worktreeSortMode,
+                    worktreeGroupMode:
+                      state.projectCanvasSettings[projectId]?.worktreeGroupMode,
+                    serverGroupOrder:
+                      state.projectCanvasSettings[projectId]?.serverGroupOrder,
                   },
                 ])
               )
@@ -363,6 +403,52 @@ export const useProjectsStore = create<ProjectsUIState>()(
           },
           undefined,
           'setProjectCanvasWorktreeSortMode'
+        ),
+
+      setProjectCanvasWorktreeGroupMode: (projectId, groupMode) =>
+        set(
+          state => {
+            const current =
+              state.projectCanvasSettings[projectId]?.worktreeGroupMode ??
+              'state'
+            if (current === groupMode) return state
+            return {
+              projectCanvasSettings: {
+                ...state.projectCanvasSettings,
+                [projectId]: {
+                  ...state.projectCanvasSettings[projectId],
+                  worktreeGroupMode: groupMode,
+                },
+              },
+            }
+          },
+          undefined,
+          'setProjectCanvasWorktreeGroupMode'
+        ),
+
+      setProjectCanvasServerGroupOrder: (projectId, serverIds) =>
+        set(
+          state => {
+            const current =
+              state.projectCanvasSettings[projectId]?.serverGroupOrder ?? []
+            if (
+              current.length === serverIds.length &&
+              current.every((id, index) => id === serverIds[index])
+            ) {
+              return state
+            }
+            return {
+              projectCanvasSettings: {
+                ...state.projectCanvasSettings,
+                [projectId]: {
+                  ...state.projectCanvasSettings[projectId],
+                  serverGroupOrder: serverIds,
+                },
+              },
+            }
+          },
+          undefined,
+          'setProjectCanvasServerGroupOrder'
         ),
 
       setProjectCanvasPinnedLabels: (projectId, pinnedLabels) =>
@@ -429,6 +515,21 @@ export const useProjectsStore = create<ProjectsUIState>()(
           'setProjectCanvasActiveFilter'
         ),
 
+      setCanvasServerFilter: (repoKey, filter) =>
+        set(
+          state =>
+            (state.canvasServerFilters[repoKey] ?? 'all') === filter
+              ? state
+              : {
+                  canvasServerFilters: {
+                    ...state.canvasServerFilters,
+                    [repoKey]: filter,
+                  },
+                },
+          undefined,
+          'setCanvasServerFilter'
+        ),
+
       setSidebarServerFilter: serverId =>
         set(
           state =>
@@ -439,12 +540,37 @@ export const useProjectsStore = create<ProjectsUIState>()(
           'setSidebarServerFilter'
         ),
 
-      setSidebarActiveTab: tab =>
+      setSidebarDensity: density =>
         set(
           state =>
-            state.sidebarActiveTab === tab ? state : { sidebarActiveTab: tab },
+            state.sidebarDensity === density
+              ? state
+              : { sidebarDensity: density },
           undefined,
-          'setSidebarActiveTab'
+          'setSidebarDensity'
+        ),
+
+      setInboxHasRows: hasRows =>
+        set(
+          state =>
+            state.inboxHasRows === hasRows ? state : { inboxHasRows: hasRows },
+          undefined,
+          'setInboxHasRows'
+        ),
+
+      setRecentViewOption: (key, value) =>
+        set(
+          state =>
+            state.recentViewOptions[key] === value
+              ? state
+              : {
+                  recentViewOptions: {
+                    ...state.recentViewOptions,
+                    [key]: value,
+                  },
+                },
+          undefined,
+          'setRecentViewOption'
         ),
 
       setPinnedRecentSessionIds: sessionIds =>
@@ -456,6 +582,23 @@ export const useProjectsStore = create<ProjectsUIState>()(
               : { pinnedRecentSessionIds: sessionIds },
           undefined,
           'setPinnedRecentSessionIds'
+        ),
+
+      setRecentSessionSnoozed: (sessionId, snoozed) =>
+        set(
+          state => {
+            if (!snoozed && !(sessionId in state.snoozedRecentSessions))
+              return state
+            const { [sessionId]: _removed, ...rest } =
+              state.snoozedRecentSessions
+            return {
+              snoozedRecentSessions: snoozed
+                ? { ...rest, [sessionId]: Math.floor(Date.now() / 1000) }
+                : rest,
+            }
+          },
+          undefined,
+          'setRecentSessionSnoozed'
         ),
 
       // Folder expansion actions
@@ -575,6 +718,21 @@ export const useProjectsStore = create<ProjectsUIState>()(
           'setWorktreesExpanded'
         ),
 
+      setSidebarSectionCollapsed: (id, collapsed) =>
+        set(
+          state =>
+            state.sidebarSectionCollapsed[id] === collapsed
+              ? state
+              : {
+                  sidebarSectionCollapsed: {
+                    ...state.sidebarSectionCollapsed,
+                    [id]: collapsed,
+                  },
+                },
+          undefined,
+          'setSidebarSectionCollapsed'
+        ),
+
       // Dialog actions
       setAddProjectDialogOpen: (open, parentFolderId) => {
         if (open) closeLeftSidebarOnMobile()
@@ -617,32 +775,26 @@ export const useProjectsStore = create<ProjectsUIState>()(
           'closeProjectSettings'
         ),
 
-      openGitInitModal: path =>
+      openGitInitModal: (path, serverId) =>
         set(
-          { gitInitModalOpen: true, gitInitModalPath: path },
+          {
+            gitInitModalOpen: true,
+            gitInitModalPath: path,
+            gitInitModalServerId: serverId,
+          },
           undefined,
           'openGitInitModal'
         ),
 
       closeGitInitModal: () =>
         set(
-          { gitInitModalOpen: false, gitInitModalPath: null },
+          {
+            gitInitModalOpen: false,
+            gitInitModalPath: null,
+            gitInitModalServerId: undefined,
+          },
           undefined,
           'closeGitInitModal'
-        ),
-
-      openCloneModal: () =>
-        set(
-          state => (state.cloneModalOpen ? state : { cloneModalOpen: true }),
-          undefined,
-          'openCloneModal'
-        ),
-
-      closeCloneModal: () =>
-        set(
-          state => (state.cloneModalOpen ? { cloneModalOpen: false } : state),
-          undefined,
-          'closeCloneModal'
         ),
 
       openJeanConfigWizard: projectId =>
@@ -665,43 +817,6 @@ export const useProjectsStore = create<ProjectsUIState>()(
             state.editingFolderId === id ? state : { editingFolderId: id },
           undefined,
           'setEditingFolderId'
-        ),
-
-      toggleWorktreeGroupCollapsed: key =>
-        set(
-          state => {
-            const next = new Set(state.collapsedWorktreeGroupKeys)
-            if (next.has(key)) next.delete(key)
-            else next.add(key)
-            return { collapsedWorktreeGroupKeys: next }
-          },
-          undefined,
-          'toggleWorktreeGroupCollapsed'
-        ),
-
-      setWorktreeGroupCollapsed: (key, collapsed) =>
-        set(
-          state => {
-            if (state.collapsedWorktreeGroupKeys.has(key) === collapsed) {
-              return state
-            }
-            const next = new Set(state.collapsedWorktreeGroupKeys)
-            if (collapsed) next.add(key)
-            else next.delete(key)
-            return { collapsedWorktreeGroupKeys: next }
-          },
-          undefined,
-          'setWorktreeGroupCollapsed'
-        ),
-
-      setEditingWorktreeGroupId: id =>
-        set(
-          state =>
-            state.editingWorktreeGroupId === id
-              ? state
-              : { editingWorktreeGroupId: id },
-          undefined,
-          'setEditingWorktreeGroupId'
         ),
 
       setProjectAccessTimestamps: timestamps =>

@@ -1,12 +1,20 @@
 import { useEffect } from 'react'
 import { listen, useWsConnectionStatus } from '@/lib/transport'
-import { invoke } from '@/lib/transport'
+import { invoke, invokeForServer } from '@/lib/transport'
+import { isNativeApp } from '@/lib/environment'
+import { connectedServerIds } from '@/services/run-states'
+import { serverConnectionManager } from '@/lib/server-connections'
+import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { toast } from 'sonner'
 import type { QueryClient } from '@tanstack/react-query'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
-import { chatQueryKeys, hasLocalSendInFlight } from '@/services/chat'
-import { isTauri, projectsQueryKeys } from '@/services/projects'
+import {
+  chatQueryKeys,
+  hasLocalSendInFlight,
+  loadSession,
+} from '@/services/chat'
+import { isTauri, saveWorktreePr, projectsQueryKeys } from '@/services/projects'
 import type { Project, Worktree } from '@/types/projects'
 import { preferencesQueryKeys } from '@/services/preferences'
 import type {
@@ -102,22 +110,15 @@ import {
   isCodexBubblewrapError,
   rewriteCodexBubblewrapErrorMessage,
 } from '@/lib/cli-auth'
+import {
+  parseServerResourceKey,
+  serverResourceKey,
+} from '@/lib/server-resource'
 import { isLivePermissionRequest } from '@/components/chat/permission-approval-utils'
+import { clearLiveRequests } from '@/services/live-requests'
 
 interface UseStreamingEventsParams {
   queryClient: QueryClient
-}
-
-/** Drop live Claude permission requests once the run that waits for them ends. */
-function clearLivePermissionRequests(sessionId: string) {
-  const { pendingPermissionDenials, setPendingDenials } =
-    useChatStore.getState()
-  const denials = pendingPermissionDenials[sessionId]
-  if (!denials?.some(isLivePermissionRequest)) return
-  setPendingDenials(
-    sessionId,
-    denials.filter(d => !isLivePermissionRequest(d))
-  )
 }
 
 function getTextContentFromBlocks(
@@ -187,11 +188,12 @@ async function hydrateCompletedSessionFromBackend(
   }
 
   try {
-    const session = await invoke<Session>('get_session', {
+    const session = await loadSession(
+      queryClient,
       sessionId,
       worktreeId,
-      worktreePath,
-    })
+      worktreePath
+    )
     if (accept && !accept(session)) return null
     queryClient.setQueryData(chatQueryKeys.session(sessionId), session)
     invalidateSession()
@@ -268,7 +270,7 @@ function lookupSessionLabel(
 }
 
 /**
- * Hook that sets up global Tauri event listeners for streaming events from Rust.
+ * Hook that sets up global event listeners for streaming events from the Jean core.
  * Events include session_id for routing to the correct session.
  *
  * Handles: chat:chunk, chat:tool_use, chat:tool_block, chat:thinking,
@@ -335,23 +337,57 @@ export default function useStreamingEvents({
 
     // Hydrate ScheduleWakeup indicator store from backend so reloads do not
     // show historical tool_use blocks stuck in the "pending" spinner state.
-    invoke<PendingWakeupEntry[]>('list_pending_wakeups')
-      .then(entries => {
-        const store = useChatStore.getState()
-        for (const entry of entries) {
-          store.setScheduledWakeup(
-            entry.wakeup.tool_call_id,
-            {
-              ...entry.wakeup,
-              status: 'pending',
-            },
-            entry.session_id
-          )
+    // Native asks each connected server and scopes remote session ids.
+    const hydrateWakeups = (
+      entries: PendingWakeupEntry[],
+      serverId?: string
+    ) => {
+      const store = useChatStore.getState()
+      for (const entry of entries) {
+        store.setScheduledWakeup(
+          entry.wakeup.tool_call_id,
+          {
+            ...entry.wakeup,
+            status: 'pending',
+          },
+          serverId && serverId !== LOCAL_SERVER_ID
+            ? serverResourceKey({ serverId, resourceId: entry.session_id })
+            : entry.session_id
+        )
+      }
+    }
+    const logWakeupError = (err: unknown) => {
+      console.error('[useStreamingEvents] list_pending_wakeups failed:', err)
+    }
+    // A server is asked each time it comes online: on the phone the machines
+    // connect after this hook mounts, and a reconnect can miss wakeup events.
+    let unsubscribeWakeupServers: (() => void) | undefined
+    if (isNativeApp()) {
+      const hydratedServers = new Set<string>()
+      const hydrateOnlineServers = () => {
+        const online = new Set<string>(connectedServerIds())
+        for (const serverId of hydratedServers) {
+          if (!online.has(serverId)) hydratedServers.delete(serverId)
         }
-      })
-      .catch(err => {
-        console.error('[useStreamingEvents] list_pending_wakeups failed:', err)
-      })
+        for (const serverId of online) {
+          if (hydratedServers.has(serverId)) continue
+          hydratedServers.add(serverId)
+          invokeForServer<PendingWakeupEntry[]>(
+            serverId,
+            'list_pending_wakeups'
+          )
+            .then(entries => hydrateWakeups(entries, serverId))
+            .catch(logWakeupError)
+        }
+      }
+      hydrateOnlineServers()
+      unsubscribeWakeupServers =
+        serverConnectionManager.subscribe(hydrateOnlineServers)
+    } else {
+      invoke<PendingWakeupEntry[]>('list_pending_wakeups')
+        .then(entries => hydrateWakeups(entries))
+        .catch(logWakeupError)
+    }
 
     // Sync sending state across clients (web <-> native)
     const unlistenSending = listen<{
@@ -734,7 +770,13 @@ export default function useStreamingEvents({
     const unlistenToolResult = listen<ToolResultEvent>(
       'chat:tool_result',
       event => {
-        const { session_id, tool_use_id, output, is_error } = event.payload
+        const {
+          session_id,
+          tool_use_id,
+          output,
+          is_error,
+          full_output_length,
+        } = event.payload
 
         // Check if this tool was in pending denials - if so, it ran anyway
         // (e.g., yolo mode, or tool was pre-approved via allowedTools)
@@ -769,7 +811,8 @@ export default function useStreamingEvents({
           session_id,
           tool_use_id,
           toolCall?.name === 'Read' ? '' : output,
-          is_error
+          is_error,
+          toolCall?.name === 'Read' ? undefined : full_output_length
         )
       }
     )
@@ -824,6 +867,8 @@ export default function useStreamingEvents({
             ),
             ...denials,
           ])
+          playWaitingSound()
+          notifySession(session_id, 'Needs your input', 'waiting')
           return
         }
 
@@ -909,6 +954,8 @@ export default function useStreamingEvents({
         const current =
           useChatStore.getState().pendingCodexPermissionRequests[session_id] ??
           []
+        // Replayed events (reload, reconnect) must not add the card twice
+        if (current.some(r => r.rpc_id === request.rpc_id)) return
         const next = [...current, request]
         setPendingCodexPermissionRequests(session_id, next)
         setWaitingForInput(session_id, true)
@@ -981,6 +1028,8 @@ export default function useStreamingEvents({
             useChatStore.getState().pendingCodexCommandApprovalRequests[
               session_id
             ] ?? []
+          // Replayed events (reload, reconnect) must not add the card twice
+          if (current.some(r => r.rpc_id === request.rpc_id)) return
           const next = [...current, request]
           setPendingCodexCommandApprovalRequests(session_id, next)
           setWaitingForInput(session_id, true)
@@ -1087,6 +1136,8 @@ export default function useStreamingEvents({
             useChatStore.getState().pendingCodexDynamicToolCallRequests[
               session_id
             ] ?? []
+          // Replayed events (reload, reconnect) must not add the card twice
+          if (current.some(r => r.rpc_id === request.rpc_id)) return
           const next = [...current, request]
           setPendingCodexDynamicToolCallRequests(session_id, next)
           setWaitingForInput(session_id, true)
@@ -1117,7 +1168,7 @@ export default function useStreamingEvents({
       ) {
         return
       }
-      clearLivePermissionRequests(sessionId)
+      clearLiveRequests(sessionId)
       toast.dismiss(backendRetryToastId(sessionId))
 
       // Flush any buffered chunks/thinking so streaming state is up to date
@@ -1223,8 +1274,8 @@ export default function useStreamingEvents({
         chatQueryKeys.session(sessionId)
       )?.backend
       // Without a local send, nothing replaces the optimistic message with
-      // the persisted one, and live blocks can miss text parts (reconnects,
-      // agent wakes). Load the persisted message instead.
+      // the persisted one, and live blocks can miss text parts (reconnects).
+      // Load the persisted message instead.
       const needsBackendHydration = shouldHydrateCompletedSessionFromBackend(
         content ?? '',
         contentBlocks ?? [],
@@ -1751,8 +1802,32 @@ export default function useStreamingEvents({
         )
       }
 
+      // Detect PR_CREATED marker and save PR info (async, after main flow)
+      // Format: PR_CREATED: #<number> <url>
+      if (content) {
+        const prMatch = content.match(
+          /PR_CREATED:\s*#(\d+)\s+(https?:\/\/\S+)/i
+        )
+        const prNumberStr = prMatch?.[1]
+        const prUrl = prMatch?.[2]
+        if (prNumberStr && prUrl) {
+          const prNumber = parseInt(prNumberStr, 10)
+          // Save PR info to worktree (async, fire and forget)
+          saveWorktreePr(worktreeId, prNumber, prUrl)
+            .then(() => {
+              // Invalidate worktree query to refresh PR link in UI
+              queryClient.invalidateQueries({
+                queryKey: [...projectsQueryKeys.all, 'worktree', worktreeId],
+              })
+            })
+            .catch(err => {
+              console.error('[ChatWindow] Failed to save PR info:', err)
+            })
+        }
+      }
+
       // Trigger git status poll after prompt completes (Claude may have made changes)
-      triggerImmediateGitPoll().catch(err =>
+      triggerImmediateGitPoll(worktreeId).catch(err =>
         console.error('[ChatWindow] Failed to trigger git poll:', err)
       )
 
@@ -1766,6 +1841,8 @@ export default function useStreamingEvents({
         queryKey: chatQueryKeys.unreadSessionCount(),
       })
       queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
+      // The sidebar Inbox reads status from its own cached session snapshot.
+      queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
       // Invalidate individual session so cross-client viewers get the
       // complete conversation (user message + assistant response).
       queryClient.invalidateQueries({
@@ -1776,7 +1853,7 @@ export default function useStreamingEvents({
     // Handle errors from any CLI backend (Claude, Codex, OpenCode, Cursor)
     const unlistenError = listen<ErrorEvent>('chat:error', event => {
       const { session_id, error } = event.payload
-      clearLivePermissionRequests(session_id)
+      clearLiveRequests(session_id)
       toast.dismiss(backendRetryToastId(session_id))
 
       // Store error for inline display. The prompt's fate is not decided
@@ -1828,7 +1905,11 @@ export default function useStreamingEvents({
           chatQueryKeys.session(session_id)
         )
         const backend = (session?.backend as CliBackend | undefined) ?? 'claude'
-        displayError = handleCliAuthError(error, backend)
+        displayError = handleCliAuthError(
+          error,
+          backend,
+          parseServerResourceKey(session_id)?.serverId
+        )
       } else if (isCodexBubblewrapError(error)) {
         // Linux sandbox dep: suggest apt install bubblewrap
         displayError = rewriteCodexBubblewrapErrorMessage(error)
@@ -1874,6 +1955,7 @@ export default function useStreamingEvents({
         queryKey: chatQueryKeys.unreadSessionCount(),
       })
       queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
+      queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
     })
 
     // Handle cancellation (stop button / shortcut). This fires as soon as the
@@ -1897,7 +1979,7 @@ export default function useStreamingEvents({
         ) {
           return
         }
-        clearLivePermissionRequests(session_id)
+        clearLiveRequests(session_id)
         toast.dismiss(backendRetryToastId(session_id))
 
         // Flush any buffered chunks/thinking so streaming state is up to date
@@ -2102,6 +2184,7 @@ export default function useStreamingEvents({
             queryKey: chatQueryKeys.unreadSessionCount(),
           })
           queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
+          queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
         }
 
         if (resolvedWorktreeId && wtPath) {
@@ -2238,7 +2321,8 @@ export default function useStreamingEvents({
         setCompacting(session_id, true)
         const label = lookupSessionLabel(queryClient, session_id, worktree_id)
         toast.info(
-          label ? `Compacting context: ${label}...` : 'Compacting context...'
+          label ? `Compacting context: ${label}...` : 'Compacting context...',
+          { id: `compact-${session_id}` }
         )
       }
     )
@@ -2266,7 +2350,10 @@ export default function useStreamingEvents({
 
         const label = lookupSessionLabel(queryClient, session_id, worktree_id)
         const prefix = `Context ${metadata.trigger === 'auto' ? 'auto-' : ''}compacted`
-        toast.info(label ? `${prefix}: ${label}` : prefix)
+        // Same id replaces the "Compacting context..." toast.
+        toast.info(label ? `${prefix}: ${label}` : prefix, {
+          id: `compact-${session_id}`,
+        })
       }
     )
 
@@ -2388,6 +2475,7 @@ export default function useStreamingEvents({
               | 'xhigh'
               | 'max'
               | 'ultra'
+              | 'persistent'
               | 'ultracode'
           )
           break
@@ -2432,6 +2520,7 @@ export default function useStreamingEvents({
       queryClient.invalidateQueries({
         queryKey: chatQueryKeys.unreadSessionCount(),
       })
+      queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
     })
 
     // A provider backoff (rate limit, overload) can last minutes with no
@@ -2467,6 +2556,7 @@ export default function useStreamingEvents({
         flushThinkingBuffer()
       }
       unlistenSending.then(f => f())
+      unsubscribeWakeupServers?.()
       unlistenChunk.then(f => f())
       unlistenToolUse.then(f => f())
       unlistenToolBlock.then(f => f())

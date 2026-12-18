@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { render, screen, within } from '@/test/test-utils'
 import { QuickActionsTab } from './QuickActionsTab'
 import type { ProjectRemote } from '@/services/projects'
+import { useUIStore } from '@/store/ui-store'
 
 const onCreateWorktree = vi.fn()
 const onBaseSession = vi.fn()
@@ -10,6 +11,13 @@ const onBaseSession = vi.fn()
 const mocks = vi.hoisted(() => ({
   favoriteBaseBranches: [] as string[],
   patchPreferences: vi.fn(),
+  native: false,
+}))
+
+vi.mock('@/lib/environment', async importOriginal => ({
+  ...((await importOriginal()) as object),
+  isNativeApp: () => mocks.native,
+  isDesktopWindow: () => mocks.native,
 }))
 
 vi.mock('@/services/preferences', () => ({
@@ -28,6 +36,24 @@ vi.mock('@/services/projects', async importOriginal => {
     useProjectRemotes: () => ({ data: undefined }),
   }
 })
+
+// The composer has its own tests; here only its wiring matters.
+vi.mock('@/components/chat/NewWorktreeDraftView', () => ({
+  NewWorktreeDraftView: (props: {
+    sourceProjectId: string
+    embedded?: { targetProjectId: string; onDone: () => void }
+  }) => (
+    <button
+      type="button"
+      data-testid="draft-composer"
+      data-source={props.sourceProjectId}
+      data-target={props.embedded?.targetProjectId}
+      onClick={props.embedded?.onDone}
+    >
+      composer
+    </button>
+  ),
+}))
 
 const sampleBranches = ['develop', 'main', 'release/1.0', 'v4.x']
 
@@ -57,10 +83,47 @@ beforeEach(() => {
   onBaseSession.mockClear()
   mocks.favoriteBaseBranches = []
   mocks.patchPreferences.mockReset()
+  mocks.native = false
+  useUIStore.setState({ worktreeDraft: null, newWorktreeModalOpen: false })
   Element.prototype.scrollIntoView = vi.fn()
 })
 
 describe('QuickActionsTab', () => {
+  describe('draft composer (native app)', () => {
+    it('replaces the action cards with the composer for the Run on target', async () => {
+      mocks.native = true
+      useUIStore.setState({ newWorktreeModalOpen: true })
+      const user = userEvent.setup()
+      renderTab({ sourceProjectId: 'project-1', projectId: 'remote:p' })
+
+      const composer = screen.getByTestId('draft-composer')
+      expect(composer).toHaveAttribute('data-source', 'project-1')
+      expect(composer).toHaveAttribute('data-target', 'remote:p')
+      expect(screen.queryByText('New Worktree')).not.toBeInTheDocument()
+
+      // Starting from the composer closes the modal.
+      await user.click(composer)
+      expect(useUIStore.getState().newWorktreeModalOpen).toBe(false)
+    })
+
+    it('keeps base session and empty worktree as links', async () => {
+      mocks.native = true
+      const user = userEvent.setup()
+      renderTab({ sourceProjectId: 'project-1' })
+
+      await user.click(screen.getByRole('button', { name: 'Empty worktree' }))
+      expect(onCreateWorktree).toHaveBeenCalledWith(undefined, 'main')
+      await user.click(screen.getByRole('button', { name: 'New Base Session' }))
+      expect(onBaseSession).toHaveBeenCalled()
+    })
+
+    it('keeps the action cards in web access', () => {
+      renderTab({ sourceProjectId: 'project-1' })
+      expect(screen.queryByTestId('draft-composer')).not.toBeInTheDocument()
+      expect(screen.getByText('New Worktree')).toBeInTheDocument()
+    })
+  })
+
   describe('single remote (default behaviour)', () => {
     it('keeps the base session and generic new worktree actions', async () => {
       const user = userEvent.setup()

@@ -1,12 +1,11 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { isNativeApp } from '@/lib/environment'
-import { TRACKED_MARKS_LEVEL } from '@/lib/marks'
-import { useMarksLevelLookup } from '@/lib/marks-level'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 import { useRemoteConnections } from '@/lib/remote-connections'
 import { useServerConnectionSnapshots } from '@/lib/server-connections'
 import { invoke, invokeForServer } from '@/lib/transport'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
-import type { AllSessionsResponse, TrackedItemsResponse } from '@/types/chat'
+import type { AllSessionsResponse, SessionSearchResponse } from '@/types/chat'
 
 export interface SessionServerSource {
   serverId: string
@@ -44,33 +43,27 @@ export async function loadAllSessionsForServers(
   }
 }
 
-/** Tracked items of every online server, each tagged with its server. */
-export async function loadTrackedItemsForServers(
+/** Message search on every online server, newest hit first. */
+export async function searchSessionMessagesOnServers(
   sources: SessionServerSource[],
-  invokeServer: (serverId: string) => Promise<TrackedItemsResponse>
-): Promise<TrackedItemsResponse> {
+  invokeServer: (serverId: string) => Promise<SessionSearchResponse>
+): Promise<SessionSearchResponse> {
   const responses = await Promise.allSettled(
     sources
       .filter(source => source.online)
-      .map(async source => ({
-        source,
-        response: await invokeServer(source.serverId),
-      }))
+      .map(source => invokeServer(source.serverId))
   )
-
+  const fulfilled = responses.flatMap(result =>
+    result.status === 'fulfilled' ? [result.value] : []
+  )
+  if (fulfilled.length === 0 && responses[0]?.status === 'rejected') {
+    throw responses[0].reason
+  }
   return {
-    entries: responses
-      .flatMap(result =>
-        result.status === 'fulfilled'
-          ? result.value.response.entries.map(entry => ({
-              ...entry,
-              serverId: result.value.source.serverId,
-              serverName: result.value.source.name,
-            }))
-          : []
-      )
-      // Newest mark first across servers; items without a date go last.
-      .sort((a, b) => (b.added_at ?? -1) - (a.added_at ?? -1)),
+    hits: fulfilled
+      .flatMap(response => response.hits)
+      .sort((a, b) => b.updated_at - a.updated_at),
+    truncated: fulfilled.some(response => response.truncated),
   }
 }
 
@@ -92,7 +85,9 @@ export function useSessionServerSources(): SessionServerSource[] {
   const snapshots = useServerConnectionSnapshots()
   return native
     ? [
-        { serverId: LOCAL_SERVER_ID, name: 'Local', online: true },
+        ...(hasLocalMachine()
+          ? [{ serverId: LOCAL_SERVER_ID, name: 'Local', online: true }]
+          : []),
         ...connections
           .filter(connection => connection.enabled !== false)
           .map(connection => ({
@@ -108,7 +103,7 @@ export function useConsolidatedAllSessions(enabled = true) {
   const native = isNativeApp()
   const sources = useSessionServerSources()
   const sourceKey = sources
-    .map(source => `${source.serverId}:${source.online}`)
+    .map(source => `${source.serverId}:${source.online}:${source.name}`)
     .join('|')
 
   // The server set is part of the key, so a server that comes online or goes
@@ -137,7 +132,7 @@ export function useConsolidatedUnreadSessions(enabled = true) {
   const native = isNativeApp()
   const sources = useSessionServerSources()
   const sourceKey = sources
-    .map(source => `${source.serverId}:${source.online}`)
+    .map(source => `${source.serverId}:${source.online}:${source.name}`)
     .join('|')
 
   return useQuery({
@@ -156,6 +151,9 @@ export function useConsolidatedUnreadSessions(enabled = true) {
     // while the fetch runs.
     staleTime: 0,
     gcTime: 120_000,
+    // A server that goes online or offline changes the key; keep the last
+    // rows until the new fetch ends, so the list does not go empty.
+    placeholderData: keepPreviousData,
   })
 }
 
@@ -163,7 +161,7 @@ export function useConsolidatedUnreadSessionCount() {
   const native = isNativeApp()
   const sources = useSessionServerSources()
   const sourceKey = sources
-    .map(source => `${source.serverId}:${source.online}`)
+    .map(source => `${source.serverId}:${source.online}:${source.name}`)
     .join('|')
 
   return useQuery({
@@ -177,47 +175,8 @@ export function useConsolidatedUnreadSessionCount() {
     staleTime: 60_000,
     gcTime: 120_000,
     refetchInterval: native ? 60_000 : false,
-  })
-}
-
-/** Session sources whose server lists tracked items (marks level >= 4). */
-export function useTrackedServerSources(): SessionServerSource[] {
-  const sources = useSessionServerSources()
-  const marksLevel = useMarksLevelLookup()
-  return sources.filter(
-    source =>
-      marksLevel(
-        source.serverId === LOCAL_SERVER_ID ? undefined : source.serverId
-      ) >= TRACKED_MARKS_LEVEL
-  )
-}
-
-/**
- * Sessions and worktrees with tracked marks, for the bell "Tracked" tab. Lives
- * under the ['all-sessions'] prefix so session invalidations refresh it too.
- */
-export function useConsolidatedTrackedItems(enabled = true) {
-  const native = isNativeApp()
-  const sources = useTrackedServerSources()
-  const sourceKey = sources
-    .map(source => `${source.serverId}:${source.online}`)
-    .join('|')
-
-  return useQuery({
-    queryKey: ['all-sessions', 'tracked', sourceKey],
-    queryFn: () =>
-      native
-        ? loadTrackedItemsForServers(sources, serverId =>
-            invokeForServer<TrackedItemsResponse>(
-              serverId,
-              'list_tracked_items'
-            )
-          )
-        : invoke<TrackedItemsResponse>('list_tracked_items'),
-    enabled: enabled && sources.length > 0,
-    staleTime: 60_000,
-    gcTime: 120_000,
-    refetchInterval: native ? 60_000 : false,
+    // A server that goes online or offline changes the key; keep the last
+    // count until the new fetch ends, so the bell badge does not blink.
     placeholderData: keepPreviousData,
   })
 }

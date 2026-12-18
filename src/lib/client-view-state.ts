@@ -1,9 +1,6 @@
 import type { LabelData } from '@/types/chat'
-import type {
-  ModalBrowserDockMode,
-  ModalTerminalDockMode,
-  ProjectCanvasSettingsState,
-} from '@/types/ui-state'
+import type { ProjectCanvasSettingsState } from '@/types/ui-state'
+import type { SidebarDensity } from '@/store/projects-store'
 
 export const CLIENT_VIEW_STATE_STORAGE_KEY = 'jean-client-view-state-v1'
 export const CLIENT_VIEW_STATE_VERSION = 1
@@ -15,45 +12,29 @@ export interface ClientViewState {
   expanded_project_ids: string[]
   expanded_folder_ids: string[]
   expanded_worktree_ids: string[]
-  /** Collapsed worktree groups: group UUID, or project id for Ungrouped. Never scoped. */
-  collapsed_worktree_group_keys: string[]
   project_access_timestamps: Record<string, number>
   dashboard_worktree_collapse_overrides: Record<string, boolean>
   sidebar_server_filter: string | null
-  sidebar_active_tab: 'projects' | 'recent'
+  sidebar_density: SidebarDensity
+  sidebar_section_collapsed: Record<string, boolean>
+  recent_view_options: {
+    show_snoozed: boolean
+    show_status_text: boolean
+  }
   pinned_recent_session_ids: string[]
+  snoozed_recent_sessions: Record<string, number>
   left_sidebar_visible: boolean
   left_sidebar_size: number
   file_browser_visible: boolean
   file_browser_size: number
   right_sidebar_visible: boolean
   zen_mode: boolean
-  /** Open left rail section; Agents shows only while the feature is on */
-  rail_section: 'workspace' | 'agents'
-  /** Last sidebar visibility of each rail section */
-  rail_sidebar_visible: Partial<Record<'workspace' | 'agents', boolean>>
-  /** Agent open on the Agents page */
-  selected_agent_id: string
-  /** Agents sidebar server filter: 'all' or a server ID */
-  agents_server_filter: string
-  /** Agent pages show every tab and tool activity */
-  agents_advanced: boolean
   terminal_visible_by_worktree: Record<string, boolean>
   terminal_panel_open: Record<string, boolean>
   terminal_visible: boolean
   terminal_height: number
   modal_terminal_open: Record<string, boolean>
-  modal_terminal_dock_mode: ModalTerminalDockMode
-  modal_terminal_width: number
-  modal_terminal_height: number
-  browser_side_pane_open: Record<string, boolean>
-  browser_side_pane_width: number
   browser_modal_open: Record<string, boolean>
-  browser_modal_dock_mode: ModalBrowserDockMode
-  browser_modal_width: number
-  browser_modal_height: number
-  browser_bottom_panel_open: Record<string, boolean>
-  browser_bottom_panel_height: number
 }
 
 export const defaultClientViewState: ClientViewState = {
@@ -63,39 +44,29 @@ export const defaultClientViewState: ClientViewState = {
   expanded_project_ids: [],
   expanded_folder_ids: [],
   expanded_worktree_ids: [],
-  collapsed_worktree_group_keys: [],
   project_access_timestamps: {},
   dashboard_worktree_collapse_overrides: {},
   sidebar_server_filter: null,
-  sidebar_active_tab: 'projects',
+  sidebar_density: 'compact',
+  sidebar_section_collapsed: {},
+  recent_view_options: {
+    show_snoozed: true,
+    show_status_text: true,
+  },
   pinned_recent_session_ids: [],
+  snoozed_recent_sessions: {},
   left_sidebar_visible: false,
   left_sidebar_size: 250,
   file_browser_visible: false,
-  file_browser_size: 280,
+  file_browser_size: 400,
   right_sidebar_visible: false,
   zen_mode: false,
-  rail_section: 'workspace',
-  rail_sidebar_visible: {},
-  selected_agent_id: 'jean',
-  agents_server_filter: 'all',
-  agents_advanced: false,
   terminal_visible_by_worktree: {},
   terminal_panel_open: {},
   terminal_visible: false,
   terminal_height: 30,
   modal_terminal_open: {},
-  modal_terminal_dock_mode: 'floating',
-  modal_terminal_width: 400,
-  modal_terminal_height: 280,
-  browser_side_pane_open: {},
-  browser_side_pane_width: 520,
   browser_modal_open: {},
-  browser_modal_dock_mode: 'floating',
-  browser_modal_width: 520,
-  browser_modal_height: 400,
-  browser_bottom_panel_open: {},
-  browser_bottom_panel_height: 360,
 }
 
 type UnknownRecord = Record<string, unknown>
@@ -129,17 +100,15 @@ const isCanvasFilter = (value: unknown): value is string =>
   value === 'issues' ||
   value === 'prs' ||
   value === 'security' ||
+  value === 'linear' ||
+  value === 'sentry' ||
+  value === 'plane' ||
   value === 'auto_fix' ||
   (typeof value === 'string' && value.startsWith('label:') && value.length > 6)
+const isSidebarDensity = (value: unknown): value is SidebarDensity =>
+  value === 'detailed' || value === 'compact'
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
-const isDockMode = (
-  value: unknown
-): value is ModalTerminalDockMode | ModalBrowserDockMode =>
-  value === 'floating' ||
-  value === 'left' ||
-  value === 'right' ||
-  value === 'bottom'
 
 function isLabel(value: unknown): value is LabelData {
   return (
@@ -161,10 +130,35 @@ function isCanvasSettings(value: unknown): value is ProjectCanvasSettingsState {
   ) {
     return false
   }
+  const groupMode = value.worktree_group_mode
+  if (
+    groupMode !== undefined &&
+    groupMode !== 'state' &&
+    groupMode !== 'server'
+  ) {
+    return false
+  }
+  const groupOrder = value.server_group_order
+  if (
+    groupOrder !== undefined &&
+    !(
+      Array.isArray(groupOrder) &&
+      groupOrder.every(id => typeof id === 'string')
+    )
+  ) {
+    return false
+  }
   return [value.pinned_labels, value.labels].every(
     labels =>
       labels === undefined || (Array.isArray(labels) && labels.every(isLabel))
   )
+}
+
+/** Older builds saved one density per sidebar tab; the Workspace one wins. */
+export function parseSidebarDensity(value: unknown): SidebarDensity {
+  if (isSidebarDensity(value)) return value
+  if (isRecord(value) && isSidebarDensity(value.projects)) return value.projects
+  return defaultClientViewState.sidebar_density
 }
 
 function parseClientViewState(value: unknown): ClientViewState {
@@ -192,10 +186,6 @@ function parseClientViewState(value: unknown): ClientViewState {
   assign('expanded_folder_ids', stringArray(value.expanded_folder_ids))
   assign('expanded_worktree_ids', stringArray(value.expanded_worktree_ids))
   assign(
-    'collapsed_worktree_group_keys',
-    stringArray(value.collapsed_worktree_group_keys)
-  )
-  assign(
     'project_access_timestamps',
     recordOf(value.project_access_timestamps, isNumber)
   )
@@ -208,17 +198,28 @@ function parseClientViewState(value: unknown): ClientViewState {
     isString(value.sidebar_server_filter)
   )
     assign('sidebar_server_filter', value.sidebar_server_filter)
-  if (
-    value.sidebar_active_tab === 'projects' ||
-    value.sidebar_active_tab === 'recent'
+  assign('sidebar_density', parseSidebarDensity(value.sidebar_density))
+  assign(
+    'sidebar_section_collapsed',
+    recordOf(value.sidebar_section_collapsed, isBoolean)
   )
-    assign('sidebar_active_tab', value.sidebar_active_tab)
-  // The old Servers tab is now a section of the Workspace view
-  else if (value.sidebar_active_tab === 'servers')
-    assign('sidebar_active_tab', 'projects')
+  if (isRecord(value.recent_view_options)) {
+    const options = value.recent_view_options
+    const defaults = defaultClientViewState.recent_view_options
+    const flag = (key: keyof typeof defaults) =>
+      isBoolean(options[key]) ? options[key] : defaults[key]
+    assign('recent_view_options', {
+      show_snoozed: flag('show_snoozed'),
+      show_status_text: flag('show_status_text'),
+    })
+  }
   assign(
     'pinned_recent_session_ids',
     stringArray(value.pinned_recent_session_ids)
+  )
+  assign(
+    'snoozed_recent_sessions',
+    recordOf(value.snoozed_recent_sessions, isNumber)
   )
 
   for (const key of [
@@ -234,12 +235,6 @@ function parseClientViewState(value: unknown): ClientViewState {
     'left_sidebar_size',
     'file_browser_size',
     'terminal_height',
-    'modal_terminal_width',
-    'modal_terminal_height',
-    'browser_side_pane_width',
-    'browser_modal_width',
-    'browser_modal_height',
-    'browser_bottom_panel_height',
   ] as const) {
     if (isNumber(value[key])) assign(key, value[key])
   }
@@ -247,35 +242,10 @@ function parseClientViewState(value: unknown): ClientViewState {
     'terminal_visible_by_worktree',
     'terminal_panel_open',
     'modal_terminal_open',
-    'browser_side_pane_open',
     'browser_modal_open',
-    'browser_bottom_panel_open',
   ] as const) {
     assign(key, recordOf(value[key], isBoolean))
   }
-  if (value.rail_section === 'workspace' || value.rail_section === 'agents')
-    assign('rail_section', value.rail_section)
-  if (isRecord(value.rail_sidebar_visible)) {
-    const visible = value.rail_sidebar_visible
-    assign(
-      'rail_sidebar_visible',
-      Object.fromEntries(
-        (['workspace', 'agents'] as const)
-          .filter(section => isBoolean(visible[section]))
-          .map(section => [section, visible[section]])
-      )
-    )
-  }
-  if (isString(value.selected_agent_id) && value.selected_agent_id)
-    assign('selected_agent_id', value.selected_agent_id)
-  if (isString(value.agents_server_filter) && value.agents_server_filter)
-    assign('agents_server_filter', value.agents_server_filter)
-  if (isBoolean(value.agents_advanced))
-    assign('agents_advanced', value.agents_advanced)
-  if (isDockMode(value.modal_terminal_dock_mode))
-    assign('modal_terminal_dock_mode', value.modal_terminal_dock_mode)
-  if (isDockMode(value.browser_modal_dock_mode))
-    assign('browser_modal_dock_mode', value.browser_modal_dock_mode)
   return state
 }
 

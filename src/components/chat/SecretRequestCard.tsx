@@ -1,12 +1,21 @@
 import {
+  useCallback,
+  useEffect,
   useId,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from 'react'
-import { useQueries, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, Lock, Minus, ShieldCheck } from '@/components/icons/reicon'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  CheckIcon,
+  Eye,
+  EyeOff,
+  Lock,
+  Minus,
+  ShieldCheck,
+} from '@/components/icons/reicon'
 import { toast } from 'sonner'
 import { invoke } from '@/lib/transport'
 import { Button } from '@/components/ui/button'
@@ -14,8 +23,10 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
-  secretAnswerMessage,
+  combinedSecretAnswers,
+  secretDeclinedMessage,
   secretRetentionText,
+  secretSavedMessage,
   type SavedSecret,
   type SecretRequest,
   type SecretRetention,
@@ -29,22 +40,12 @@ const RETENTION_OPTIONS: { value: SecretRetention; label: string }[] = [
 const TOGGLE_ITEM_CLASS =
   'flex-none rounded-sm px-2.5 text-xs data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm'
 
-export interface SecretRequestItem {
-  toolCallId: string
-  request: SecretRequest
-}
-
 /**
- * Card for the Jean MCP `request_secret` calls of one assistant message. It
- * has one field for each secret, so the user fills all of them and Jean sends
- * ONE chat message (a message per secret would start a new agent turn and
- * close the other fields). A blank field counts as declined. The value goes
- * only to `save_secret_request`, which writes an owner-only file; the chat
- * gets the file paths as the next user message. The value stays in local
- * state only. Each file belongs to its tool call, so the card can show it and
- * delete it.
+ * All secret requests of one assistant message. Each card saves its own value,
+ * but the chat gets one message only after every card is saved or declined:
+ * a message per card would end the request for the other cards.
  */
-export function SecretRequestCard({
+export function SecretRequestGroup({
   sessionId,
   requests,
   answered,
@@ -52,93 +53,173 @@ export function SecretRequestCard({
   onSend,
 }: {
   sessionId: string
-  requests: SecretRequestItem[]
-  /** A user message already follows the requests */
+  requests: { id: string; request: SecretRequest }[]
   answered: boolean
   disabled: boolean
   onSend: ((text: string) => void) | undefined
 }) {
-  const baseId = useId()
+  const [answers, setAnswers] = useState<Partial<Record<string, string>>>({})
+  const sent = useRef(false)
+  const ids = requests.map(({ id }) => id)
+  const message = combinedSecretAnswers(ids, answers)
+
+  useEffect(() => {
+    if (!message || answered || sent.current || !onSend) return
+    sent.current = true
+    onSend(message)
+  }, [message, answered, onSend])
+
+  const resolve = useCallback((id: string, text: string | null) => {
+    setAnswers(current => {
+      if (text === null) {
+        if (!(id in current)) return current
+        const { [id]: _removed, ...rest } = current
+        return rest
+      }
+      return current[id] === text ? current : { ...current, [id]: text }
+    })
+  }, [])
+
+  const open = requests.length - Object.keys(answers).length
+  const waiting =
+    !answered && requests.length > 1 && open > 0 && open < requests.length
+
+  return (
+    <>
+      {requests.map(({ id, request }) => (
+        <SecretRequestCard
+          key={id}
+          sessionId={sessionId}
+          toolCallId={id}
+          request={request}
+          answered={answered}
+          disabled={disabled || !onSend}
+          onResolve={resolve}
+        />
+      ))}
+      {waiting && (
+        <p className="text-xs text-muted-foreground">
+          Jean sends your answers when all {requests.length} requests are saved
+          or declined. {open} left.
+        </p>
+      )}
+    </>
+  )
+}
+
+/**
+ * Card for a Jean MCP `request_secret` call. The value goes only to
+ * `save_secret_request`, which writes an owner-only file; the group sends the
+ * file path to the chat as the next user message. The value stays in local state only.
+ * The file belongs to this tool call, so the card can show it and delete it.
+ */
+export function SecretRequestCard({
+  sessionId,
+  toolCallId,
+  request,
+  answered,
+  disabled,
+  onResolve,
+}: {
+  sessionId: string
+  toolCallId: string
+  request: SecretRequest
+  /** A user message already follows the request */
+  answered: boolean
+  disabled: boolean
+  /** The answer for the chat, or null when the user deleted the saved value */
+  onResolve: (toolCallId: string, text: string | null) => void
+}) {
+  const inputId = useId()
   const queryClient = useQueryClient()
-  const keyOf = (toolCallId: string) => [
-    'secret-request',
-    sessionId,
-    toolCallId,
-  ]
-  const statuses = useQueries({
-    queries: requests.map(({ toolCallId }) => ({
-      queryKey: keyOf(toolCallId),
-      queryFn: () =>
-        invoke<SavedSecret | null>('secret_request_status', {
-          sessionId,
-          toolCallId,
-        }),
-    })),
+  const queryKey = ['secret-request', sessionId, toolCallId]
+  const { data: saved } = useQuery({
+    queryKey,
+    queryFn: () =>
+      invoke<SavedSecret | null>('secret_request_status', {
+        sessionId,
+        toolCallId,
+      }),
   })
-  const [values, setValues] = useState<Record<string, string>>({})
+  const [secret, setSecret] = useState('')
   const [retention, setRetention] = useState<SecretRetention>('forever')
   const [submitting, setSubmitting] = useState(false)
   const [declined, setDeclined] = useState(false)
+  const [revealed, setRevealed] = useState(false)
   // Enter and click can both submit before a render
   const inFlight = useRef(false)
 
-  const savedOf = (index: number) => statuses[index]?.data ?? null
-  const pending = requests.filter((_, index) => !savedOf(index))
-  const showForm = pending.length > 0 && !answered && !declined
-  const blocked = disabled || submitting || !onSend
-  const hasValue = pending.some(item => values[item.toolCallId]?.trim())
+  // Also covers a value saved before a reload
+  useEffect(() => {
+    if (saved && !answered) {
+      onResolve(toolCallId, secretSavedMessage(request.label, saved))
+    }
+  }, [saved, answered, onResolve, toolCallId, request.label])
 
-  const forget = async ({ toolCallId, request }: SecretRequestItem) => {
-    const queryKey = keyOf(toolCallId)
+  const forget = async () => {
     try {
       await invoke('forget_secret_request', { sessionId, toolCallId })
       await queryClient.cancelQueries({ queryKey })
       queryClient.setQueryData(queryKey, null)
+      onResolve(toolCallId, null)
       toast.success(`Deleted "${request.label}"`)
     } catch (error) {
       toast.error(`Could not delete the secret: ${String(error)}`)
     }
   }
 
-  /** One message: the saved secrets, then the ones the user left out */
-  const send = () => {
-    const saved: { label: string; saved: SavedSecret }[] = []
-    const left: string[] = []
-    for (const { toolCallId, request } of requests) {
-      const secret = queryClient.getQueryData<SavedSecret | null>(
-        keyOf(toolCallId)
-      )
-      if (secret) saved.push({ label: request.label, saved: secret })
-      else left.push(request.label)
-    }
-    onSend?.(secretAnswerMessage(saved, left))
-    setDeclined(true)
+  if (saved) {
+    return (
+      <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <CheckIcon className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">
+          {request.label} · saved, {secretRetentionText(saved.retention)}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-6 px-2 text-xs"
+          onClick={() => void forget()}
+        >
+          Delete
+        </Button>
+      </div>
+    )
   }
+
+  if (answered || declined) {
+    const Icon = declined ? Minus : Lock
+    return (
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <span className="truncate">
+          {request.label} · {declined ? 'declined' : 'not saved'}
+        </span>
+      </div>
+    )
+  }
+
+  const blocked = disabled || submitting
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (blocked || inFlight.current || !hasValue) return
+    if (blocked || inFlight.current || !secret.trim()) return
     inFlight.current = true
     setSubmitting(true)
     try {
-      for (const { toolCallId, request } of pending) {
-        const secret = values[toolCallId] ?? ''
-        if (!secret.trim()) continue
-        const result = await invoke<SavedSecret>('save_secret_request', {
-          sessionId,
-          toolCallId,
-          label: request.label,
-          secret,
-          retention,
-        })
-        setValues(current => ({ ...current, [toolCallId]: '' }))
-        // A status fetch started before the save would overwrite the result
-        await queryClient.cancelQueries({ queryKey: keyOf(toolCallId) })
-        queryClient.setQueryData(keyOf(toolCallId), result)
-      }
-      send()
+      const result = await invoke<SavedSecret>('save_secret_request', {
+        sessionId,
+        toolCallId,
+        label: request.label,
+        secret,
+        retention,
+      })
+      setSecret('')
+      // A status fetch started before the save would overwrite the result
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData(queryKey, result)
     } catch (error) {
-      // Secrets saved before the error stay saved; a retry saves the rest
       toast.error(`Could not save the secret: ${String(error)}`)
     } finally {
       inFlight.current = false
@@ -148,50 +229,28 @@ export function SecretRequestCard({
 
   const decline = () => {
     if (blocked) return
-    setValues({})
-    send()
+    setSecret('')
+    setDeclined(true)
+    onResolve(toolCallId, secretDeclinedMessage(request.label))
   }
 
-  const rows = requests.flatMap((item, index) => {
-    const saved = savedOf(index)
-    if (saved) {
-      return [
-        <div
-          key={item.toolCallId}
-          className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
-        >
-          <CheckIcon className="size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">
-            {item.request.label} · saved, {secretRetentionText(saved.retention)}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="h-6 px-2 text-xs"
-            onClick={() => void forget(item)}
-          >
-            Delete
-          </Button>
-        </div>,
-      ]
-    }
-    if (showForm) return []
-    const Icon = declined ? Minus : Lock
-    return [
-      <div
-        key={item.toolCallId}
-        className="flex items-center gap-1.5 text-xs text-muted-foreground"
-      >
-        <Icon className="size-3.5 shrink-0" aria-hidden />
-        <span className="truncate">
-          {item.request.label} · {declined ? 'declined' : 'not saved'}
-        </span>
-      </div>,
-    ]
-  })
+  const masked = revealed ? '' : '[-webkit-text-security:disc]'
+  const revealButton = (
+    <Button
+      type="button"
+      size="icon"
+      variant="ghost"
+      className="size-8 shrink-0"
+      aria-label={revealed ? 'Hide the value' : 'Show the value'}
+      aria-pressed={revealed}
+      aria-controls={inputId}
+      onClick={() => setRevealed(value => !value)}
+    >
+      {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+    </Button>
+  )
 
-  const fieldProps = (item: SecretRequestItem) => ({
+  const fieldProps = {
     autoComplete: 'off',
     autoCorrect: 'off',
     autoCapitalize: 'off',
@@ -200,123 +259,107 @@ export function SecretRequestCard({
     'data-lpignore': 'true',
     'data-bwignore': true,
     placeholder:
-      item.request.placeholder ??
-      (item.request.multiline ? 'Paste the contents' : 'Paste the secret'),
-    value: values[item.toolCallId] ?? '',
+      request.placeholder ??
+      (request.multiline ? 'Paste the contents' : 'Paste the secret'),
+    value: secret,
     disabled: blocked,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      const value = event.currentTarget.value
-      setValues(current => ({ ...current, [item.toolCallId]: value }))
-    },
-  })
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      setSecret(event.currentTarget.value),
+  }
 
   return (
-    <>
-      {rows}
-      {showForm && (
-        <form
-          className="my-2 flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
-          onSubmit={save}
-          autoComplete="off"
-        >
-          {pending.map(item => {
-            const { request } = item
-            const inputId = `${baseId}-${item.toolCallId}`
-            return (
-              <div
-                key={item.toolCallId}
-                className="flex min-w-0 flex-col gap-3"
-              >
-                <div className="flex min-w-0 flex-col gap-1">
-                  <label htmlFor={inputId} className="text-sm font-medium">
-                    {request.label}
-                  </label>
-                  {request.reason && (
-                    <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
-                      {request.reason}
-                    </p>
-                  )}
-                </div>
-                {request.example && (
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      Example
-                    </span>
-                    <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs text-muted-foreground">
-                      {request.example}
-                    </pre>
-                  </div>
-                )}
-                {request.multiline ? (
-                  <Textarea
-                    id={inputId}
-                    className="max-h-64 min-h-28 w-full font-mono text-xs [-webkit-text-security:disc]"
-                    {...fieldProps(item)}
-                  />
-                ) : (
-                  <Input
-                    id={inputId}
-                    // A password field makes browsers offer to save a login
-                    type="text"
-                    className="min-w-0 [-webkit-text-security:disc]"
-                    {...fieldProps(item)}
-                  />
-                )}
-              </div>
-            )
-          })}
-          {pending.length > 1 && (
-            <p className="text-xs text-muted-foreground">
-              A field you leave blank counts as declined.
-            </p>
-          )}
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Keep</span>
-            <ToggleGroup
-              type="single"
-              value={retention}
-              onValueChange={value => {
-                if (value) setRetention(value as SecretRetention)
-              }}
-              aria-label="Keep the secret"
-              size="sm"
-              disabled={blocked}
-              className="gap-0.5 rounded-md bg-muted p-0.5"
-            >
-              {RETENTION_OPTIONS.map(option => (
-                <ToggleGroupItem
-                  key={option.value}
-                  value={option.value}
-                  className={TOGGLE_ITEM_CLASS}
-                >
-                  {option.label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
-              Kept out of chat, in a private file this agent&apos;s commands can
-              read. Delete it anytime, just ask in any chat.
-            </p>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={blocked}
-                onClick={decline}
-              >
-                Decline
-              </Button>
-              <Button type="submit" disabled={blocked || !hasValue}>
-                Save securely
-              </Button>
-            </div>
-          </div>
-        </form>
+    <form
+      className="my-2 flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
+      onSubmit={save}
+      autoComplete="off"
+    >
+      <div className="flex min-w-0 flex-col gap-1">
+        <label htmlFor={inputId} className="text-sm font-medium">
+          {request.label}
+        </label>
+        {request.reason && (
+          <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
+            {request.reason}
+          </p>
+        )}
+      </div>
+      {request.example && (
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Example</span>
+          <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs text-muted-foreground">
+            {request.example}
+          </pre>
+        </div>
       )}
-    </>
+      <div
+        className={
+          request.multiline
+            ? 'flex min-w-0 flex-col items-end gap-2'
+            : 'flex min-w-0 items-center gap-2'
+        }
+      >
+        {request.multiline ? (
+          <Textarea
+            id={inputId}
+            className={`max-h-64 min-h-28 w-full font-mono text-xs ${masked}`}
+            {...fieldProps}
+          />
+        ) : (
+          <Input
+            id={inputId}
+            // A password field makes browsers offer to save a login
+            type="text"
+            className={`min-w-0 flex-1 ${masked}`}
+            {...fieldProps}
+          />
+        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {revealButton}
+          <Button type="submit" disabled={blocked || !secret.trim()}>
+            Save securely
+          </Button>
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>Keep</span>
+        <ToggleGroup
+          type="single"
+          value={retention}
+          onValueChange={value => {
+            if (value) setRetention(value as SecretRetention)
+          }}
+          aria-label="Keep the secret"
+          size="sm"
+          disabled={blocked}
+          className="gap-0.5 rounded-md bg-muted p-0.5"
+        >
+          {RETENTION_OPTIONS.map(option => (
+            <ToggleGroupItem
+              key={option.value}
+              value={option.value}
+              className={TOGGLE_ITEM_CLASS}
+            >
+              {option.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+          Kept out of chat, in a private file this agent&apos;s commands can
+          read. Delete it anytime, just ask in any chat.
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={blocked}
+          onClick={decline}
+        >
+          Decline
+        </Button>
+      </div>
+    </form>
   )
 }

@@ -41,6 +41,8 @@ import { useKimiCliStatus } from '@/services/kimi-cli'
 import { useDevinCliStatus } from '@/services/devin-cli'
 import { useAntigravityCliStatus } from '@/services/antigravity-cli'
 import { useMuseCliStatus } from '@/services/muse-cli'
+import { useKiroCliStatus } from '@/services/kiro-cli'
+import { useCopilotCliStatus } from '@/services/copilot-cli'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 import {
@@ -52,8 +54,14 @@ import {
 import type { CliBackend } from '@/types/preferences'
 import { usePreferences } from '@/services/preferences'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useDisabledBackends } from '@/hooks/useInstalledBackends'
 import { resolveDefaultModelForBackend } from '@/lib/session-defaults'
 import { parseServerResourceKey } from '@/lib/server-resource'
+import { primeKeyboardForChatInput } from '@/lib/mobile-keyboard'
+import {
+  NATIVE_CLI_COMMANDS,
+  NATIVE_CLI_YOLO_ARGS,
+} from '@/lib/native-cli-session'
 import {
   NativeCliSessionsModal,
   type NativeCliSessionKind,
@@ -71,32 +79,9 @@ const BACKEND_ORDER: CliBackend[] = [
   'devin',
   'antigravity',
   'muse',
+  'kiro',
+  'copilot',
 ]
-
-const backendCommands: Record<CliBackend, string> = {
-  codex: 'codex',
-  claude: 'claude',
-  opencode: 'opencode',
-  cursor: 'cursor-agent',
-  pi: 'pi',
-  commandcode: 'commandcode',
-  grok: 'grok',
-  kimi: 'kimi',
-  devin: 'devin',
-  antigravity: 'antigravity',
-  muse: 'muse',
-}
-
-const YOLO_ARGS_BY_BACKEND: Partial<Record<CliBackend, string[]>> = {
-  claude: ['--permission-mode', 'bypassPermissions'],
-  codex: ['--dangerously-bypass-approvals-and-sandbox'],
-  cursor: ['--yolo', '--sandbox', 'disabled'],
-  grok: ['--always-approve', '--sandbox', 'off'],
-  kimi: ['--yolo'],
-  devin: ['--permission-mode', 'dangerous'],
-  antigravity: ['--approval-mode', 'yolo'],
-  muse: ['--yolo'],
-}
 
 export function NewSessionModeModal() {
   const target = useUIStore(state => state.newSessionModeTarget)
@@ -110,21 +95,29 @@ export function NewSessionModeModal() {
   const targetServerId = serverTarget
     ? (parseServerResourceKey(serverTarget.worktreeId)?.serverId ?? 'local')
     : 'local'
-  const statusOptions = { enabled: target !== null, serverId: targetServerId }
-  const claudeStatus = useClaudeCliStatus(statusOptions)
-  const codexStatus = useCodexCliStatus(statusOptions)
-  const opencodeStatus = useOpencodeCliStatus(statusOptions)
-  const cursorStatus = useCursorCliStatus(statusOptions)
-  const piStatus = usePiCliStatus(statusOptions)
-  const commandcodeStatus = useCommandCodeCliStatus({
-    enabled: target !== null,
+  const disabledBackends = useDisabledBackends(targetServerId)
+  // Backends turned off in Settings → Backends are not probed or offered.
+  const statusOptions = (backend: CliBackend) => ({
+    enabled: target !== null && !disabledBackends.has(backend),
     serverId: targetServerId,
   })
-  const grokStatus = useGrokCliStatus(statusOptions)
-  const kimiStatus = useKimiCliStatus(statusOptions)
-  const devinStatus = useDevinCliStatus(statusOptions)
-  const antigravityStatus = useAntigravityCliStatus(statusOptions)
-  const museStatus = useMuseCliStatus(statusOptions)
+  const claudeStatus = useClaudeCliStatus(statusOptions('claude'))
+  const codexStatus = useCodexCliStatus(statusOptions('codex'))
+  const opencodeStatus = useOpencodeCliStatus(statusOptions('opencode'))
+  const cursorStatus = useCursorCliStatus(statusOptions('cursor'))
+  const piStatus = usePiCliStatus(statusOptions('pi'))
+  const commandcodeStatus = useCommandCodeCliStatus(
+    statusOptions('commandcode')
+  )
+  const grokStatus = useGrokCliStatus(statusOptions('grok'))
+  const kimiStatus = useKimiCliStatus(statusOptions('kimi'))
+  const devinStatus = useDevinCliStatus(statusOptions('devin'))
+  const antigravityStatus = useAntigravityCliStatus(
+    statusOptions('antigravity')
+  )
+  const museStatus = useMuseCliStatus(statusOptions('muse'))
+  const kiroStatus = useKiroCliStatus(statusOptions('kiro'))
+  const copilotStatus = useCopilotCliStatus(statusOptions('copilot'))
   const { data: preferences } = usePreferences(targetServerId)
   const [nativePickerKind, setNativePickerKind] =
     useState<NativeCliSessionKind | null>(null)
@@ -185,6 +178,14 @@ export function NewSessionModeModal() {
         installed: museStatus.data?.installed,
         path: museStatus.data?.path,
       },
+      kiro: {
+        installed: kiroStatus.data?.installed,
+        path: kiroStatus.data?.path,
+      },
+      copilot: {
+        installed: copilotStatus.data?.installed,
+        path: copilotStatus.data?.path,
+      },
     }
 
     return BACKEND_ORDER.map((backend, index) => {
@@ -193,10 +194,13 @@ export function NewSessionModeModal() {
         backend,
         shortcut: String(index + 2),
         installed: Boolean(status.installed),
-        command: status.path ?? backendCommands[backend],
+        command: status.path ?? NATIVE_CLI_COMMANDS[backend],
       }
-    }).filter(choice => choice.installed)
+    }).filter(
+      choice => choice.installed && !disabledBackends.has(choice.backend)
+    )
   }, [
+    disabledBackends,
     claudeStatus.data?.installed,
     claudeStatus.data?.path,
     codexStatus.data?.installed,
@@ -215,6 +219,10 @@ export function NewSessionModeModal() {
     antigravityStatus.data?.path,
     museStatus.data?.installed,
     museStatus.data?.path,
+    kiroStatus.data?.installed,
+    kiroStatus.data?.path,
+    copilotStatus.data?.installed,
+    copilotStatus.data?.path,
     opencodeStatus.data?.installed,
     opencodeStatus.data?.path,
     piStatus.data?.installed,
@@ -232,7 +240,9 @@ export function NewSessionModeModal() {
     kimiStatus.isLoading ||
     antigravityStatus.isLoading ||
     museStatus.isLoading ||
-    devinStatus.isLoading
+    devinStatus.isLoading ||
+    kiroStatus.isLoading ||
+    copilotStatus.isLoading
 
   const nativePickerCommand = useMemo(() => {
     if (nativePickerKind === null || nativePickerKind === 'terminal') {
@@ -241,7 +251,7 @@ export function NewSessionModeModal() {
     return (
       installedBackendChoices.find(
         choice => choice.backend === nativePickerKind
-      )?.command ?? backendCommands[nativePickerKind]
+      )?.command ?? NATIVE_CLI_COMMANDS[nativePickerKind]
     )
   }, [installedBackendChoices, nativePickerKind])
 
@@ -268,6 +278,8 @@ export function NewSessionModeModal() {
   const chooseChat = useCallback(() => {
     if (!target) return
     const { worktreeId, worktreePath } = target
+    // In the tap, so iOS opens the keyboard for the new session's input.
+    if (isMobile) primeKeyboardForChatInput()
     close()
     createSession.mutate(
       { worktreeId, worktreePath },
@@ -315,7 +327,7 @@ export function NewSessionModeModal() {
         },
       }
     )
-  }, [close, createSession, openSessionModal, preferences, target])
+  }, [close, createSession, isMobile, openSessionModal, preferences, target])
 
   const choosePlainTerminal = useCallback(() => {
     setNativePickerInitialCommandArgs([])
@@ -329,7 +341,7 @@ export function NewSessionModeModal() {
   }, [])
 
   const chooseBackendTerminalYolo = useCallback((backend: CliBackend) => {
-    const yoloArgs = YOLO_ARGS_BY_BACKEND[backend]
+    const yoloArgs = NATIVE_CLI_YOLO_ARGS[backend]
     if (!yoloArgs) return
     setNativePickerInitialCommandArgs(yoloArgs)
     setNativePickerKind(backend)
@@ -497,7 +509,7 @@ export function NewSessionModeModal() {
                   installedBackendChoices.map(choice => {
                     const Icon = getBackendIcon(choice.backend)
                     const label = getBackendLabel(choice.backend)
-                    const yoloArgs = YOLO_ARGS_BY_BACKEND[choice.backend]
+                    const yoloArgs = NATIVE_CLI_YOLO_ARGS[choice.backend]
                     return (
                       <NativeBackendChoice
                         key={choice.backend}
@@ -569,7 +581,7 @@ function MobileBackendActions({
   onYolo: () => void
 }) {
   const label = getBackendLabel(backend)
-  const yoloAvailable = Boolean(YOLO_ARGS_BY_BACKEND[backend])
+  const yoloAvailable = Boolean(NATIVE_CLI_YOLO_ARGS[backend])
 
   return (
     <>
@@ -728,7 +740,7 @@ function NativeBackendChoice({
             </TooltipContent>
           </Tooltip>
         )}
-        <Kbd className="h-7 min-w-7 shrink-0 text-2xs">{shortcut}</Kbd>
+        <Kbd className="shrink-0">{shortcut}</Kbd>
       </span>
     </div>
   )

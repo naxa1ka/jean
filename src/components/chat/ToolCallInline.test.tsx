@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@/test/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import { extractJeanMcpBareToolName } from './tool-call-utils'
 import {
-  extractJeanMcpBareToolName,
   formatJeanMcpToolLabel,
   isJeanMcpToolName,
   normalizeToolCallForDisplay,
@@ -1019,8 +1019,8 @@ describe('StackedGroup', () => {
     expect(fileDetail).not.toHaveClass('font-mono')
     expect(fileDetail).toHaveClass('font-sans')
     expect(grepDetail).toHaveClass('font-sans')
-    expect(fileDetail.className).toContain('text-[0.625rem]')
-    expect(grepDetail.className).toContain('text-[0.625rem]')
+    expect(fileDetail.className).toContain('text-[length:calc(var(--chat-font-size)*0.625)]')
+    expect(grepDetail.className).toContain('text-[length:calc(var(--chat-font-size)*0.625)]')
     expect(fileDetail.closest('.tool-call-row')).toHaveClass('select-none')
   })
 

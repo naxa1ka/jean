@@ -15,6 +15,7 @@ import { cancelChatMessage } from '@/services/chat'
 import { logger } from '@/lib/logger'
 import type { ContentBlock, QueuedMessage, Session } from '@/types/chat'
 import type { DiffRequest } from '@/types/git-diff'
+import { takeChatInputFocusRequest } from '@/lib/mobile-keyboard'
 
 interface UseChatWindowEventsParams {
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -23,7 +24,6 @@ interface UseChatWindowEventsParams {
   activeWorktreePath: string | null | undefined
   isModal: boolean
   /** False in agent chats: Shift+Tab does not toggle Plan mode */
-  allowPlanMode: boolean
   session: Session | null | undefined
   // Git diff
   gitStatus: { base_branch?: string; base_remote?: string } | null | undefined
@@ -72,7 +72,6 @@ export function useChatWindowEvents({
   activeWorktreeId,
   activeWorktreePath,
   isModal,
-  allowPlanMode,
   session,
   gitStatus,
   setDiffRequest,
@@ -102,9 +101,10 @@ export function useChatWindowEvents({
     inputRef.current?.focus()
   }, [inputRef])
 
-  // Focus input on mount, session change, or worktree change (skip on mobile to avoid keyboard popup)
+  // Focus input on mount, session change, or worktree change. On mobile,
+  // only after a new-session tap asked for it: focus opens the keyboard.
   useEffect(() => {
-    if (!isMobile) {
+    if (!isMobile || takeChatInputFocusRequest()) {
       focusChatInput()
     }
   }, [activeSessionId, activeWorktreeId, focusChatInput, isMobile])
@@ -191,7 +191,7 @@ export function useChatWindowEvents({
 
   // SHIFT+TAB: Toggle Plan mode (only dispatched while the composer is focused)
   useEffect(() => {
-    if (!activeSessionId || !allowPlanMode) return
+    if (!activeSessionId) return
     const handler = () => {
       const store = useChatStore.getState()
       store.cycleExecutionMode(activeSessionId)
@@ -217,7 +217,7 @@ export function useChatWindowEvents({
     }
     window.addEventListener('cycle-execution-mode', handler)
     return () => window.removeEventListener('cycle-execution-mode', handler)
-  }, [activeSessionId, activeWorktreeId, activeWorktreePath, allowPlanMode])
+  }, [activeSessionId, activeWorktreeId, activeWorktreePath])
 
   // CMD+G: Open git diff (also handles button clicks that dispatch with detail.type)
   useEffect(() => {

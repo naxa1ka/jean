@@ -4,12 +4,14 @@ import {
   getRemoteConnections,
   LOCAL_CONNECTION_ID,
 } from './remote-connections'
+import { hasNativeBridge } from './native-bridge'
+import { hasLocalMachine, isJeanMobileShell } from './mobile-shell'
 
 /**
  * Environment detection utilities.
  *
- * - isNativeApp(): true only when running inside the Tauri desktop shell
- * - hasBackend(): true while Tauri IPC or the browser WebSocket is connected
+ * - isNativeApp(): true only when running inside the MyGo desktop shell
+ * - hasBackend(): true while the native bridge or the browser WebSocket is connected
  * - hasBackendTransport(): true when a backend transport is configured, even
  *   while the browser WebSocket is still opening
  *
@@ -20,13 +22,16 @@ import {
  * terminal open actions (local desktop, WSL headless, or --allow-native-open).
  */
 
-/** Running inside the native Tauri desktop app with usable IPC.
- * Some mobile/web shells can expose a partial `__TAURI_INTERNALS__` object
- * without `invoke`; those must use the WebSocket transport instead. */
-export const isNativeApp = (): boolean =>
-  typeof window !== 'undefined' &&
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  typeof (window as any).__TAURI_INTERNALS__?.invoke === 'function'
+/** Running inside the native MyGo desktop app with a usable bridge. */
+export const isNativeApp = (): boolean => hasNativeBridge()
+
+/**
+ * The desktop app's window: title bar and window buttons, menus, zoom, quit
+ * guard, desktop CSS. The phone app (mobile/) runs the native frontend too,
+ * but fills a phone's screen and has none of these.
+ */
+export const isDesktopWindow = (): boolean =>
+  isNativeApp() && !isJeanMobileShell()
 
 /** Whether backend operations target this desktop app's local Jean core. */
 export const isLocalBackend = (): boolean =>
@@ -68,7 +73,7 @@ export const isNativeOpenAllowed = (): boolean => _nativeOpenAllowed
 
 /** Show Open in editor/finder/terminal when the backend host can launch them. */
 export const canOpenNativeApps = (): boolean =>
-  isLocalBackend() || _nativeOpenAllowed
+  (isLocalBackend() && hasLocalMachine()) || _nativeOpenAllowed
 
 /**
  * Native desktop shell connected to a remote Jean can open remote paths in the
@@ -94,11 +99,18 @@ export const canOpenInEditor = (): boolean =>
 export const canOpenInTerminal = (): boolean =>
   canOpenNativeApps() || canOpenRemoteTerminalLocally()
 
+/**
+ * The Browser tab needs the desktop shell's native web view. Jean's phone app
+ * and web access have none, and server projects cannot use it.
+ */
+export const canShowBrowserPane = (isServerProject = false): boolean =>
+  isNativeApp() && hasLocalMachine() && !isServerProject
+
 /** A file manager can only browse paths owned by the local desktop backend. */
 export const canOpenInFinder = (serverId?: string): boolean =>
-  isLocalBackend() && (!serverId || serverId === 'local')
+  isLocalBackend() && hasLocalMachine() && (!serverId || serverId === 'local')
 
-/** A backend is available (either Tauri IPC, WebSocket connection, or E2E mock). */
+/** A backend is available (native bridge, WebSocket connection, or E2E mock). */
 export const hasBackend = (): boolean => {
   if (isLocalBackend()) return true
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

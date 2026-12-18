@@ -15,13 +15,11 @@ describe('client view state store bridge', () => {
       expandedProjectIds: new Set(),
       expandedFolderIds: new Set(),
       expandedWorktreeIds: new Set(),
-      collapsedWorktreeGroupKeys: new Set(),
       projectAccessTimestamps: {},
       dashboardWorktreeCollapseOverrides: {},
       projectCanvasSettings: {},
       projectCanvasActiveFilters: {},
       sidebarServerFilter: null,
-      sidebarActiveTab: 'projects',
       pinnedRecentSessionIds: [],
     })
   })
@@ -51,38 +49,6 @@ describe('client view state store bridge', () => {
     expect(scoped.browser_modal_open).toEqual({ 'remote-1:worktree': true })
   })
 
-  it('leaves collapsed worktree group keys unscoped in the legacy migration', () => {
-    const scoped = scopeClientViewStateResources(
-      {
-        ...defaultClientViewState,
-        collapsed_worktree_group_keys: ['group-uuid', 'project'],
-      },
-      'remote-1'
-    )
-    expect(scoped.collapsed_worktree_group_keys).toEqual([
-      'group-uuid',
-      'project',
-    ])
-  })
-
-  it('captures and restores collapsed worktree groups', () => {
-    useProjectsStore.setState({
-      collapsedWorktreeGroupKeys: new Set(['group-1', 'server:project']),
-    })
-    const captured = captureClientViewState()
-    expect(captured.collapsed_worktree_group_keys).toEqual([
-      'group-1',
-      'server:project',
-    ])
-    useProjectsStore.setState({ collapsedWorktreeGroupKeys: new Set() })
-
-    applyClientViewState(captured)
-
-    expect(useProjectsStore.getState().collapsedWorktreeGroupKeys).toEqual(
-      new Set(['group-1', 'server:project'])
-    )
-  })
-
   it('captures and restores scoped client display state', () => {
     useProjectsStore.setState({
       expandedProjectIds: new Set(['server:project']),
@@ -90,15 +56,16 @@ describe('client view state store bridge', () => {
       projectAccessTimestamps: { 'server:project': 123 },
       projectCanvasActiveFilters: { 'server:project': 'manual' },
       sidebarServerFilter: 'server',
-      sidebarActiveTab: 'recent',
+      sidebarDensity: 'detailed',
+      recentViewOptions: {
+        showSnoozed: false,
+        showStatusText: false,
+      },
       pinnedRecentSessionIds: ['server:session'],
     })
     useUIStore.setState({
       rightSidebarVisible: true,
       zenMode: true,
-      railSection: 'agents',
-      selectedAgentId: 'reviewer',
-      agentsServerFilter: 'server',
     })
     useTerminalStore.setState({
       terminalVisibleByWorktree: { 'server:worktree': true },
@@ -109,23 +76,20 @@ describe('client view state store bridge', () => {
       expandedWorktreeIds: new Set(),
       projectCanvasActiveFilters: {},
       sidebarServerFilter: null,
-      sidebarActiveTab: 'projects',
+      sidebarDensity: 'compact',
+      recentViewOptions: {
+        showSnoozed: true,
+        showStatusText: true,
+      },
       pinnedRecentSessionIds: ['server:authoritative-session'],
     })
     useUIStore.setState({
       rightSidebarVisible: false,
       zenMode: false,
-      railSection: 'workspace',
-      selectedAgentId: 'jean',
-      agentsServerFilter: 'all',
     })
     useTerminalStore.setState({ terminalVisibleByWorktree: {} })
 
     applyClientViewState(captured)
-
-    expect(useUIStore.getState().railSection).toBe('agents')
-    expect(useUIStore.getState().selectedAgentId).toBe('reviewer')
-    expect(useUIStore.getState().agentsServerFilter).toBe('server')
 
     expect(useProjectsStore.getState().expandedProjectIds).toEqual(
       new Set(['server:project'])
@@ -137,7 +101,11 @@ describe('client view state store bridge', () => {
       'server:project': 'manual',
     })
     expect(useProjectsStore.getState().sidebarServerFilter).toBe('server')
-    expect(useProjectsStore.getState().sidebarActiveTab).toBe('recent')
+    expect(useProjectsStore.getState().sidebarDensity).toBe('detailed')
+    expect(useProjectsStore.getState().recentViewOptions).toEqual({
+      showSnoozed: false,
+      showStatusText: false,
+    })
     expect(useProjectsStore.getState().pinnedRecentSessionIds).toEqual([
       'server:authoritative-session',
     ])
@@ -145,6 +113,24 @@ describe('client view state store bridge', () => {
     expect(useUIStore.getState().zenMode).toBe(true)
     expect(useTerminalStore.getState().terminalVisibleByWorktree).toEqual({
       'server:worktree': true,
+    })
+  })
+})
+
+describe('sidebar section collapse state', () => {
+  it('saves and restores collapsed sidebar sections', () => {
+    useProjectsStore.setState({ sidebarSectionCollapsed: {} })
+    const { setSidebarSectionCollapsed } = useProjectsStore.getState()
+    setSidebarSectionCollapsed('folders', true)
+    setSidebarSectionCollapsed('snoozed', false)
+
+    const saved = captureClientViewState()
+    useProjectsStore.setState({ sidebarSectionCollapsed: {} })
+    applyClientViewState(saved)
+
+    expect(useProjectsStore.getState().sidebarSectionCollapsed).toEqual({
+      folders: true,
+      snoozed: false,
     })
   })
 })

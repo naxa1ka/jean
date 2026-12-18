@@ -123,6 +123,76 @@ versions are migrated lazily by the count command. This keeps the normal badge
 path from deserializing every session's run history while preserving the full
 session query for the popover.
 
+### Lazy views and modals
+
+Modals, views, and large surfaces load with `lazyWithPreload`
+(`src/lib/lazy-preload.ts`) and are fetched when the app is idle with
+`preloadWhenIdle`. A lazy chunk renders only after all of its static imports
+have loaded, so a view must not statically import a surface that it only
+shows on request. `ProjectCanvasView` imports `SessionChatModal` lazily (it
+holds the whole chat window), and `ChatWindow` imports the terminal surfaces
+(xterm) lazily. Before this, the canvas waited for about 3 MB of JS. To get
+such a surface early, request it right after the view's own import (see
+`MainWindowContent`), not before it.
+
+Icons that only lazy code uses go into one lazy `icons` chunk
+(`manualChunks` in `vite.config.ts`). Without it, Rollup makes a tiny shared
+chunk per icon group, and a lazy view waits for dozens of requests (about 40%
+of its chunks). `findBootIcons` keeps the icons that boot code imports by name
+in the entry. If boot starts to load the `icons` chunk, the build warns
+(`jean-icons-chunk-check`). Then find the import that `findBootIcons` misses.
+
+### Session history loads
+
+`get_session` and `load_older_session_messages` rebuild chat history from run
+logs (`store.LoadSessionMessagesWindow`). A long session holds hundreds of MB
+of JSONL, and every run end, reconnect, and other-client refresh loads the
+full history again. Three rules keep this cheap:
+
+- Do not decode lines that history does not use. The Claude parser skips
+  `stream_event` lines before the JSON decode (they are most lines of a run).
+- Parse a finished run once. `parsedRuns` (`internal/chat/store/runcache.go`)
+  is an in-memory LRU of parsed assistant messages, keyed by log path and
+  checked against the log's size and modification time and the run entry.
+  Unfinished runs are always parsed. A parser must stay a pure function of
+  the log lines and the run entry, or the cache serves stale history.
+- Encode nested model types in one pass. A type in `internal/chat/model`
+  that needs custom encoding implements `MarshalJSONTo(*jsontext.Encoder)`
+  and writes through `marshalTo`, not `MarshalJSON`. The bytes that a
+  `MarshalJSON` method returns are validated and copied again by every
+  enclosing level, which made a session encode about 3x slower.
+
+`BenchmarkRealSessionLoad` (`internal/chat/store/real_data_bench_test.go`)
+measures these paths on copies of real sessions.
+
+The client also keeps the bytes small, because a phone gets them over one
+WebSocket. A long autonomous run can hold thousands of tool calls, and one
+session measured 39 MB:
+
+- A session opens with its latest run only. Older runs load 10 at a time
+  when the view comes within 800 px of the top, or when the loaded runs do
+  not fill the view (`useLoadOlderRuns`, `loadOlderSessionRuns`). A "Load
+  earlier messages" button at the top does the same. Chat search finds only
+  the loaded runs.
+- A cached session never loads its full history again. `loadSession`
+  (`src/services/chat.ts`) loads the newest run (`limit: 1`, then 10) and
+  `mergeSessionTail` (`src/services/session-tail.ts`) puts it in place of the
+  cached copy of that run, matched by the run's prompt id. The full history
+  loads only when the cache misses more runs than the longest tail. The
+  reconnect resync uses the same merge and does not refetch a session that
+  it merged.
+- The app sends `previewToolOutputs: true`. Long outputs of tools that only
+  show text (Bash, Read, Grep, Glob, WebFetch, `mcp__*`) then come as a short
+  head and tail with `full_output_length`. `ToolOutputText` loads the rest
+  with `get_tool_call_output` when the user asks for it. Tools whose output
+  the client parses (agent reports, questions, file changes) always come in
+  full. MCP clients (`read_session_messages`) get full outputs.
+- A running turn sends the same previews: `Events.ToolResult` cuts the
+  `chat:tool_result` output and sets `full_output_length`. It finds the tool
+  name in the live reply (`store.LiveToolCall`), which also keeps the full
+  output for `get_tool_call_output` until the run log has it. A run with no
+  live reply (a run recovered after a restart) sends full outputs.
+
 ### Git-status polling and cache writes
 
 `get_branch_status` runs several Git subprocesses and must not be launched more
@@ -139,13 +209,14 @@ events. Bootstrap events carry a cache-persisted marker so they do not trigger
 a second frontend write, preventing stable polling from causing React
 notifications and disk writes.
 
-Non-active worktrees are refreshed by sweeps in `background_tasks/mod.rs`.
+Non-active worktrees are refreshed by sweeps in `internal/background/manager.go`.
 Every 2 minutes the git status sweep refreshes every listed worktree, with 4
 workers. Every 5 minutes the PR sweep refreshes every listed PR, with 2 workers,
-through the GitHub quota guard. Each sweep runs on its own thread behind an
+through the GitHub quota guard. Each sweep runs on its own goroutine behind an
 in-flight flag, so it never delays active-worktree polling or overlaps its
-previous run. Both sweeps and `fetch_worktrees_status` share
-`for_each_bounded`, which caps concurrent workers to keep fd usage flat.
+previous run. Both sweeps use `forEachBounded`, and `fetch_worktrees_status`
+(`internal/projects/gitstatus.go`) uses its own worker cap. Both caps keep fd
+usage flat.
 
 Polling pauses only when every UI client has blurred. Focus and the selected
 (active) worktree are tracked per client (`UiClient`): the native window and
@@ -175,13 +246,23 @@ not recreated as a blank terminal. Keep renderer scrollback bounded with
 `TERMINAL_SCROLLBACK_LINES` so output-heavy shells do not grow their
 browser-side buffers indefinitely.
 
-### Canvas viewport containment
+### Canvas rows: no `content-visibility`
 
-Project canvas sections use `content-visibility: auto` with an intrinsic size.
-This lets the browser skip layout and paint work for worktrees far outside the
-viewport while keeping their DOM nodes available for drag-and-drop and keyboard
-navigation. It is a low-risk intermediate optimization until full variable-row
-virtualization can account for the canvas's reorder and selection behavior.
+Do not put `content-visibility: auto` on project canvas rows. WebKit (iOS
+Safari, macOS WKWebView) sometimes does not paint a skipped row again when it
+comes back into view, for example after the worktree modal closes. The row then
+shows as an empty gap. See https://bugs.webkit.org/show_bug.cgi?id=264989 and
+https://bugs.webkit.org/show_bug.cgi?id=281570.
+
+### Mobile title bar: own compositing layer
+
+On mobile, the title bar is in the layout flow with an opaque background, not
+an absolute overlay above the content, and it has `will-change: transform`.
+iOS WebKit can stop painting an overlay above the scrolling worktree list (or
+only its SVG icons), until the bar re-renders. Keep the bar's content stable
+too: the Details button always shows on the mobile worktree list (with MCP
+Servers in its menu), so it does not come and go when CLI status queries
+refetch.
 
 Canvas session-card derivation is cached by immutable session object and
 session-specific live-state entries. An update for one session therefore does
