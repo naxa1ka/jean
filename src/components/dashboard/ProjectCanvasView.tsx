@@ -30,7 +30,11 @@ import {
   useState,
   Suspense,
 } from 'react'
-import { useQueries, useQueryClient } from '@tanstack/react-query'
+import {
+  useIsMutating,
+  useQueries,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
 import { requestImportExistingWorktree } from '@/lib/import-existing-worktree'
 import { cn } from '@/lib/utils'
@@ -246,18 +250,21 @@ import {
   DRAG_SCOPE_CANVAS_WORKTREE_LIST,
   UNGROUPED_GROUP_ID,
   isWorktreeDragData,
+  isWorktreeGroupDragData,
 } from '@/lib/drag-and-drop/types'
+import {
+  resolveWorktreeGroupDrop,
+  type WorktreeGroupDropSource,
+} from '@/lib/drag-and-drop/worktree-group-drop'
 import { reorderWithClosestEdge } from '@/lib/drag-and-drop/reorder'
 import { announceDrag } from '@/lib/drag-and-drop/live-region'
 import { DropIndicator } from '@/components/drag-and-drop/DropIndicator'
 import {
   applyWorktreeDropSnapshot,
   emptyWorktreeDropSnapshot,
-  getSnapshotFromWorktreeDropTarget,
-  getSnapshotFromWorktreeElement,
-  getWorktreeDropTargetForScope,
-  getWorktreeElementFromEventTarget,
-  getWorktreeElementFromPoint,
+  getSnapshotFromWorktreeListElement,
+  getWorktreeListDropSnapshot,
+  getWorktreeListElement,
   type WorktreeDropSnapshot,
   type WorktreeReorderDragState,
 } from '@/lib/drag-and-drop/worktree-reorder-ux'
@@ -265,9 +272,18 @@ import { openCanvasConflictResolution } from './conflict-resolution-navigation'
 import { getCanvasDiffRequest } from './canvas-diff-request'
 import { resolveModalWorktreeSnapshot } from './modal-worktree-snapshot'
 import { useCanvasServerMembers } from './useCanvasServerMembers'
-import { effectiveGroupId, moveToGroupEndOrder } from '@/lib/worktree-groups'
+import {
+  effectiveGroupId,
+  moveToGroupEndOrder,
+  persistedWorktreeOrder,
+  worktreeGroupCollapseKey,
+} from '@/lib/worktree-groups'
 import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
-import { useMoveWorktreeToGroup } from '@/services/projects'
+import {
+  useMoveWorktreeToGroup,
+  useReorderWorktreeGroups,
+  WORKTREE_GROUP_MUTATION_KEY,
+} from '@/services/projects'
 import { CanvasWorktreeGroupHeader } from './CanvasWorktreeGroupHeader'
 import {
   buildCanvasGroupedList,
@@ -362,7 +378,22 @@ function canManuallyReorderWorktree(worktree: Worktree): boolean {
   )
 }
 
-type CanvasWorktreeDragState = WorktreeReorderDragState
+type CanvasDraggingKind = WorktreeGroupDropSource['kind']
+
+interface CanvasWorktreeDragState extends WorktreeReorderDragState {
+  draggingKind: CanvasDraggingKind
+}
+
+const IDLE_CANVAS_DRAG_STATE: CanvasWorktreeDragState = {
+  draggingId: null,
+  draggingKind: 'worktree',
+  targetId: null,
+  closestEdge: null,
+}
+
+function sameIds(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
 
 function SortableCanvasWorktreeSection({
   section,
@@ -371,15 +402,18 @@ function SortableCanvasWorktreeSection({
   isDragging,
   closestEdge,
   projectId,
+  canDropRow,
   children,
 }: {
   section: WorktreeSection
-  /** Rows can only be dropped on rows of the same group. */
+  /** Rows can only be dropped on rows of the same group (no `canDropRow`). */
   group: string
   disabled: boolean
   isDragging: boolean
   closestEdge: Edge | null
   projectId: string
+  /** Grouped canvas, stable: whether the dragged row may drop here. */
+  canDropRow?: (sourceId: string, targetId: string) => boolean
   children: React.ReactNode
 }) {
   const elementRef = useRef<HTMLDivElement | null>(null)
@@ -399,7 +433,9 @@ function SortableCanvasWorktreeSection({
             source.data.projectId === projectId &&
             source.data.scope === DRAG_SCOPE_CANVAS_WORKTREE_LIST &&
             source.data.worktreeId !== section.worktree.id &&
-            source.data.group === group
+            (canDropRow
+              ? canDropRow(source.data.worktreeId, section.worktree.id)
+              : source.data.group === group)
           )
         },
         getData: ({ input, element }) => {
@@ -439,7 +475,7 @@ function SortableCanvasWorktreeSection({
     }
 
     return combine(...cleanupFns)
-  }, [disabled, projectId, group, section.worktree.id])
+  }, [canDropRow, disabled, projectId, group, section.worktree.id])
 
   return (
     <div
@@ -1346,11 +1382,7 @@ export function ProjectCanvasView({
     [canvasDraggableIds]
   )
   const [canvasDragState, setCanvasDragState] =
-    useState<CanvasWorktreeDragState>({
-      draggingId: null,
-      targetId: null,
-      closestEdge: null,
-    })
+    useState<CanvasWorktreeDragState>(IDLE_CANVAS_DRAG_STATE)
   const latestCanvasDropTargetRef = useRef<WorktreeDropSnapshot>(
     emptyWorktreeDropSnapshot
   )
@@ -1359,15 +1391,6 @@ export function ProjectCanvasView({
   useEffect(() => {
     canvasDragStateRef.current = canvasDragState
   }, [canvasDragState])
-
-  const getCanvasWorktreeDropTarget = useCallback(
-    (dropTargets: { data: Record<string | symbol, unknown> }[]) =>
-      getWorktreeDropTargetForScope(
-        dropTargets,
-        DRAG_SCOPE_CANVAS_WORKTREE_LIST
-      ),
-    []
-  )
 
   const reorderCanvasFromDrop = useCallback(
     (activeId: string, overId: string, closestEdge: Edge | null) => {
@@ -1420,161 +1443,334 @@ export function ProjectCanvasView({
     ]
   )
 
-  const nativeCanvasDropHandledRef = useRef(false)
+  // Grouped canvas: drops go through the shared resolver against the
+  // persisted order (base session and rows of collapsed groups included).
+  // Grouping and the state sort are derived and must not leak into it.
+  const isWorktreeGroupMutating =
+    useIsMutating({ mutationKey: WORKTREE_GROUP_MUTATION_KEY }) > 0
+  const reorderWorktreeGroups = useReorderWorktreeGroups()
+  const canvasDragDisabled =
+    !canvasReorderEnabled ||
+    reorderWorktrees.isPending ||
+    isWorktreeGroupMutating
+  const canvasFullOrderedIds = useMemo(
+    () =>
+      userGroupsActive
+        ? persistedWorktreeOrder(
+            worktrees.filter(wt => wt.project_id === projectId)
+          )
+        : [],
+    [userGroupsActive, worktrees, projectId]
+  )
+  const canvasSourceFor = useCallback(
+    (kind: CanvasDraggingKind, id: string): WorktreeGroupDropSource =>
+      kind === 'group'
+        ? { kind, projectId, groupId: id }
+        : { kind, projectId, worktreeId: id },
+    [projectId]
+  )
+  const resolveCanvasDrop = useCallback(
+    (source: WorktreeGroupDropSource, snapshot: WorktreeDropSnapshot) => {
+      if (!userGroupsActive || !snapshot.targetId) return null
+      return resolveWorktreeGroupDrop({
+        projectId,
+        fullOrderedIds: canvasFullOrderedIds,
+        worktreesById: worktreeById,
+        groups: canvasGroups,
+        rowStateById: canvasRowStateById,
+        source,
+        target:
+          snapshot.kind === 'header'
+            ? {
+                kind: 'header',
+                projectId,
+                groupId: snapshot.groupId ?? snapshot.targetId,
+                edge: snapshot.closestEdge,
+              }
+            : {
+                kind: 'row',
+                projectId,
+                worktreeId: snapshot.targetId,
+                edge: snapshot.closestEdge,
+              },
+      })
+    },
+    [
+      canvasFullOrderedIds,
+      canvasGroups,
+      canvasRowStateById,
+      projectId,
+      userGroupsActive,
+      worktreeById,
+    ]
+  )
+  // Read through a ref so row / header callbacks stay stable and drop
+  // targets do not re-register.
+  const resolveCanvasDropRef = useLatestRef(resolveCanvasDrop)
+  const userGroupsActiveRef = useLatestRef(userGroupsActive)
+
+  // pdnd source data of this canvas list -> source (null = not ours).
+  // Group drags exist only on a grouped canvas.
+  const canvasSourceFromData = useCallback(
+    (data: Record<string, unknown>): WorktreeGroupDropSource | null => {
+      if (
+        data.projectId !== projectId ||
+        data.scope !== DRAG_SCOPE_CANVAS_WORKTREE_LIST
+      ) {
+        return null
+      }
+      if (isWorktreeDragData(data)) {
+        return canvasSourceFor('worktree', data.worktreeId)
+      }
+      if (isWorktreeGroupDragData(data) && userGroupsActiveRef.current) {
+        return canvasSourceFor('group', data.groupId)
+      }
+      return null
+    },
+    [canvasSourceFor, projectId, userGroupsActiveRef]
+  )
+  const canDropOnCanvasRow = useCallback(
+    (sourceId: string, targetId: string) =>
+      resolveCanvasDropRef.current(canvasSourceFor('worktree', sourceId), {
+        targetId,
+        closestEdge: 'top',
+      }) !== null,
+    [canvasSourceFor, resolveCanvasDropRef]
+  )
+  const canDropOnCanvasHeader = useCallback(
+    (sourceData: Record<string, unknown>, groupId: string) => {
+      const source = canvasSourceFromData(sourceData)
+      return (
+        source !== null &&
+        resolveCanvasDropRef.current(source, {
+          targetId: groupId,
+          closestEdge: 'top',
+          kind: 'header',
+          groupId,
+        }) !== null
+      )
+    },
+    [canvasSourceFromData, resolveCanvasDropRef]
+  )
+
+  /** One drop, from pdnd, the native fallback or the keyboard. */
+  const commitCanvasDrop = useCallback(
+    (source: WorktreeGroupDropSource, snapshot: WorktreeDropSnapshot) => {
+      if (!canvasReorderEnabled || !snapshot.targetId) return
+      if (!userGroupsActive) {
+        // Upstream canvas: reorder inside one state group.
+        if (source.kind !== 'worktree' || snapshot.kind === 'header') return
+        reorderCanvasFromDrop(
+          source.worktreeId,
+          snapshot.targetId,
+          snapshot.closestEdge
+        )
+        return
+      }
+      const result = resolveCanvasDrop(source, snapshot)
+      if (!result) {
+        announceDrag('Drop cancelled')
+        return
+      }
+      const switchToManualSort = worktreeSortMode !== 'manual'
+      if (result.kind === 'reorderGroups') {
+        reorderWorktreeGroups.mutate({ projectId, groupIds: result.groupIds })
+        announceDrag('Group reordered')
+        return
+      }
+      if (source.kind !== 'worktree') return
+      if (result.kind === 'reorder') {
+        if (sameIds(result.worktreeIds, canvasFullOrderedIds)) return
+        reorderWorktrees.mutate({
+          projectId,
+          worktreeIds: result.worktreeIds,
+          switchToManualSort,
+        })
+        announceDrag('Worktree section reordered')
+        return
+      }
+      moveWorktreeToGroup({
+        projectId,
+        worktreeId: source.worktreeId,
+        groupId: result.groupId,
+        worktreeIds: result.worktreeIds,
+        switchToManualSort,
+      })
+      announceDrag(
+        result.groupId
+          ? 'Worktree moved to group'
+          : 'Worktree moved to Ungrouped'
+      )
+    },
+    [
+      canvasFullOrderedIds,
+      canvasReorderEnabled,
+      moveWorktreeToGroup,
+      projectId,
+      reorderCanvasFromDrop,
+      reorderWorktreeGroups,
+      reorderWorktrees,
+      resolveCanvasDrop,
+      userGroupsActive,
+      worktreeSortMode,
+    ]
+  )
+
+  // pdnd onDrop, the document capture drop and the list drop all see the
+  // same drop: the first one commits, the others only clean up.
+  const canvasDropHandledRef = useRef(false)
+  const canvasListRef = useRef<HTMLDivElement | null>(null)
+
+  /** Clears drag state; returns the drop to commit, or null when already handled. */
+  const finishCanvasDrag = useCallback(() => {
+    const { draggingId, draggingKind } = canvasDragStateRef.current
+    const snapshot = latestCanvasDropTargetRef.current
+    latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
+    setCanvasDragState(IDLE_CANVAS_DRAG_STATE)
+    if (canvasDropHandledRef.current || !draggingId) return null
+    canvasDropHandledRef.current = true
+    return { source: canvasSourceFor(draggingKind, draggingId), snapshot }
+  }, [canvasSourceFor])
 
   useEffect(() => {
+    const snapshotOf = (
+      dropTargets: {
+        data: Record<string | symbol, unknown>
+      }[]
+    ) =>
+      getWorktreeListDropSnapshot(
+        dropTargets,
+        DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+        projectId
+      )
     return monitorForElements({
-      canMonitor: ({ source }) =>
-        isWorktreeDragData(source.data) &&
-        source.data.projectId === projectId &&
-        source.data.scope === DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+      canMonitor: ({ source }) => canvasSourceFromData(source.data) !== null,
       onDragStart: ({ source }) => {
-        if (!isWorktreeDragData(source.data)) return
+        const dragSource = canvasSourceFromData(source.data)
+        if (!dragSource) return
         latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-        setCanvasDragState({
-          draggingId: source.data.worktreeId,
-          targetId: null,
-          closestEdge: null,
-        })
-        announceDrag('Started dragging worktree section')
+        canvasDropHandledRef.current = false
+        const isGroup = dragSource.kind === 'group'
+        const nextState: CanvasWorktreeDragState = {
+          ...IDLE_CANVAS_DRAG_STATE,
+          draggingId: isGroup ? dragSource.groupId : dragSource.worktreeId,
+          draggingKind: dragSource.kind,
+        }
+        // Native fallbacks may fire before the next render.
+        canvasDragStateRef.current = nextState
+        setCanvasDragState(nextState)
+        announceDrag(
+          isGroup
+            ? 'Started dragging group'
+            : 'Started dragging worktree section'
+        )
       },
       onDropTargetChange: ({ location }) => {
-        const snapshot = getSnapshotFromWorktreeDropTarget(
-          getCanvasWorktreeDropTarget(location.current.dropTargets)
-        )
+        const snapshot = snapshotOf(location.current.dropTargets)
         latestCanvasDropTargetRef.current = snapshot
         setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
       },
       onDrag: ({ location }) => {
-        const snapshot = getSnapshotFromWorktreeDropTarget(
-          getCanvasWorktreeDropTarget(location.current.dropTargets)
-        )
+        const snapshot = snapshotOf(location.current.dropTargets)
         latestCanvasDropTargetRef.current = snapshot
         setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
       },
-      onDrop: ({ source, location }) => {
-        if (nativeCanvasDropHandledRef.current) {
-          nativeCanvasDropHandledRef.current = false
-          return
+      onDrop: ({ location }) => {
+        const targetSnapshot = snapshotOf(location.current.dropTargets)
+        if (targetSnapshot.targetId) {
+          latestCanvasDropTargetRef.current = targetSnapshot
         }
-        setCanvasDragState({
-          draggingId: null,
-          targetId: null,
-          closestEdge: null,
-        })
-        if (!isWorktreeDragData(source.data)) return
-        const targetSnapshot = getSnapshotFromWorktreeDropTarget(
-          getCanvasWorktreeDropTarget(location.current.dropTargets)
-        )
-        const fallback = latestCanvasDropTargetRef.current
-        const snapshot = targetSnapshot.targetId ? targetSnapshot : fallback
-        latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-        const { targetId, closestEdge } = snapshot
-        if (!targetId) {
+        const drop = finishCanvasDrag()
+        if (!drop) return
+        if (!drop.snapshot.targetId) {
           announceDrag('Worktree section move cancelled')
           return
         }
-        reorderCanvasFromDrop(source.data.worktreeId, targetId, closestEdge)
+        commitCanvasDrop(drop.source, drop.snapshot)
       },
     })
-  }, [getCanvasWorktreeDropTarget, projectId, reorderCanvasFromDrop])
+  }, [canvasSourceFromData, commitCanvasDrop, finishCanvasDrag, projectId])
+
+  // Native HTML5 fallback: snapshot of the row / header under the pointer,
+  // only inside the canvas list. Grouped canvas: only when the resolver
+  // accepts the drop there.
+  const nativeCanvasSnapshotAt = useCallback(
+    (eventTarget: EventTarget | null, clientY: number) => {
+      const { draggingId, draggingKind } = canvasDragStateRef.current
+      if (!draggingId) return null
+      const element = getWorktreeListElement({
+        eventTarget,
+        container: canvasListRef.current,
+        scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+        projectId,
+      })
+      const snapshot = getSnapshotFromWorktreeListElement({
+        element,
+        draggingId,
+        clientY,
+      })
+      if (!snapshot.targetId) return null
+      if (!userGroupsActiveRef.current) {
+        return snapshot.kind === 'header' ? null : snapshot
+      }
+      const source = canvasSourceFor(draggingKind, draggingId)
+      return resolveCanvasDropRef.current(source, snapshot) ? snapshot : null
+    },
+    [canvasSourceFor, projectId, resolveCanvasDropRef, userGroupsActiveRef]
+  )
 
   const handleNativeCanvasDragOver = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
-      if (!canvasDragState.draggingId) return
-      const target = getWorktreeElementFromEventTarget({
-        eventTarget: event.target,
-        scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
-      })
-      const snapshot = getSnapshotFromWorktreeElement({
-        element: target,
-        draggingId: canvasDragState.draggingId,
-        clientY: event.clientY,
-      })
-      if (!snapshot.targetId) return
-
+      const snapshot = nativeCanvasSnapshotAt(event.target, event.clientY)
+      if (!snapshot) return
       event.preventDefault()
       latestCanvasDropTargetRef.current = snapshot
       setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
     },
-    [canvasDragState.draggingId]
+    [nativeCanvasSnapshotAt]
   )
 
   const handleNativeCanvasDrop = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
-      if (!canvasDragState.draggingId) return
+      if (!canvasDragStateRef.current.draggingId) return
       event.preventDefault()
       event.stopPropagation()
-      const fallback = latestCanvasDropTargetRef.current
-      nativeCanvasDropHandledRef.current = true
-      setCanvasDragState({
-        draggingId: null,
-        targetId: null,
-        closestEdge: null,
-      })
-      latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-      if (fallback.targetId) {
-        reorderCanvasFromDrop(
-          canvasDragState.draggingId,
-          fallback.targetId,
-          fallback.closestEdge
-        )
-      }
+      const drop = finishCanvasDrag()
+      if (drop) commitCanvasDrop(drop.source, drop.snapshot)
     },
-    [canvasDragState.draggingId, reorderCanvasFromDrop]
+    [commitCanvasDrop, finishCanvasDrag]
   )
 
   const handleNativeCanvasDragEnd = useCallback(() => {
     latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-    setCanvasDragState({ draggingId: null, targetId: null, closestEdge: null })
+    setCanvasDragState(IDLE_CANVAS_DRAG_STATE)
   }, [])
 
   useEffect(() => {
     const handleDocumentDragOver = (event: DragEvent) => {
-      const draggingId = canvasDragStateRef.current.draggingId
-      if (!draggingId) return
-      const target = getWorktreeElementFromPoint({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
-      })
-      const snapshot = getSnapshotFromWorktreeElement({
-        element: target,
-        draggingId,
-        clientY: event.clientY,
-      })
-      if (!snapshot.targetId) return
-
+      const snapshot = nativeCanvasSnapshotAt(
+        document.elementFromPoint(event.clientX, event.clientY),
+        event.clientY
+      )
+      if (!snapshot) return
       event.preventDefault()
       latestCanvasDropTargetRef.current = snapshot
       setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
     }
 
     const handleDocumentDrop = (event: DragEvent) => {
-      const draggingId = canvasDragStateRef.current.draggingId
-      if (!draggingId) return
-      const fallback = latestCanvasDropTargetRef.current
-      if (!fallback.targetId) return
+      if (!canvasDragStateRef.current.draggingId) return
+      if (!latestCanvasDropTargetRef.current.targetId) return
       event.preventDefault()
       event.stopPropagation()
-      nativeCanvasDropHandledRef.current = true
-      setCanvasDragState({
-        draggingId: null,
-        targetId: null,
-        closestEdge: null,
-      })
-      latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-      reorderCanvasFromDrop(draggingId, fallback.targetId, fallback.closestEdge)
+      const drop = finishCanvasDrag()
+      if (drop) commitCanvasDrop(drop.source, drop.snapshot)
     }
 
     const handleDocumentDragEnd = () => {
       if (!canvasDragStateRef.current.draggingId) return
       latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-      setCanvasDragState({
-        draggingId: null,
-        targetId: null,
-        closestEdge: null,
-      })
+      setCanvasDragState(IDLE_CANVAS_DRAG_STATE)
     }
 
     document.addEventListener('dragover', handleDocumentDragOver, true)
@@ -1586,7 +1782,34 @@ export function ProjectCanvasView({
       document.removeEventListener('drop', handleDocumentDrop, true)
       document.removeEventListener('dragend', handleDocumentDragEnd, true)
     }
-  }, [reorderCanvasFromDrop])
+  }, [commitCanvasDrop, finishCanvasDrag, nativeCanvasSnapshotAt])
+
+  // Hovering a collapsed group header while dragging a row expands it.
+  const hoveredCanvasHeaderKey =
+    canvasDragState.draggingId &&
+    canvasDragState.draggingKind === 'worktree' &&
+    canvasDragState.kind === 'header' &&
+    canvasDragState.groupId
+      ? worktreeGroupCollapseKey(
+          projectId,
+          canvasDragState.groupId === UNGROUPED_GROUP_ID
+            ? null
+            : canvasDragState.groupId
+        )
+      : null
+  const isHoveredCanvasHeaderCollapsed =
+    hoveredCanvasHeaderKey !== null &&
+    collapsedWorktreeGroupKeys.has(hoveredCanvasHeaderKey)
+  useEffect(() => {
+    if (!hoveredCanvasHeaderKey || !isHoveredCanvasHeaderCollapsed) return
+    const timeoutId = window.setTimeout(() => {
+      useProjectsStore
+        .getState()
+        .setWorktreeGroupCollapsed(hoveredCanvasHeaderKey, false)
+      announceDrag('Group expanded')
+    }, 500)
+    return () => window.clearTimeout(timeoutId)
+  }, [hoveredCanvasHeaderKey, isHoveredCanvasHeaderCollapsed])
 
   // Build flat array of all cards for keyboard navigation
   const flatCards: FlatCard[] = useMemo(() => {
@@ -3698,6 +3921,7 @@ export function ProjectCanvasView({
             )
           ) : (
             <div
+              ref={canvasListRef}
               data-testid="canvas-worktree-list"
               className={cn(
                 'group/canvas-list flex flex-col',
@@ -3718,9 +3942,11 @@ export function ProjectCanvasView({
                   const currentIndex = cardIndex++
                   const planQueue = planQueueSummaries[section.worktree.id]
                   const isReorderDisabled =
-                    !canvasReorderEnabled ||
-                    reorderWorktrees.isPending ||
+                    canvasDragDisabled ||
                     !canManuallyReorderWorktree(section.worktree)
+                  const isRowTarget =
+                    canvasDragState.kind !== 'header' &&
+                    canvasDragState.targetId === section.worktree.id
 
                   if (section.isPending) {
                     return (
@@ -3734,9 +3960,7 @@ export function ProjectCanvasView({
                             canvasDragState.draggingId === section.worktree.id
                           }
                           closestEdge={
-                            canvasDragState.targetId === section.worktree.id
-                              ? canvasDragState.closestEdge
-                              : null
+                            isRowTarget ? canvasDragState.closestEdge : null
                           }
                           projectId={projectId}
                         >
@@ -3766,11 +3990,12 @@ export function ProjectCanvasView({
                           canvasDragState.draggingId === section.worktree.id
                         }
                         closestEdge={
-                          canvasDragState.targetId === section.worktree.id
-                            ? canvasDragState.closestEdge
-                            : null
+                          isRowTarget ? canvasDragState.closestEdge : null
                         }
                         projectId={projectId}
+                        canDropRow={
+                          userGroupsActive ? canDropOnCanvasRow : undefined
+                        }
                       >
                         <div
                           ref={el => {
@@ -3864,6 +4089,11 @@ export function ProjectCanvasView({
                     const memberStates = item.memberIds.map(id =>
                       canvasRowStateById.get(id)
                     )
+                    const headerDomId = item.group?.id ?? UNGROUPED_GROUP_ID
+                    const isHeaderTarget =
+                      canvasDragState.draggingId !== null &&
+                      canvasDragState.kind === 'header' &&
+                      canvasDragState.groupId === headerDomId
                     return (
                       <CanvasWorktreeGroupHeader
                         key={`group-${item.collapseKey}`}
@@ -3881,6 +4111,19 @@ export function ProjectCanvasView({
                               : null
                         }
                         compact={isMobile}
+                        dragDisabled={canvasDragDisabled}
+                        canDropOnHeader={canDropOnCanvasHeader}
+                        highlight={
+                          isHeaderTarget
+                            ? canvasDragState.draggingKind === 'worktree'
+                              ? 'combine'
+                              : canvasDragState.closestEdge
+                            : null
+                        }
+                        isDragging={
+                          canvasDragState.draggingKind === 'group' &&
+                          canvasDragState.draggingId === headerDomId
+                        }
                       />
                     )
                   })

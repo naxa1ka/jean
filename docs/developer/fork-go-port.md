@@ -43,7 +43,7 @@ Each slice sets its own row to `done`.
 | 24  | groups-sidebar — sidebar group headers, collapse, move menu                                         | e10e01a7                          | done    |
 | 25  | groups-sidebar-drag — drag between groups, reorder groups                                           | 33a08a16                          | done    |
 | 26  | groups-canvas — design note + groups on the project canvas                                          | 76750152                          | done    |
-| 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | pending |
+| 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | done    |
 | 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | pending |
 | 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | pending |
 | 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | pending |
