@@ -83,9 +83,11 @@ message, or a finished run never clears it.
 - Remote routing scopes `project_id`, `worktree_id`, and `session` of each
   entry (`decorateServerResult`).
 - Client: `useConsolidatedTrackedItems` (`src/services/multi-server-sessions.ts`),
-  query key `['all-sessions', 'tracked', sourceKey]`. It asks only servers with
-  marks level >= 4 (`useTrackedServerSources`). `projects` and `preferences`
-  invalidations also refresh it.
+  query key `['tracked-items', sourceKey]` (`TRACKED_ITEMS_QUERY_KEY`). It is not
+  under `['all-sessions']`: its entries have no `sessions` list, and the updaters
+  of that prefix map over `entry.sessions`. It asks only servers with marks
+  level >= 4 (`useTrackedServerSources`). `sessions`, `projects` and
+  `preferences` invalidations, session renames and mark changes refresh it.
 - Bell (`src/components/unread/UnreadBell.tsx`): tabs `Unread (n) | Tracked (n)`
   (hidden when no server has level 4). The trigger shows when either count is
   above 0. Every row shows `project · worktree [· server]`.
