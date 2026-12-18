@@ -433,9 +433,14 @@ export const WorktreeItem = memo(function WorktreeItem({
   markDefinitions = NO_MARK_DEFINITIONS,
 }: WorktreeItemProps) {
   const isMobile = useIsMobile()
+  // Project pins, merged like on the canvas so both pickers check the same marks.
+  const projectPinnedLabels = useProjectsStore(
+    state => state.projectCanvasSettings[projectId]?.pinnedLabels
+  )
   const markPicker = useWorktreeMarkPicker({
     projectId,
     serverId: worktree.serverId,
+    pinnedLabels: projectPinnedLabels,
   })
   // The ⋯ menu always offers "Marks…" (web access desktop too). The
   // right-click menu has the canvas gate: native app and mobile only.

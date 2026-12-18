@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@/test/test-utils'
+import type { LabelData } from '@/types/chat'
 import type { Worktree } from '@/types/projects'
+import { useProjectsStore } from '@/store/projects-store'
 import type * as EnvironmentModule from '@/lib/environment'
 import { WorktreeItem } from './WorktreeItem'
 
@@ -54,8 +56,23 @@ vi.mock('@/components/chat/CloseWorktreeDialog', () => ({
   CloseWorktreeDialog: () => null,
 }))
 vi.mock('@/components/chat/LabelModal', () => ({
-  LabelModal: ({ isOpen, target }: { isOpen: boolean; target?: string }) =>
-    isOpen ? <div>picker:{target}</div> : null,
+  LabelModal: ({
+    isOpen,
+    target,
+    currentLabels,
+  }: {
+    isOpen: boolean
+    target?: string
+    currentLabels: LabelData[]
+  }) =>
+    isOpen ? (
+      <div>
+        picker:{target}
+        {currentLabels
+          .filter(label => label.pinned)
+          .map(label => ` pinned:${label.name}`)}
+      </div>
+    ) : null,
 }))
 
 const worktree: Worktree = {
@@ -84,6 +101,7 @@ describe('WorktreeItem marks', () => {
   beforeEach(() => {
     env.isNative = false
     env.isMobile = false
+    useProjectsStore.setState({ projectCanvasSettings: {} })
   })
 
   it('shows the marks capsule', () => {
@@ -99,6 +117,25 @@ describe('WorktreeItem marks', () => {
     await user.click(screen.getByRole('button', { name: 'Worktree options' }))
     await user.click(await screen.findByText('Marks…'))
     expect(await screen.findByText('picker:worktree')).toBeInTheDocument()
+  })
+
+  it('starts the picker with the project pinned marks, like the canvas', async () => {
+    env.isNative = true
+    useProjectsStore.setState({
+      projectCanvasSettings: {
+        'project-1': {
+          pinnedLabels: [{ name: 'blocked', color: '#ef4444', pinned: true }],
+        },
+      },
+    })
+    const user = userEvent.setup()
+    renderRow()
+
+    await user.click(screen.getByRole('button', { name: 'Worktree options' }))
+    await user.click(await screen.findByText('Marks…'))
+    expect(
+      await screen.findByText(/picker:worktree pinned:Blocked/)
+    ).toBeInTheDocument()
   })
 
   it('shows Marks… on mobile', async () => {
