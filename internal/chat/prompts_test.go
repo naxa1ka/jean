@@ -153,6 +153,11 @@ func TestCodexExecutionModeInstructionOverridesBuildAndYolo(t *testing.T) {
 // Each output rule has one owner (the recap) and the default instructions
 // stay inside a size budget.
 func TestDefaultInstructionsHaveNoDuplicateRulesAndFitBudget(t *testing.T) {
+	global := preferences.DefaultGlobalSystemPrompt
+	start := strings.Index(global, "## Jean Plan Queue")
+	if start < 0 || len(global)-start >= 1_100 {
+		t.Errorf("Jean Plan Queue section: start %d, %d bytes, want < 1100", start, len(global)-start)
+	}
 	for _, mode := range []string{"build", "yolo"} {
 		var parts []string
 		appendSubagentPolicyBeforeGlobal(&parts, core.Ptr(preferences.DefaultParallelExecutionPrompt()), preferences.DefaultGlobalSystemPrompt)
@@ -169,8 +174,12 @@ func TestDefaultInstructionsHaveNoDuplicateRulesAndFitBudget(t *testing.T) {
 			}
 		}
 		assertNotContains(t, mode, prompt, "how to test the changes", "Not tested in browser", "Clickable")
-		if len(prompt) >= 14_000 {
-			t.Errorf("%s: %d chars, want < 14000", mode, len(prompt))
+		// 15 500: the fork's Jean Plan Queue section (~1 000 chars) did not fit in 14 000.
+		if len(prompt) >= 15_500 {
+			t.Errorf("%s: %d chars, want < 15500", mode, len(prompt))
+		}
+		if n := strings.Count(prompt, "## Jean Plan Queue"); n != 1 {
+			t.Errorf("%s: Jean Plan Queue section appears %d times, want 1", mode, n)
 		}
 	}
 }

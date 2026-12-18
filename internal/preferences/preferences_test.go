@@ -279,6 +279,10 @@ func TestLegacyVariantShapes(t *testing.T) {
 		strings.Contains(s, "Not tested in browser") {
 		t.Error("legacy UI verification variant has the wrong shape")
 	}
+	if s := globalPromptWithoutPlanQueue(); strings.Contains(s, "Jean Plan Queue") ||
+		!strings.HasSuffix(s, "Do not print or echo it.") || !strings.HasPrefix(DefaultGlobalSystemPrompt, s) {
+		t.Error("without-plan-queue variant has the wrong shape")
+	}
 }
 
 func TestLoadClearsStoredPromptsThatEqualABuiltInDefault(t *testing.T) {
@@ -289,6 +293,8 @@ func TestLoadClearsStoredPromptsThatEqualABuiltInDefault(t *testing.T) {
 		globalPromptWithoutLinks(),
 		globalPromptWithoutSecrets(),
 		globalPromptWithLegacyUIVerification(),
+		globalPromptWithoutPlanQueue(),
+		strings.ReplaceAll(globalPromptWithoutPlanQueue(), "\n", "\r\n"),
 		previousGlobalSystemPrompt(),
 		strings.ReplaceAll(previousGlobalSystemPrompt(), "\n", "\r\n"),
 	}
@@ -315,6 +321,15 @@ func TestLoadClearsStoredPromptsThatEqualABuiltInDefault(t *testing.T) {
 	m := loadPrefs(t, rt).MagicPrompts
 	if m.GlobalSystemPrompt == nil || *m.GlobalSystemPrompt != custom || m.ParallelExecution == nil {
 		t.Fatal("customized prompts were cleared")
+	}
+
+	for _, base := range []string{globalPromptWithoutPlanQueue(), DefaultGlobalSystemPrompt} {
+		rt := newRuntime(t)
+		custom := base + "\nExtra user rule."
+		writePrefsFile(t, rt, map[string]any{"magic_prompts": map[string]any{"global_system_prompt": custom}})
+		if m := loadPrefs(t, rt).MagicPrompts; m.GlobalSystemPrompt == nil || *m.GlobalSystemPrompt != custom {
+			t.Fatal("customized prompt based on a default was cleared")
+		}
 	}
 }
 

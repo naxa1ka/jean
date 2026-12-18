@@ -32,7 +32,7 @@ Each slice sets its own row to `done`.
 | 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | done |
 | 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | done |
 | 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | done |
-| 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | pending |
+| 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | done |
 | 17 | plan-queue-findings — review and fix reported findings | 59a8602c | pending |
 | 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | pending |
 | 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | pending |
@@ -137,3 +137,12 @@ on save, so each key must be a typed field (slices 02–03 add them).
   forced Claude. The send passes no MCP config (`DefaultMCPConfig` false, as the fork): Jean MCP still reaches the
   session through `turnMCPConfig`. On a failed claim upstream `CloseSession` creates a new empty session when no
   live tab is left in the worktree.
+- 2026-12-18 slice 16: the default global prompt with the fork `## Jean Plan Queue` section (~1 000 chars) does not fit
+  the upstream 14 000-char budget (13 990 before). The budget in `TestDefaultInstructionsHaveNoDuplicateRulesAndFitBudget`
+  is now 15 500, and the section must stay under 1 100 bytes. Option for a human: move the section into a prompt part
+  that Jean adds only when the project has the plan queue on.
+- 2026-12-18 slice 16: upstream Jean MCP has no approval gate, so `set_plan_queue_enabled` (fork: `APPROVAL_TOOLS`) is
+  only rate-limited. Its description ("Ask the user before you turn it on.") and the prompt tell the agent to ask
+  first; the fork sentence "Needs user approval." is removed from the description.
+- 2026-12-18 slice 16: known exposure kept from the fork design: `needs-file` accepts an absolute repo path, so a
+  queued plan can test whether a file in another local git repo contains a text.
