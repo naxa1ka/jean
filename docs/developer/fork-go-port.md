@@ -47,7 +47,7 @@ Each slice sets its own row to `done`.
 | 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | done    |
 | 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | done    |
 | 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | done    |
-| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | pending |
+| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | done    |
 | 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | pending |
 | 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | pending |
 | 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | pending |

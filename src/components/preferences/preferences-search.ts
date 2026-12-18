@@ -269,6 +269,22 @@ const paneEntries: PreferenceSearchEntry[] = [
     anchorId: 'pref-pane-opinionated',
   },
   {
+    id: 'pane-marks',
+    pane: 'marks',
+    paneTitle: 'Marks',
+    type: 'pane',
+    title: 'Marks',
+    keywords: [
+      'labels',
+      'tags',
+      'review later',
+      'needs testing',
+      'bell',
+      'tracked',
+    ],
+    anchorId: 'pref-pane-marks',
+  },
+  {
     id: 'pane-web-access',
     pane: 'web-access',
     paneTitle: 'Web Access',
