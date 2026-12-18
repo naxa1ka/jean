@@ -265,6 +265,28 @@ func TestPRPushHeadToBranchMergesNewRemoteCommits(t *testing.T) {
 	}
 }
 
+// The remote's fetch refspec does not cover the branch (single-branch
+// clone): the merge still gets the remote commits.
+func TestPRPushHeadToBranchMergesWhenRefspecMissesBranch(t *testing.T) {
+	r, theirs := newFeatureRepos(t)
+	gitT(t, r.clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	gitT(t, r.clone, "update-ref", "-d", "refs/remotes/origin/feature")
+	commitFile(t, theirs, "theirs.txt", "theirs\n")
+	gitT(t, theirs, "push", "-q", "origin", "feature")
+	commitFile(t, r.clone, "mine.txt", "mine\n")
+
+	res, err := prPushHeadToBranch(r.clone, "origin", "feature", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.fellBack || res.pushedBranch != "feature" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := gitT(t, r.origin, "ls-tree", "--name-only", "feature"); got != "README\nmine.txt\ntheirs.txt" {
+		t.Fatalf("origin feature files %q", got)
+	}
+}
+
 func TestPRPushHeadToBranchConflictPushesNothing(t *testing.T) {
 	r, theirs := newFeatureRepos(t)
 	commitFile(t, theirs, "README", "theirs\n")

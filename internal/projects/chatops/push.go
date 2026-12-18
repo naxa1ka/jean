@@ -96,17 +96,20 @@ func prCurrentUpstream(repoPath string) (remote, branch string, ok bool) {
 	return remote, branch, true
 }
 
-// prGitPull runs fetch <remote> <branch>, then merge
-// <remote>/<branch>. Copy of the unexported projects.gitPull.
+// prGitPull fetches <remote>'s <branch> into refs/remotes/<remote>/<branch>,
+// then merges it. The explicit refspec updates the tracking ref even when the
+// remote's fetch refspec does not cover the branch (single-branch clone, a
+// fork remote added with a narrow refspec).
 func prGitPull(repoPath, branch, remote string) (string, error) {
-	fetch, err := runGit(repoPath, "fetch", remote, branch)
+	tracking := "refs/remotes/" + remote + "/" + branch
+	fetch, err := runGit(repoPath, "fetch", remote, "+refs/heads/"+branch+":"+tracking)
 	if err != nil {
 		return "", fmt.Errorf("Failed to run git fetch: %v", err)
 	}
 	if !fetch.ok {
 		return "", errors.New(fetch.stderr)
 	}
-	merge, err := runGit(repoPath, "merge", remote+"/"+branch)
+	merge, err := runGit(repoPath, "merge", tracking)
 	if err != nil {
 		return "", fmt.Errorf("Failed to run git merge: %v", err)
 	}
