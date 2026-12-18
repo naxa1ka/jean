@@ -34,7 +34,7 @@ Each slice sets its own row to `done`.
 | 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | done |
 | 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | done |
 | 17 | plan-queue-findings — review and fix reported findings | 59a8602c | done |
-| 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | pending |
+| 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | done |
 | 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | pending |
 | 20 | pool-backend — pool storage, maintainer, status command | b010f28b | pending |
 | 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | pending |

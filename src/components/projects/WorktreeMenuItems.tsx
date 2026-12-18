@@ -3,6 +3,7 @@ import {
   Code,
   FolderOpen,
   GitBranchPlus,
+  ListOrdered,
   Play,
   Terminal,
   Trash2,
@@ -36,6 +37,8 @@ export function WorktreeMenuItems({
     canNewWorktreeFromBranch,
     runScripts,
     preferences,
+    planQueueEnabled,
+    handleOpenPlanQueue,
     handleRun,
     handleRunCommand,
     handleNewWorktreeFromBranch,
@@ -76,6 +79,12 @@ export function WorktreeMenuItems({
             ))}
           </ui.SubContent>
         </ui.Sub>
+      )}
+      {planQueueEnabled && (
+        <ui.Item onClick={handleOpenPlanQueue}>
+          <ListOrdered className="mr-2 h-4 w-4" />
+          Plan queue…
+        </ui.Item>
       )}
 
       {(canOpenInEditor() ||
