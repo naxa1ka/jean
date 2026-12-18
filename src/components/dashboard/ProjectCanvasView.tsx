@@ -287,6 +287,7 @@ import {
 import { CanvasWorktreeGroupHeader } from './CanvasWorktreeGroupHeader'
 import {
   buildCanvasGroupedList,
+  findGroupedKeyboardMoveTarget,
   nearestVisibleWorktreeId,
 } from './canvas-worktree-groups'
 
@@ -2523,7 +2524,18 @@ export function ProjectCanvasView({
       const oldIndex = canvasDraggableIds.indexOf(activeId)
       if (oldIndex === -1) return
 
-      const targetId = canvasDraggableIds[oldIndex + direction]
+      // Grouped mode: the visible neighbour in the same group and state,
+      // committed through the grouped resolver like a mouse drop.
+      const targetId = userGroupsActive
+        ? findGroupedKeyboardMoveTarget({
+            visibleIds: flatCards.map(fc => fc.worktreeId),
+            activeId,
+            direction,
+            worktreesById: worktreeById,
+            groups: canvasGroups,
+            rowStateById: canvasRowStateById,
+          })
+        : canvasDraggableIds[oldIndex + direction]
       if (!targetId) return
 
       if (selectedItem?.card) {
@@ -2535,19 +2547,23 @@ export function ProjectCanvasView({
         highlightedCardRef.current = null
       }
 
-      reorderCanvasFromDrop(
-        activeId,
-        targetId,
-        direction > 0 ? 'bottom' : 'top'
+      commitCanvasDrop(
+        { kind: 'worktree', projectId, worktreeId: activeId },
+        { targetId, closestEdge: direction > 0 ? 'bottom' : 'top' }
       )
     },
     [
       canvasDraggableIds,
+      canvasGroups,
       canvasReorderEnabled,
+      canvasRowStateById,
+      commitCanvasDrop,
       flatCards,
-      reorderCanvasFromDrop,
+      projectId,
       reorderWorktrees.isPending,
       selectedIndex,
+      userGroupsActive,
+      worktreeById,
     ]
   )
 

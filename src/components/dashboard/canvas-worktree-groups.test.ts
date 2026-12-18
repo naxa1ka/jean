@@ -3,6 +3,7 @@ import type { Worktree, WorktreeGroup } from '@/types/projects'
 import type { CanvasRowState } from './canvas-row-state'
 import {
   buildCanvasGroupedList,
+  findGroupedKeyboardMoveTarget,
   nearestVisibleWorktreeId,
   type CanvasGroupedItem,
 } from './canvas-worktree-groups'
@@ -176,5 +177,45 @@ describe('nearestVisibleWorktreeId', () => {
         'a'
       )
     ).toBe('c')
+  })
+})
+
+describe('findGroupedKeyboardMoveTarget', () => {
+  const worktrees = [
+    worktree('a', { group_id: 'g1' }),
+    worktree('b', { group_id: 'g1' }),
+    worktree('c', { group_id: 'g1' }),
+    worktree('d', { group_id: 'g2' }),
+  ]
+  const worktreesById = new Map(worktrees.map(w => [w.id, w]))
+  const rowStateById = new Map<string, CanvasRowState>([
+    ['a', 'idle'],
+    ['b', 'idle'],
+    ['c', 'running'],
+    ['d', 'running'],
+  ])
+  const find = (activeId: string, direction: -1 | 1) =>
+    findGroupedKeyboardMoveTarget({
+      visibleIds: ['a', 'b', 'c', 'd'],
+      activeId,
+      direction,
+      worktreesById,
+      groups,
+      rowStateById,
+    })
+
+  it('moves next to a neighbour with the same group and state', () => {
+    expect(find('a', 1)).toBe('b')
+    expect(find('b', -1)).toBe('a')
+  })
+
+  it('does not cross a row state or a group', () => {
+    expect(find('b', 1)).toBeNull()
+    expect(find('c', 1)).toBeNull()
+    expect(find('a', -1)).toBeNull()
+  })
+
+  it('returns null for an unknown or hidden active row', () => {
+    expect(find('x', 1)).toBeNull()
   })
 })

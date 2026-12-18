@@ -1,4 +1,8 @@
-import { groupWorktrees, worktreeGroupCollapseKey } from '@/lib/worktree-groups'
+import {
+  effectiveGroupId,
+  groupWorktrees,
+  worktreeGroupCollapseKey,
+} from '@/lib/worktree-groups'
 import type { Worktree, WorktreeGroup } from '@/types/projects'
 import { sortByCanvasRowState, type CanvasRowState } from './canvas-row-state'
 
@@ -133,4 +137,37 @@ export function nearestVisibleWorktreeId(
     if (id && visibleIds.has(id)) return id
   }
   return null
+}
+
+/**
+ * Keyboard move target in grouped mode: the visible neighbour in `direction`,
+ * only when it is in the same group and has the same row state.
+ */
+export function findGroupedKeyboardMoveTarget({
+  visibleIds,
+  activeId,
+  direction,
+  worktreesById,
+  groups,
+  rowStateById,
+}: {
+  visibleIds: readonly string[]
+  activeId: string
+  direction: -1 | 1
+  worktreesById: ReadonlyMap<string, Worktree>
+  groups: readonly WorktreeGroup[]
+  rowStateById: ReadonlyMap<string, CanvasRowState>
+}): string | null {
+  const index = visibleIds.indexOf(activeId)
+  if (index === -1) return null
+  const targetId = visibleIds[index + direction]
+  if (!targetId) return null
+  const active = worktreesById.get(activeId)
+  const target = worktreesById.get(targetId)
+  if (!active || !target) return null
+  if (effectiveGroupId(active, groups) !== effectiveGroupId(target, groups)) {
+    return null
+  }
+  if (rowStateById.get(activeId) !== rowStateById.get(targetId)) return null
+  return targetId
 }
