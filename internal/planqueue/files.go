@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -106,21 +107,23 @@ func renameRetry(from, to string) error {
 	return err
 }
 
-func copyFile(from, to string) error {
+// copyFile copies from to a new file to. It never overwrites to: created
+// reports whether this call made to, so the caller removes only its own copy.
+func copyFile(from, to string) (created bool, err error) {
 	src, err := os.Open(from)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer src.Close()
-	dst, err := os.Create(to)
+	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		_ = dst.Close()
-		return err
+		return true, err
 	}
-	return dst.Close()
+	return true, dst.Close()
 }
 
 // moveInto moves file into destDir (created if missing). Rename, else copy +
@@ -131,11 +134,18 @@ func moveInto(file, destDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if renameRetry(file, dest) == nil {
+	if err := renameRetry(file, dest); err == nil {
 		return dest, nil
+	} else if errors.Is(err, fs.ErrNotExist) {
+		// A missing source is an error at once: the copy fallback must not
+		// touch a file already at dest.
+		return "", err
 	}
-	if err := copyFile(file, dest); err != nil {
-		_ = os.Remove(dest)
+	created, err := copyFile(file, dest)
+	if err != nil {
+		if created {
+			_ = os.Remove(dest)
+		}
 		return "", err
 	}
 	if err := os.Remove(file); err != nil {

@@ -89,6 +89,37 @@ func TestMoveIntoCreatesTheFolder(t *testing.T) {
 	}
 }
 
+// The source is gone but a plan is already at the destination: the move
+// fails and the plan at the destination stays.
+func TestMoveIntoKeepsDestWhenSourceIsGone(t *testing.T) {
+	dir := t.TempDir()
+	done := filepath.Join(dir, "done")
+	dest := filepath.Join(done, "001-a.md")
+	writeFile(t, dest, "kept")
+	if _, err := moveInto(filepath.Join(dir, "001-a.md"), done); err == nil {
+		t.Fatal("move of a missing source succeeded")
+	}
+	b, err := os.ReadFile(dest)
+	if err != nil || string(b) != "kept" {
+		t.Fatalf("dest lost: %q %v", b, err)
+	}
+}
+
+// copyFile never overwrites a file it did not create.
+func TestCopyFileDoesNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	src, dest := filepath.Join(dir, "a.md"), filepath.Join(dir, "b.md")
+	writeFile(t, src, "new")
+	writeFile(t, dest, "kept")
+	created, err := copyFile(src, dest)
+	if err == nil || created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "kept" {
+		t.Fatalf("dest overwritten: %q", b)
+	}
+}
+
 func TestClaimAtomicFailsWhenSourceIsGone(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "001-a.md")
