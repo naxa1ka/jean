@@ -149,6 +149,7 @@ func fkWorktreeRecord(source *projects.Worktree, project *projects.Project, id, 
 		Origin:                  core.Ptr(projects.OriginManual),
 		Labels:                  source.Labels,
 		Label:                   source.Label,
+		GroupID:                 source.GroupID,
 		LastOpenedAt:            core.Ptr(createdAt),
 	}
 }
