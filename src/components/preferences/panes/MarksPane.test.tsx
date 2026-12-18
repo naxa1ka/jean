@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@/test/test-utils'
 import { SettingsTargetProvider } from '@/lib/settings-target'
-import type { MarkDefinition } from '@/types/preferences'
+import { preferencesQueryKeys } from '@/services/preferences'
+import type { AppPreferences, MarkDefinition } from '@/types/preferences'
 
 const mocks = vi.hoisted(() => ({
   marksLevel: 2,
@@ -20,7 +26,15 @@ vi.mock('@/lib/marks-level', () => ({
 
 vi.mock('@/lib/marks', () => ({
   MARK_LIST_LEVEL: 2,
-  useMarkDefinitions: () => mocks.definitions,
+  // Reads the preferences cache when a test seeds it, like the real hook.
+  useMarkDefinitions: (serverId?: string) => {
+    const { data } = useQuery<AppPreferences>({
+      queryKey: preferencesQueryKeys.preferences(serverId),
+      queryFn: () => new Promise<AppPreferences>(() => undefined),
+      enabled: false,
+    })
+    return data?.mark_definitions ?? mocks.definitions
+  },
 }))
 
 vi.mock('@/services/marks', () => ({
@@ -52,6 +66,14 @@ function renderPane(serverId = 'remote-1') {
       <MarksPane />
     </SettingsTargetProvider>
   )
+}
+
+function deferred() {
+  let resolve: (value: MarkDefinition[]) => void = () => undefined
+  const promise = new Promise<MarkDefinition[]>(r => {
+    resolve = r
+  })
+  return { promise, resolve }
 }
 
 const savedList = () =>
@@ -150,6 +172,80 @@ describe('MarksPane', () => {
       )
     )
     await waitFor(() => expect(input).toHaveValue('Needs testing'))
+  })
+
+  it('keeps a rename when "Track in bell" is clicked before the save ends', async () => {
+    const first = deferred()
+    mocks.setMarkDefinitions.mockReturnValueOnce(first.promise)
+    renderPane()
+    const input = screen.getByLabelText('Name of Needs testing')
+    fireEvent.change(input, { target: { value: 'QA' } })
+    fireEvent.blur(input)
+    fireEvent.click(
+      screen.getByRole('switch', { name: 'Track Needs testing in bell' })
+    )
+
+    // The second save waits for the first one.
+    expect(mocks.setMarkDefinitions).toHaveBeenCalledTimes(1)
+    first.resolve([])
+    await waitFor(() =>
+      expect(mocks.setMarkDefinitions).toHaveBeenCalledTimes(2)
+    )
+    expect(savedList()[1]).toEqual([
+      reviewLater,
+      { ...needsTesting, name: 'QA', tracked: true },
+    ])
+  })
+
+  it('keeps every step of quick reorder clicks', async () => {
+    const qa: MarkDefinition = {
+      name: 'QA',
+      color: '#22c55e',
+      icon: null,
+      tracked: false,
+    }
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(preferencesQueryKeys.preferences('remote-1'), {
+      mark_definitions: [reviewLater, needsTesting, qa],
+    } as AppPreferences)
+    const first = deferred()
+    mocks.setMarkDefinitions.mockReturnValueOnce(first.promise)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SettingsTargetProvider serverId="remote-1">
+          <MarksPane />
+        </SettingsTargetProvider>
+      </QueryClientProvider>
+    )
+    const names = () =>
+      screen
+        .getAllByLabelText(/^Name of /)
+        .map(input => (input as HTMLInputElement).value)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Move Review later down' })
+    )
+    // The new order shows before the server answers.
+    await waitFor(() =>
+      expect(names()).toEqual(['Needs testing', 'Review later', 'QA'])
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Move Review later down' })
+    )
+    await waitFor(() =>
+      expect(names()).toEqual(['Needs testing', 'QA', 'Review later'])
+    )
+
+    first.resolve([])
+    await waitFor(() =>
+      expect(mocks.setMarkDefinitions).toHaveBeenCalledTimes(2)
+    )
+    expect(mocks.setMarkDefinitions.mock.calls[0]?.[1]).toEqual([
+      needsTesting,
+      reviewLater,
+      qa,
+    ])
+    expect(savedList()[1]).toEqual([needsTesting, qa, reviewLater])
   })
 
   it('saves an emoji icon, and an empty icon as none', () => {

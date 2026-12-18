@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react'
+import { useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowDown, ArrowUp, Check, Trash2 } from '@/components/icons/reicon'
 import { Button } from '@/components/ui/button'
@@ -18,7 +19,9 @@ import { MARK_LIST_LEVEL, useMarkDefinitions } from '@/lib/marks'
 import { useServerMarksLevel } from '@/lib/marks-level'
 import { useSettingsTargetServerId } from '@/lib/settings-target'
 import { setMarkDefinitions } from '@/services/marks'
-import type { MarkDefinition } from '@/types/preferences'
+import { preferencesQueryKeys } from '@/services/preferences'
+import type { AppPreferences, MarkDefinition } from '@/types/preferences'
+import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { SettingsSection } from '../SettingsSection'
 
 /** Settings → Marks: the mark list of the server that Settings targets. */
@@ -26,20 +29,14 @@ export function MarksPane() {
   const serverId = useSettingsTargetServerId()
   const marksLevel = useServerMarksLevel(serverId)
   const definitions = useMarkDefinitions(serverId)
-
-  /** Save the whole list. Returns false when the server rejects it. */
-  const save = useCallback(
-    async (next: MarkDefinition[]) => {
-      try {
-        await setMarkDefinitions(serverId, next)
-        return true
-      } catch (error) {
-        toast.error(`Failed to save marks: ${error}`)
-        return false
-      }
-    },
-    [serverId]
-  )
+  const queryClient = useQueryClient()
+  /** Saves run one after another; `list` is the list with every queued edit. */
+  const queue = useRef({
+    tail: Promise.resolve() as Promise<unknown>,
+    list: null as MarkDefinition[] | null,
+    count: 0,
+    failed: false,
+  })
 
   if (marksLevel < MARK_LIST_LEVEL) {
     return (
@@ -51,15 +48,95 @@ export function MarksPane() {
     )
   }
 
+  const preferencesKey = preferencesQueryKeys.preferences(
+    serverId ?? LOCAL_SERVER_ID
+  )
+  const showList = (list: MarkDefinition[]) =>
+    queryClient.setQueryData<AppPreferences>(preferencesKey, old =>
+      old ? { ...old, mark_definitions: list } : old
+    )
+
+  /** The list with every queued edit applied: the base of the next edit. */
+  const latestList = () =>
+    queue.current.list ??
+    queryClient.getQueryData<AppPreferences>(preferencesKey)
+      ?.mark_definitions ??
+    definitions
+
+  /**
+   * Queue one edit that turns the list into `next`. `set_mark_definitions`
+   * replaces the whole list, so each edit builds on the one before (not on
+   * this render's list), and saves run in order. `showNow` shows `next` at
+   * once; renames wait, so the row does not remount under the pointer.
+   */
+  const enqueue = (
+    next: MarkDefinition[],
+    send: () => Promise<boolean>,
+    showNow = true
+  ): Promise<boolean> => {
+    const state = queue.current
+    state.list = next
+    state.count += 1
+    if (showNow) {
+      void queryClient.cancelQueries({ queryKey: preferencesKey })
+      showList(next)
+    }
+    const started =
+      state.count === 1
+        ? new Promise<boolean>(resolve => resolve(send()))
+        : state.tail.then(send)
+    const result = started.then(
+      ok => {
+        if (!ok) state.failed = true
+        return ok
+      },
+      () => {
+        state.failed = true
+        return false
+      }
+    )
+    state.tail = result.finally(() => {
+      state.count -= 1
+      // A save answer is older than the edits still queued: keep showing them.
+      if (state.count > 0) {
+        if (state.list) showList(state.list)
+        return
+      }
+      state.list = null
+      if (state.failed) {
+        state.failed = false
+        void queryClient.invalidateQueries({ queryKey: preferencesKey })
+      }
+    })
+    return result
+  }
+
+  /** Save the whole list. Returns false when the server rejects it. */
+  const save = (next: MarkDefinition[], showNow = true) =>
+    enqueue(
+      next,
+      async () => {
+        try {
+          await setMarkDefinitions(serverId, next)
+          return true
+        } catch (error) {
+          toast.error(`Failed to save marks: ${error}`)
+          return false
+        }
+      },
+      showNow
+    )
+
   const update = (index: number, patch: Partial<MarkDefinition>) =>
     save(
-      definitions.map((definition, i) =>
+      latestList().map((definition, i) =>
         i === index ? { ...definition, ...patch } : definition
-      )
+      ),
+      patch.name === undefined
     )
 
   const move = (index: number, offset: -1 | 1) => {
-    const next = [...definitions]
+    const next = [...latestList()]
     const [item] = next.splice(index, 1)
     if (!item) return
     next.splice(index + offset, 0, item)
@@ -85,7 +162,7 @@ export function MarksPane() {
             onChange={patch => update(index, patch)}
             onMove={offset => move(index, offset)}
             onRemove={() =>
-              void save(definitions.filter((_, i) => i !== index))
+              void save(latestList().filter((_, i) => i !== index))
             }
           />
         ))}
@@ -93,7 +170,7 @@ export function MarksPane() {
       <AddMarkRow
         onAdd={name =>
           save([
-            ...definitions,
+            ...latestList(),
             { name, color: DEFAULT_MARK_COLOR, icon: null, tracked: false },
           ])
         }
