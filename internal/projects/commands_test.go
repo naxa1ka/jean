@@ -323,8 +323,8 @@ func TestUpdateWorktreeLabels(t *testing.T) {
 	if got := h.load().FindWorktree("w1").Labels; len(got) != 0 {
 		t.Fatalf("got %+v", got)
 	}
-	if ev := h.takeEvents(); len(ev) != 0 {
-		t.Fatalf("label updates emit nothing, got %v", ev)
+	if ev := h.takeEvents(); !reflect.DeepEqual(ev, []string{projectsInvalidated, projectsInvalidated}) {
+		t.Fatalf("each label update emits projects, got %v", ev)
 	}
 }
 
