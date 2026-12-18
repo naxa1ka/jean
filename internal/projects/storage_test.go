@@ -1,9 +1,12 @@
 package projects
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/coollabsio/jean/internal/core"
@@ -226,5 +229,85 @@ func TestLoadDropsOrphanedWorktreesAndRecreatesBaseSessions(t *testing.T) {
 	again, _ := LoadProjectsData(rt)
 	if len(again.Worktrees) != len(data.Worktrees) || again.FindBaseSession("p").ID != base.ID || len(restored) != 1 {
 		t.Fatal("second load must be a no-op")
+	}
+}
+
+func folderProject(id string) Project {
+	return Project{ID: id, Name: id, IsFolder: true, AddedAt: 1}
+}
+
+func TestUpdateProjectsDataSavesAndSkips(t *testing.T) {
+	rt, err := core.NewRuntime(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := ProjectsPath(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateProjectsData(rt, func(d *ProjectsData) error {
+		d.AddProject(folderProject("a"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if readProjects(t, path).FindProject("a") == nil {
+		t.Fatal("mutation was not saved")
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	boom := errors.New("boom")
+	if err := UpdateProjectsData(rt, func(d *ProjectsData) error {
+		d.AddProject(folderProject("b"))
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("got %v, want boom", err)
+	}
+	if err := UpdateProjectsData(rt, func(d *ProjectsData) error {
+		d.AddProject(folderProject("c"))
+		return ErrNoChanges
+	}); err != nil {
+		t.Fatalf("ErrNoChanges must give nil, got %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("file changed:\n%s", after)
+	}
+	if _, err := os.Stat(path + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("no save may write a backup, stat err %v", err)
+	}
+}
+
+func TestUpdateProjectsDataIsAtomic(t *testing.T) {
+	rt, err := core.NewRuntime(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := UpdateProjectsData(rt, func(d *ProjectsData) error {
+				d.AddProject(folderProject(fmt.Sprintf("p-%d", i)))
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	data, err := LoadProjectsData(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Projects) != 20 {
+		t.Fatalf("got %d projects, want 20", len(data.Projects))
 	}
 }

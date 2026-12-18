@@ -56,6 +56,55 @@ func TestProjectsFileRoundTripsByteForByte(t *testing.T) {
 	}
 }
 
+// The fixture is projects.json as the fork (Rust) writes it, with the
+// fork-only keys. Go must keep every one of them on save.
+func TestForkProjectsFileKeepsForkKeys(t *testing.T) {
+	orig, err := os.ReadFile("testdata/projects_fork.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data ProjectsData
+	if err := json.Unmarshal(orig, &data); err != nil {
+		t.Fatal(err)
+	}
+	out, err := marshalJSON(data, "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	if err := json.Unmarshal(orig, &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("a fork key was lost or changed:\n%s", out)
+	}
+	if !bytes.Equal(orig, out) {
+		t.Fatalf("same keys but different bytes (key order?):\n%s", out)
+	}
+}
+
+func TestWorktreePoolSettingsMissingKeysUseDefaults(t *testing.T) {
+	if got := decode[ProjectWorktreePoolSettings](t, `{"enabled":true}`); got != (ProjectWorktreePoolSettings{true, 1, 2}) {
+		t.Fatalf("got %+v", got)
+	}
+	if got := decode[ProjectWorktreePoolSettings](t, `{}`); got != (ProjectWorktreePoolSettings{false, 1, 2}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestPlanQueueSettingsMissingKeysUseDefaults(t *testing.T) {
+	got := decode[ProjectPlanQueueSettings](t, `{}`)
+	if got.Enabled || got.DefaultModel != nil || got.FixFindings {
+		t.Fatalf("got %+v", got)
+	}
+	if out := mustJSON(t, got); out != `{"enabled":false,"default_model":null,"fix_findings":false}` {
+		t.Fatalf("got %s", out)
+	}
+}
+
 func TestEmptyListsAreWrittenAsArraysNotNull(t *testing.T) {
 	got := mustJSON(t, &ProjectsData{})
 	if got != `{"projects":[],"worktrees":[]}` {

@@ -88,6 +88,7 @@ function JeanConfigWizardContent() {
         // Preserve any pre-existing fields (e.g. provider binding).
         ...existingConfig,
         scripts: {
+          ...existingConfig?.scripts,
           setup: setupScript.trim() || null,
           teardown: teardownScript.trim() || null,
           run,

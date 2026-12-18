@@ -57,6 +57,22 @@ describe('JeanJsonPane', () => {
     })
   })
 
+  it('keeps scripts the pane does not manage', () => {
+    configResult = {
+      data: { ...config, scripts: { ...config.scripts, claim: 'c' } },
+      isLoading: false,
+    }
+    renderPane()
+
+    fireEvent.change(screen.getByLabelText('Setup'), {
+      target: { value: 'bun ci' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    const saved = mutate.mock.calls[0]?.[0] as { config: JeanConfig }
+    expect(saved.config.scripts.claim).toBe('c')
+  })
+
   it('shows the loaded config after the query finishes', () => {
     configResult = { data: undefined, isLoading: true }
     const { rerender } = renderPane()

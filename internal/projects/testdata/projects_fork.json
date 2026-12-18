@@ -1,0 +1,86 @@
+{
+  "projects": [
+    {
+      "id": "p-fork",
+      "name": "fork-app",
+      "path": "/srv/fork-app",
+      "default_branch": "main",
+      "added_at": 1767225600,
+      "order": 0,
+      "worktree_groups": [
+        {
+          "id": "g-review",
+          "name": "Review",
+          "order": 0
+        },
+        {
+          "id": "g-later",
+          "name": "Later",
+          "order": 1
+        }
+      ],
+      "is_folder": false,
+      "plan_queue_settings": {
+        "enabled": true,
+        "default_model": null,
+        "fix_findings": false
+      },
+      "worktree_pool_settings": {
+        "enabled": true,
+        "min_idle": 1,
+        "max_idle": 3
+      }
+    },
+    {
+      "id": "p-plain",
+      "name": "plain",
+      "path": "/srv/plain",
+      "default_branch": "master",
+      "added_at": 1767225700,
+      "order": 1,
+      "is_folder": false
+    }
+  ],
+  "worktrees": [
+    {
+      "id": "w-base",
+      "project_id": "p-fork",
+      "name": "main",
+      "path": "/srv/fork-app",
+      "branch": "main",
+      "created_at": 1767225600,
+      "session_type": "base",
+      "order": 0
+    },
+    {
+      "id": "w-grouped",
+      "project_id": "p-fork",
+      "name": "fuzzy-otter",
+      "path": "/home/u/jean/fork-app/fuzzy-otter",
+      "branch": "fuzzy-otter",
+      "base_branch": "main",
+      "created_at": 1767225800,
+      "session_type": "worktree",
+      "order": 1,
+      "group_id": "g-review",
+      "labels": [
+        {
+          "name": "Review",
+          "color": "#3b82f6",
+          "added_at": 1767225600123
+        }
+      ]
+    },
+    {
+      "id": "w-archived",
+      "project_id": "p-plain",
+      "name": "old-branch",
+      "path": "/home/u/jean/plain/old-branch",
+      "branch": "old-branch",
+      "created_at": 1767225900,
+      "session_type": "worktree",
+      "order": 1,
+      "archived_at": 1767312000
+    }
+  ]
+}

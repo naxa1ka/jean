@@ -401,18 +401,17 @@ type reorderWorktreesArgs struct {
 // reorderWorktrees numbers worktrees from 1 in the given order. Base sessions
 // stay at 0 and take no slot.
 func reorderWorktrees(_ context.Context, rt *core.Runtime, a reorderWorktreesArgs) (any, error) {
-	data, err := LoadProjectsData(rt)
-	if err != nil {
-		return nil, err
-	}
-	next := uint32(1)
-	for _, id := range a.WorktreeIDs {
-		if w := data.FindWorktree(id); w != nil && w.SessionType != SessionBase {
-			w.Order = next
-			next++
+	err := UpdateProjectsData(rt, func(data *ProjectsData) error {
+		next := uint32(1)
+		for _, id := range a.WorktreeIDs {
+			if w := data.FindWorktree(id); w != nil && w.SessionType != SessionBase {
+				w.Order = next
+				next++
+			}
 		}
-	}
-	if err := SaveProjectsData(rt, data); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	rt.EmitCacheInvalidation("projects")
@@ -646,15 +645,32 @@ func setIfProvided[T any](stored **T, incoming *T) {
 // invalidates only when a provided value changed, because pollers resend the
 // same values constantly.
 func updateWorktreeCachedStatus(_ context.Context, rt *core.Runtime, a updateWorktreeCachedStatusArgs) (any, error) {
-	data, err := LoadProjectsData(rt)
+	changed := false
+	err := UpdateProjectsData(rt, func(data *ProjectsData) error {
+		w := data.FindWorktree(a.WorktreeID)
+		if w == nil {
+			return errWorktreeNotFound(a.WorktreeID)
+		}
+		if !cachedStatusChanged(w, a) {
+			return ErrNoChanges
+		}
+		applyCachedStatusUpdate(w, a)
+		changed = true
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	w := data.FindWorktree(a.WorktreeID)
-	if w == nil {
-		return nil, errWorktreeNotFound(a.WorktreeID)
+	if changed {
+		rt.EmitCacheInvalidation("projects")
 	}
-	changed := (a.Branch != nil && *a.Branch != w.Branch) ||
+	return nil, nil
+}
+
+// cachedStatusChanged reports whether the update carries a value that differs
+// from what w stores.
+func cachedStatusChanged(w *Worktree, a updateWorktreeCachedStatusArgs) bool {
+	return (a.Branch != nil && *a.Branch != w.Branch) ||
 		providedValueChanged(a.PRStatus, w.CachedPRStatus) ||
 		providedValueChanged(a.CheckStatus, w.CachedCheckStatus) ||
 		providedValueChanged(a.BehindCount, w.CachedBehindCount) ||
@@ -668,10 +684,10 @@ func updateWorktreeCachedStatus(_ context.Context, rt *core.Runtime, a updateWor
 		providedValueChanged(a.WorktreeAheadCount, w.CachedWorktreeAheadCount) ||
 		providedValueChanged(a.UnpushedCount, w.CachedUnpushedCount) ||
 		providedValueChanged(a.BaseBranch, w.BaseBranch)
-	if !changed {
-		return nil, nil
-	}
+}
 
+// applyCachedStatusUpdate stores the provided values on w.
+func applyCachedStatusUpdate(w *Worktree, a updateWorktreeCachedStatusArgs) {
 	if a.Branch != nil {
 		w.Branch = *a.Branch
 		// A base session's display name follows its branch.
@@ -693,12 +709,6 @@ func updateWorktreeCachedStatus(_ context.Context, rt *core.Runtime, a updateWor
 	setIfProvided(&w.CachedUnpushedCount, a.UnpushedCount)
 	setIfProvided(&w.BaseBranch, a.BaseBranch)
 	w.CachedStatusAt = core.Ptr(core.NowSecs())
-
-	if err := SaveProjectsData(rt, data); err != nil {
-		return nil, err
-	}
-	rt.EmitCacheInvalidation("projects")
-	return nil, nil
 }
 
 // =============================================================================

@@ -2547,6 +2547,7 @@ export interface JeanConfig {
   scripts: {
     setup: string | null
     teardown: string | null
+    claim?: string | null
     run: string | string[] | null
   }
   ports?: PortEntry[] | null
