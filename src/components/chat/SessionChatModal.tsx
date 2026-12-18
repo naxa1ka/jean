@@ -21,6 +21,7 @@ import {
 import { ChevronDown, Plus, X } from '@/components/icons/reicon'
 import { ModalCloseButton } from '@/components/ui/modal-close-button'
 import { cn } from '@/lib/utils'
+import { isSessionBusyForClose } from '@/lib/close-session-toast-action'
 import { Button, raisedToolbar } from '@/components/ui/button'
 import {
   Tooltip,
@@ -1133,13 +1134,17 @@ export const SessionChatModal = memo(function SessionChatModal({
           `Kept ${keptOpen} running session${keptOpen === 1 ? '' : 's'} open`
         )
       }
-      const [first, ...rest] = closable
-      if (!first) return
+      if (closable.length === 0) return
 
       const run = () => {
+        // Re-check at confirm time: a session can start running while the
+        // dialog is open, and closeSessions closes the first ID unchecked.
+        const toClose = closable.filter(s => !isSessionBusyForClose(s.id))
+        const [first, ...rest] = toClose
+        if (!first) return
         const { activeSessionIds, setActiveSession } = useChatStore.getState()
         const activeId = activeSessionIds[worktreeId]
-        if (activeId && closable.some(s => s.id === activeId)) {
+        if (activeId && toClose.some(s => s.id === activeId)) {
           setActiveSession(worktreeId, target.id)
         }
         void closeSessions(
