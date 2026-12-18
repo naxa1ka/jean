@@ -2037,6 +2037,8 @@ export interface LabelData {
   color: string
   /** Show this worktree label as a project-view filter tab when used in the current project */
   pinned?: boolean
+  /** When the label was added, in milliseconds (set on session marks) */
+  added_at?: number
 }
 
 /** ACP-advertised controls; Jean must not invent supported values. */

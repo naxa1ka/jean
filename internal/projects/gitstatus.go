@@ -960,21 +960,26 @@ func gsRefreshStatuses(rt *core.Runtime, worktrees []Worktree, projectDefault st
 	if len(statuses) == 0 {
 		return
 	}
-	data, err := LoadProjectsData(rt)
+	loaded := false
+	err := UpdateProjectsData(rt, func(data *ProjectsData) error {
+		loaded = true
+		changed := false
+		for _, s := range statuses {
+			if w := data.FindWorktree(s.WorktreeID); w != nil && gsApplyCachedStatus(w, s) {
+				changed = true
+			}
+		}
+		if !changed {
+			return ErrNoChanges
+		}
+		return nil
+	})
 	if err != nil {
-		log.Printf("Failed to load projects while batching git status cache updates")
-		return
-	}
-	changed := false
-	for _, s := range statuses {
-		if w := data.FindWorktree(s.WorktreeID); w != nil && gsApplyCachedStatus(w, s) {
-			changed = true
+		if !loaded {
+			log.Printf("Failed to load projects while batching git status cache updates")
+			return
 		}
-	}
-	if changed {
-		if err := SaveProjectsData(rt, data); err != nil {
-			log.Printf("Failed to save batched git status cache updates: %v", err)
-		}
+		log.Printf("Failed to save batched git status cache updates: %v", err)
 	}
 }
 

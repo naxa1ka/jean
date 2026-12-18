@@ -209,6 +209,32 @@ func TestResolveClaudeCommand(t *testing.T) {
 	}
 }
 
+func TestJeanConfigKeepsClaim(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t)
+	args := argsJSON(t, map[string]string{"projectPath": dir})
+	h.mustCall("save_jean_config", `{"projectPath":`+argsJSON(t, dir)+`,"config":{"scripts":{"setup":"a","teardown":null,"claim":"c","run":null}}}`)
+	raw, err := os.ReadFile(filepath.Join(dir, "jean.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFile := "{\n  \"scripts\": {\n    \"setup\": \"a\",\n    \"teardown\": null,\n    \"claim\": \"c\",\n    \"run\": null\n  }\n}\n"
+	if string(raw) != wantFile {
+		t.Fatalf("file %q", raw)
+	}
+	if got := h.mustCall("get_jean_config", args); got != `{"scripts":{"setup":"a","teardown":null,"claim":"c","run":null}}` {
+		t.Fatalf("got %s", got)
+	}
+	h.mustCall("save_jean_config", `{"projectPath":`+argsJSON(t, dir)+`,"config":{"scripts":{"setup":"a","teardown":null,"run":null}}}`)
+	raw, err = os.ReadFile(filepath.Join(dir, "jean.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "claim") {
+		t.Fatalf("absent claim must not be written: %q", raw)
+	}
+}
+
 func TestJeanConfigRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	h := newHarness(t)

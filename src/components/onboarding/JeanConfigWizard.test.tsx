@@ -122,6 +122,24 @@ describe('JeanConfigWizard provider preservation', () => {
     })
   })
 
+  it('keeps scripts the wizard does not manage', async () => {
+    const user = userEvent.setup()
+    projectsMock.jeanConfigData = {
+      scripts: { setup: null, teardown: null, claim: 'c', run: null },
+      ports: null,
+    }
+
+    render(<JeanConfigWizard />)
+
+    await user.type(screen.getByPlaceholderText('e.g. npm install'), 'npm ci')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    const payload = projectsMock.saveMutateAsync.mock.calls[0]?.[0] as {
+      config: { scripts: { claim?: string | null } }
+    }
+    expect(payload.config.scripts.claim).toBe('c')
+  })
+
   it('keeps Save disabled while the config query is still loading', async () => {
     const user = userEvent.setup()
     projectsMock.jeanConfigIsLoading = true

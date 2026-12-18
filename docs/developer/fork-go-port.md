@@ -18,7 +18,7 @@ Each slice sets its own row to `done`.
 | NN | Slice | Ports fork commit(s) | Status |
 |---|---|---|---|
 | 01 | upstream-base — merge commit with tree = upstream v1.1.6; this file | — | done |
-| 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | pending |
+| 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | done |
 | 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | pending |
 | 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | pending |
 | 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | pending |
@@ -102,3 +102,6 @@ on save, so each key must be a typed field (slices 02–03 add them).
 - Do not regenerate preferences golden files on Windows; edit them by hand.
 
 ## Notes
+
+- 2026-12-18 slice 02: `projects.UpdateProjectsData` is the only safe read-modify-write of projects.json;
+  new writers must use it. `jean.json` panes now keep unknown `scripts` keys.

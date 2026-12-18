@@ -82,6 +82,8 @@ type LabelData struct {
 	Name   string `json:"name"`
 	Color  string `json:"color"`
 	Pinned bool   `json:"pinned,omitempty"`
+	// AddedAt is in milliseconds, written by fork session marks.
+	AddedAt *uint64 `json:"added_at,omitempty"`
 }
 
 // DedupeLabelsByName drops later labels whose name matches an earlier one,
@@ -238,6 +240,7 @@ type JeanConfig struct {
 type JeanScripts struct {
 	Setup    *string    `json:"setup"`
 	Teardown *string    `json:"teardown"`
+	Claim    *string    `json:"claim,omitempty"`
 	Run      *RunScript `json:"run"`
 }
 
@@ -316,36 +319,72 @@ func NormalizeSentryProjectLinks(links []SentryProjectLink) []SentryProjectLink 
 	return out
 }
 
+// WorktreeGroup is a named, user-made group of worktrees inside one project.
+type WorktreeGroup struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Order uint32 `json:"order"`
+}
+
+// ProjectPlanQueueSettings are the per-project plan queue settings.
+type ProjectPlanQueueSettings struct {
+	Enabled bool `json:"enabled"`
+	// DefaultModel is written as null when unset, as the fork does.
+	DefaultModel *string `json:"default_model"`
+	FixFindings  bool    `json:"fix_findings"`
+}
+
+// ProjectWorktreePoolSettings are the per-project pool of ready worktrees.
+// Missing keys default to enabled=false, min_idle=1, max_idle=2.
+type ProjectWorktreePoolSettings struct {
+	Enabled bool   `json:"enabled"`
+	MinIdle uint32 `json:"min_idle"`
+	MaxIdle uint32 `json:"max_idle"`
+}
+
+func (s *ProjectWorktreePoolSettings) UnmarshalJSON(data []byte) error {
+	type plain ProjectWorktreePoolSettings
+	p := plain{MinIdle: 1, MaxIdle: 2}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*s = ProjectWorktreePoolSettings(p)
+	return nil
+}
+
 // Project is a git project added to Jean, or a folder that groups projects.
 type Project struct {
-	ID                     string                      `json:"id"`
-	Name                   string                      `json:"name"`
-	Path                   string                      `json:"path"`
-	DefaultBranch          string                      `json:"default_branch"`
-	AddedAt                uint64                      `json:"added_at"`
-	Order                  uint32                      `json:"order"`
-	ParentID               *string                     `json:"parent_id,omitempty"`
-	IsFolder               bool                        `json:"is_folder"`
-	AvatarPath             *string                     `json:"avatar_path,omitempty"`
-	DefaultAvatarPath      *string                     `json:"default_avatar_path,omitempty"`
-	EnabledMCPServers      []string                    `json:"enabled_mcp_servers,omitzero"`
-	KnownMCPServers        []string                    `json:"known_mcp_servers,omitempty"`
-	CustomSystemPrompt     *string                     `json:"custom_system_prompt,omitempty"`
-	DefaultProvider        *string                     `json:"default_provider,omitempty"`
-	DefaultBackend         *string                     `json:"default_backend,omitempty"`
-	WorktreesDir           *string                     `json:"worktrees_dir,omitempty"`
-	LinearAPIKey           *string                     `json:"linear_api_key,omitempty"`
-	LinearTeamID           *string                     `json:"linear_team_id,omitempty"`
-	Plane                  *PlaneProjectSettings       `json:"plane,omitempty"`
-	SentryAuthToken        *string                     `json:"sentry_auth_token,omitempty"`
-	SentryOrganizationSlug *string                     `json:"sentry_organization_slug,omitempty"`
-	SentryProjectSlug      *string                     `json:"sentry_project_slug,omitempty"`
-	SentryProjects         []SentryProjectLink         `json:"sentry_projects,omitempty"`
-	SentryBaseURL          *string                     `json:"sentry_base_url,omitempty"`
-	LinkedProjectIDs       []string                    `json:"linked_project_ids,omitempty"`
-	AutoFixSettings        *ProjectAutoFixSettings     `json:"auto_fix_settings,omitempty"`
-	Server                 *ProjectServer              `json:"server,omitempty"`
-	Magic                  *preferences.MagicOverrides `json:"magic,omitempty"`
+	ID                     string                       `json:"id"`
+	Name                   string                       `json:"name"`
+	Path                   string                       `json:"path"`
+	DefaultBranch          string                       `json:"default_branch"`
+	AddedAt                uint64                       `json:"added_at"`
+	Order                  uint32                       `json:"order"`
+	ParentID               *string                      `json:"parent_id,omitempty"`
+	WorktreeGroups         []WorktreeGroup              `json:"worktree_groups,omitempty"`
+	IsFolder               bool                         `json:"is_folder"`
+	AvatarPath             *string                      `json:"avatar_path,omitempty"`
+	DefaultAvatarPath      *string                      `json:"default_avatar_path,omitempty"`
+	EnabledMCPServers      []string                     `json:"enabled_mcp_servers,omitzero"`
+	KnownMCPServers        []string                     `json:"known_mcp_servers,omitempty"`
+	CustomSystemPrompt     *string                      `json:"custom_system_prompt,omitempty"`
+	DefaultProvider        *string                      `json:"default_provider,omitempty"`
+	DefaultBackend         *string                      `json:"default_backend,omitempty"`
+	WorktreesDir           *string                      `json:"worktrees_dir,omitempty"`
+	LinearAPIKey           *string                      `json:"linear_api_key,omitempty"`
+	LinearTeamID           *string                      `json:"linear_team_id,omitempty"`
+	Plane                  *PlaneProjectSettings        `json:"plane,omitempty"`
+	SentryAuthToken        *string                      `json:"sentry_auth_token,omitempty"`
+	SentryOrganizationSlug *string                      `json:"sentry_organization_slug,omitempty"`
+	SentryProjectSlug      *string                      `json:"sentry_project_slug,omitempty"`
+	SentryProjects         []SentryProjectLink          `json:"sentry_projects,omitempty"`
+	SentryBaseURL          *string                      `json:"sentry_base_url,omitempty"`
+	LinkedProjectIDs       []string                     `json:"linked_project_ids,omitempty"`
+	AutoFixSettings        *ProjectAutoFixSettings      `json:"auto_fix_settings,omitempty"`
+	PlanQueueSettings      *ProjectPlanQueueSettings    `json:"plan_queue_settings,omitempty"`
+	WorktreePoolSettings   *ProjectWorktreePoolSettings `json:"worktree_pool_settings,omitempty"`
+	Server                 *ProjectServer               `json:"server,omitempty"`
+	Magic                  *preferences.MagicOverrides  `json:"magic,omitempty"`
 }
 
 // EffectiveSentryLinks returns the assigned Sentry projects. A stored list
@@ -423,6 +462,7 @@ type Worktree struct {
 	PRPushBranch                *string         `json:"pr_push_branch,omitempty"`
 	Order                       uint32          `json:"order"`
 	Origin                      *WorktreeOrigin `json:"origin,omitempty"`
+	GroupID                     *string         `json:"group_id,omitempty"`
 	Labels                      []LabelData     `json:"labels,omitempty"`
 	// Label is the legacy single-label field: read for migration, never written.
 	Label        *LabelData `json:"-"`
