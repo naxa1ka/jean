@@ -67,6 +67,8 @@ import {
 import { isBaseSession, type Project, type Worktree } from '@/types/projects'
 import { NO_SESSION_LABELS, type Session } from '@/types/chat'
 import { SessionMarkChips } from './SessionMarkChips'
+import { useMarkDefinitions } from '@/lib/marks'
+import { getResourceServerId } from '@/lib/marks-level'
 import { canShowBrowserPane, isNativeApp } from '@/lib/environment'
 import {
   hasCloseConfirmBypassModifier,
@@ -463,6 +465,7 @@ export const SessionChatModal = memo(function SessionChatModal({
       : NO_SESSION_LABELS
   )
   const namingSessionIds = useChatStore(state => state.namingSessionIds)
+  const markDefinitions = useMarkDefinitions(getResourceServerId(worktreeId))
 
   // Rename session state
   const renameSession = useRenameSession()
@@ -1299,7 +1302,6 @@ export const SessionChatModal = memo(function SessionChatModal({
     return (
       <SessionContextMenuItems
         session={session}
-        hasLabel={!!useChatStore.getState().sessionLabels[session.id]}
         resumeCommand={getResumeCommand(session)}
         nativeClientPending={isOpeningInNativeClient}
         onRename={() => handleStartRename(session.id, session.name)}
@@ -1660,7 +1662,10 @@ export const SessionChatModal = memo(function SessionChatModal({
                               </Tooltip>
                             )}
                             {renamingSessionId !== session.id && (
-                              <SessionMarkChips labels={card.labels} />
+                              <SessionMarkChips
+                                labels={card.labels}
+                                definitions={markDefinitions}
+                              />
                             )}
                             {tab.collapsible &&
                               renamingSessionId !== session.id && (
