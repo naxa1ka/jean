@@ -168,11 +168,25 @@ func prFallbackPush(repoPath string) (prPushResult, error) {
 	return prPushResult{output: out, fellBack: true}, nil
 }
 
-// prForcePushHead pushes HEAD to remote/headRef with --force-with-lease.
-func prForcePushHead(repoPath, remote, headRef string, startErr string) (prPushResult, error) {
-	r, err := runGit(repoPath, "push", "--force-with-lease", remote, "HEAD:"+headRef)
+// prPushHeadToBranch pushes HEAD to remote/headRef without forcing. When the
+// remote branch has commits HEAD lacks (a colleague pushed), it merges them
+// into HEAD and pushes again; a force push would delete them. A merge error
+// (conflicts) is returned and nothing is pushed. Other push failures:
+// permission → permissionDenied, else the regular origin push.
+func prPushHeadToBranch(repoPath, remote, headRef, startErr string) (prPushResult, error) {
+	r, err := runGit(repoPath, "push", remote, "HEAD:"+headRef)
 	if err != nil {
 		return prPushResult{}, fmt.Errorf("%s: %v", startErr, err)
+	}
+	if !r.ok && prPushRejectedAsBehind(r.stderr) {
+		log.Printf("Push to %s/%s rejected as behind, merging remote branch: %s", remote, headRef, r.stderr)
+		if _, err := prGitPull(repoPath, headRef, remote); err != nil {
+			return prPushResult{}, err
+		}
+		r, err = runGit(repoPath, "push", remote, "HEAD:"+headRef)
+		if err != nil {
+			return prPushResult{}, fmt.Errorf("%s: %v", startErr, err)
+		}
 	}
 	if r.ok {
 		return prPushResult{output: prPushOutputText(r), pushedRemote: remote, pushedBranch: headRef}, nil
@@ -186,8 +200,9 @@ func prForcePushHead(repoPath, remote, headRef string, startErr string) (prPushR
 }
 
 // prGitPushToPR pushes to the PR's head branch: origin for same-repo PRs,
-// the fork remote (added when missing) for fork PRs. It falls back to a
-// regular push when gh or the PR push fails.
+// the fork remote (added when missing) for fork PRs. It never forces: new
+// commits on the PR branch are merged into HEAD first (prPushHeadToBranch).
+// It falls back to a regular push when gh or the PR push fails.
 func prGitPushToPR(repoPath string, prNumber uint32, ghBinary string) (prPushResult, error) {
 	// Off GitHub, PR source branches are taken to be regular origin branches.
 	if gitProvider(repoPath) != projects.ProviderGitHub {
@@ -219,7 +234,7 @@ func prGitPushToPR(repoPath string, prNumber uint32, ghBinary string) (prPushRes
 		return prPushResult{}, err
 	}
 	if cross, _ := info.boolean("isCrossRepository"); !cross {
-		return prForcePushHead(repoPath, "origin", headRef, "Failed to run git push")
+		return prPushHeadToBranch(repoPath, "origin", headRef, "Failed to run git push")
 	}
 
 	forkOwner, ok := info.object("headRepositoryOwner").str("login")
@@ -260,14 +275,7 @@ func prGitPushToPR(repoPath string, prNumber uint32, ghBinary string) (prPushRes
 		}
 	}
 
-	fetch, err := runGit(repoPath, "fetch", remoteName, headRef)
-	if err != nil {
-		return prPushResult{}, fmt.Errorf("Failed to fetch from fork: %v", err)
-	}
-	if !fetch.ok {
-		log.Printf("Fetch from fork failed (continuing with push): %s", fetch.stderr)
-	}
-	return prForcePushHead(repoPath, remoteName, headRef, "Failed to push to fork")
+	return prPushHeadToBranch(repoPath, remoteName, headRef, "Failed to push to fork")
 }
 
 // prFindRemoteLine is the name of the first `git remote -v` line that

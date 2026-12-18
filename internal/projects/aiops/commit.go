@@ -468,7 +468,7 @@ func pushToRemote(repo, remote string) error {
 
 // pushForCommit pushes after a commit. With a PR number (ignored for base
 // sessions) it runs the PR-aware git_push command (fork remotes,
-// --force-with-lease, fallback); otherwise `git push -u <remote> HEAD`.
+// merges new PR branch commits, never forces, fallback); otherwise `git push -u <remote> HEAD`.
 // It returns (fellBack, permissionDenied).
 func pushForCommit(ctx context.Context, rt *core.Runtime, repo, remote string, prNumber *uint32) (bool, bool, error) {
 	data, err := projects.LoadProjectsData(rt)

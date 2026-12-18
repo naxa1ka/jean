@@ -188,7 +188,9 @@ func rebaseWorktree(_ context.Context, rt *core.Runtime, a pmRebaseWorktreeArgs)
 }
 
 // pmRebaseOntoBase commits pending changes, fetches <remote> <base>, rebases
-// onto <remote>/<base>, and pushes with --force-with-lease.
+// onto <remote>/<base>, and pushes with --force-with-lease and
+// --force-if-includes (refuses to drop remote commits the rebased branch
+// never included).
 func pmRebaseOntoBase(repoPath, baseBranch string, commitMessage, baseRemote *string) (string, error) {
 	remote := "origin"
 	if baseRemote != nil {
@@ -234,7 +236,7 @@ func pmRebaseOntoBase(repoPath, baseBranch string, commitMessage, baseRemote *st
 		return "", fmt.Errorf("Rebase failed (conflicts likely). Rebase has been aborted.\n%s", r.stderr)
 	}
 
-	r, err = runGit(repoPath, "push", "--force-with-lease")
+	r, err = runGit(repoPath, "push", "--force-with-lease", "--force-if-includes")
 	if err != nil {
 		return "", fmt.Errorf("Failed to push: %v", err)
 	}

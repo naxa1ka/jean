@@ -642,6 +642,33 @@ describe('git-status service', () => {
   })
 
   describe('performGitSync', () => {
+    it('shows a merge-conflict toast when the push hits conflicts', async () => {
+      mockInvoke.mockImplementation(async (cmd: string) => {
+        if (cmd === 'git_push')
+          throw new Error(
+            "Merge conflicts in: a.txt. Resolve manually or run 'git merge --abort'"
+          )
+        return undefined
+      })
+
+      await performGitSync({
+        needsPull: false,
+        needsPush: true,
+        prNumber: 7,
+        pull: {
+          worktreeId: 'wt-conflict',
+          worktreePath: '/path/to/repo',
+          baseBranch: 'main',
+        },
+      })
+
+      expect(mockToast.warning).toHaveBeenCalledWith(
+        'Sync resulted in merge conflicts',
+        expect.objectContaining({ id: 'toast-1', duration: Infinity })
+      )
+      expect(mockToast.error).not.toHaveBeenCalled()
+    })
+
     it('reports the worktree as syncing for the whole pull and push, then clears', async () => {
       const { result } = renderHook(() => useIsGitSyncing('wt-sync'))
       const seen: boolean[] = []
