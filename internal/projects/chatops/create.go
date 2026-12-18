@@ -338,6 +338,8 @@ func (j *cwJob) run(rt *core.Runtime) {
 			j.path = filepath.Join(j.worktreesDir, projects.SanitizeFolderName(j.name))
 		} else {
 			j.name = branch
+			pooled.Branch = branch
+			poolSetBranch(rt, *pooled)
 		}
 	}
 	if pooled == nil {

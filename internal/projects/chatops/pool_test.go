@@ -490,3 +490,40 @@ func TestCWCreateWorktreeFromPoolPrepareFailureCreatesFresh(t *testing.T) {
 		t.Fatalf("broken entry not discarded: %+v", got)
 	}
 }
+
+// A claim whose record cannot be saved is discarded: the discard must delete
+// the renamed branch, not the pool's old one.
+func TestCWCreateWorktreeFromPoolSaveFailureDeletesRenamedBranch(t *testing.T) {
+	p, entry, _ := poolFilledProject(t, "")
+	// Hold the records lock so the job waits in saveRecord, then make
+	// projects.json (and its backups) unreadable.
+	recordsMu.Lock()
+	p.create(map[string]any{"customName": "feat-e"})
+	files, err := filepath.Glob(filepath.Join(p.h.rt.DataDir, "projects.json*"))
+	if err != nil || len(files) == 0 {
+		recordsMu.Unlock()
+		t.Fatalf("projects files: %v %v", files, err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("{"), 0o644); err != nil {
+			recordsMu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	recordsMu.Unlock()
+	p.createError()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for len(poolRead(t, p.h.rt)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("entry not discarded: %+v", poolRead(t, p.h.rt))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := gitT(t, p.repo, "branch", "--list", "feat-e", entry.Branch); got != "" {
+		t.Fatalf("branches left behind: %q", got)
+	}
+	if _, err := os.Stat(entry.Path); !os.IsNotExist(err) {
+		t.Fatalf("checkout not removed: %v", err)
+	}
+}

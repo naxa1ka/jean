@@ -471,6 +471,22 @@ func poolPrepareTaken(entry projects.PoolEntry, name, startPoint string) (string
 	return renameCurrentBranch(entry.Path, name)
 }
 
+// poolSetBranch records a taken entry's renamed branch in the pool file, so a
+// discard or the restart cleanup deletes (and tears down) the right branch.
+func poolSetBranch(rt *core.Runtime, entry projects.PoolEntry) {
+	err := projects.UpdateWorktreePool(rt, func(d *projects.WorktreePoolData) error {
+		for i := range d.Entries {
+			if d.Entries[i].ID == entry.ID {
+				d.Entries[i].Branch = entry.Branch
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("Worktree pool: failed to record branch %s for %s: %v", entry.Branch, entry.Path, err)
+	}
+}
+
 func sameStringPtr(a, b *string) bool {
 	if a == nil || b == nil {
 		return a == b
