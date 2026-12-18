@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -569,4 +570,88 @@ func TestGetServerPlatform(t *testing.T) {
 	if s := string(out); s != `"linux"` && s != `"mac"` && s != `"windows"` {
 		t.Fatalf("platform = %s", s)
 	}
+}
+
+// --- fork keys (mark definitions, archive retention, close confirm) ---
+
+func TestForkPreferenceKeysRoundTrip(t *testing.T) {
+	in := `{"archive_retention_days":0,"close_confirm_bypass_modifier":"alt","mark_definitions":[{"name":"A","color":"#fff","icon":null,"tracked":true},{"name":"B","color":"#000","icon":"🐞","tracked":false}],"marks_migrated":true}`
+	var p AppPreferences
+	mustDecode(t, []byte(in), &p)
+	if p.ArchiveRetentionDays != 0 || p.CloseConfirmBypassModifier != "alt" || !p.MarksMigrated ||
+		len(p.MarkDefinitions) != 2 || p.MarkDefinitions[0].Icon != nil || p.MarkDefinitions[1].Icon == nil ||
+		*p.MarkDefinitions[1].Icon != "🐞" || !p.MarkDefinitions[0].Tracked {
+		t.Fatalf("decoded: %+v", p)
+	}
+	out, err := fileContents(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want map[string]any
+	mustDecode(t, out, &got)
+	mustDecode(t, []byte(in), &want)
+	for key, w := range want {
+		if !reflect.DeepEqual(got[key], w) {
+			t.Errorf("%s = %v, want %v", key, got[key], w)
+		}
+	}
+}
+
+func TestForkPreferenceKeysDefaults(t *testing.T) {
+	var p AppPreferences
+	mustDecode(t, []byte(`{}`), &p)
+	if p.ArchiveRetentionDays != 7 || p.CloseConfirmBypassModifier != "none" || p.MarksMigrated ||
+		!reflect.DeepEqual(p.MarkDefinitions, DefaultMarkDefinitions()) {
+		t.Fatalf("defaults: %+v", p)
+	}
+	seed := DefaultMarkDefinitions()
+	if len(seed) != 2 || seed[0].Name != "Review later" || seed[0].Icon == nil || *seed[0].Icon != "🔖" ||
+		!seed[0].Tracked || seed[1].Name != "Needs testing" || seed[1].Icon != nil || seed[1].Tracked {
+		t.Fatalf("seed marks: %+v", seed)
+	}
+	seed[0].Name = "changed"
+	if DefaultMarkDefinitions()[0].Name != "Review later" {
+		t.Fatal("DefaultMarkDefinitions shares its slice")
+	}
+}
+
+func TestSaveKeepsServerManagedMarkKeys(t *testing.T) {
+	rt := newRuntime(t)
+	stored := Default()
+	icon := "⭐"
+	stored.MarkDefinitions = []MarkDefinition{{Name: "Custom", Color: "#123456", Icon: &icon, Tracked: true}}
+	stored.MarksMigrated = true
+	path, err := preferencesPath(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePreferencesFile(path, stored); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string) {
+		t.Helper()
+		p, err := Load(rt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(p.MarkDefinitions, stored.MarkDefinitions) || !p.MarksMigrated {
+			t.Fatalf("%s changed the mark keys: %+v, migrated %v", step, p.MarkDefinitions, p.MarksMigrated)
+		}
+	}
+	mustDispatch(t, rt, "save_preferences", map[string]any{"preferences": map[string]any{"theme": "dark"}})
+	check("save_preferences")
+	mustDispatch(t, rt, "patch_preferences", map[string]any{"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false}})
+	check("patch_preferences")
+}
+
+func TestCloseConfirmModifierIsClientOnly(t *testing.T) {
+	rt := newRuntime(t)
+	var env ServerPreferencesEnvelope
+	mustDecode(t, mustDispatch(t, rt, "get_server_preferences", nil), &env)
+	if _, ok := env.Preferences["close_confirm_bypass_modifier"]; ok {
+		t.Fatal("close_confirm_bypass_modifier leaked into server preferences")
+	}
+	wantError(t, rt, "update_server_preferences", map[string]any{
+		"patch": map[string]any{"close_confirm_bypass_modifier": "alt"}, "expectedRevision": env.Revision,
+	}, "'close_confirm_bypass_modifier' is a client-only preference")
 }

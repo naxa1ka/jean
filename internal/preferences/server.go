@@ -32,6 +32,7 @@ var clientOnlyPreferenceKeys = map[string]bool{
 	"zoom_level": true, "mobile_zoom_level": true, "sync_zoom_levels": true,
 	"window_vibrancy": true, "finished_session_animation_enabled": true,
 	"terminal_background": true, "terminal_background_custom": true,
+	"close_confirm_bypass_modifier": true,
 }
 
 // secretPreferenceKeys are replaced by "<key>_configured" booleans.

@@ -1589,6 +1589,23 @@ export interface AppPreferences {
    * every attached client — including remote sessions — uses this value.
    */
   browser_default_host?: string | null
+  /** Days before archived items are deleted (default 7, 0 = never) */
+  archive_retention_days?: number
+  /** Modifier key that skips the close confirmation (default 'none') */
+  close_confirm_bypass_modifier?: CloseConfirmBypassModifier
+  /** User-defined marks; server-managed (save_preferences keeps the stored list) */
+  mark_definitions?: MarkDefinition[]
+  /** Whether legacy labels were migrated to marks; server-managed */
+  marks_migrated?: boolean
+}
+
+export type CloseConfirmBypassModifier = 'shift' | 'alt' | 'ctrl' | 'none'
+
+export interface MarkDefinition {
+  name: string
+  color: string
+  icon: string | null
+  tracked: boolean
 }
 
 export type TerminalBackgroundMode = 'auto' | 'light' | 'dark' | 'custom'

@@ -166,6 +166,10 @@ type AppPreferences struct {
 	CommandcodeMaxTurns             uint32                      `json:"commandcode_max_turns"`
 	AgentBrowserEnabled             bool                        `json:"agent_browser_enabled"`
 	BrowserDefaultHost              *string                     `json:"browser_default_host,omitempty"`
+	ArchiveRetentionDays            uint32                      `json:"archive_retention_days"`
+	CloseConfirmBypassModifier      string                      `json:"close_confirm_bypass_modifier"`
+	MarkDefinitions                 []MarkDefinition            `json:"mark_definitions"`
+	MarksMigrated                   bool                        `json:"marks_migrated"`
 }
 
 // defaultAppPreferences returns the default AppPreferences.
@@ -331,6 +335,10 @@ func defaultAppPreferences() AppPreferences {
 		CommandcodeMaxTurns:             30,
 		AgentBrowserEnabled:             true,
 		BrowserDefaultHost:              nil,
+		ArchiveRetentionDays:            7,
+		CloseConfirmBypassModifier:      "none",
+		MarkDefinitions:                 DefaultMarkDefinitions(),
+		MarksMigrated:                   false,
 	}
 }
 
@@ -503,6 +511,10 @@ func (x *AppPreferences) UnmarshalJSON(data []byte) error {
 		CommandcodeMaxTurns:             30,
 		AgentBrowserEnabled:             true,
 		BrowserDefaultHost:              nil,
+		ArchiveRetentionDays:            7,
+		CloseConfirmBypassModifier:      "none",
+		MarkDefinitions:                 DefaultMarkDefinitions(),
+		MarksMigrated:                   false,
 	}
 	return firstError(
 		decodeField(obj, fieldSpec{key: "theme", alias: "", required: false, nullable: false}, &x.Theme),
@@ -666,7 +678,45 @@ func (x *AppPreferences) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "commandcode_max_turns", alias: "", required: false, nullable: false}, &x.CommandcodeMaxTurns),
 		decodeField(obj, fieldSpec{key: "agent_browser_enabled", alias: "", required: false, nullable: false}, &x.AgentBrowserEnabled),
 		decodeField(obj, fieldSpec{key: "browser_default_host", alias: "", required: false, nullable: true}, &x.BrowserDefaultHost),
+		decodeField(obj, fieldSpec{key: "archive_retention_days", alias: "", required: false, nullable: false}, &x.ArchiveRetentionDays),
+		decodeField(obj, fieldSpec{key: "close_confirm_bypass_modifier", alias: "", required: false, nullable: false}, &x.CloseConfirmBypassModifier),
+		decodeField(obj, fieldSpec{key: "mark_definitions", alias: "", required: false, nullable: false}, &x.MarkDefinitions),
+		decodeField(obj, fieldSpec{key: "marks_migrated", alias: "", required: false, nullable: false}, &x.MarksMigrated),
 	)
+}
+
+// MarkDefinition is one user-defined session/worktree mark (fork key
+// mark_definitions). Icon is written as null when unset.
+type MarkDefinition struct {
+	Name    string  `json:"name"`
+	Color   string  `json:"color"`
+	Icon    *string `json:"icon"`
+	Tracked bool    `json:"tracked"`
+}
+
+// UnmarshalJSON fills missing keys with the field default and drops unknown
+// keys. No key is required: a bad entry must not break the preferences load.
+func (x *MarkDefinition) UnmarshalJSON(data []byte) error {
+	obj, err := decodeObject(data, "MarkDefinition")
+	if err != nil {
+		return err
+	}
+	*x = MarkDefinition{}
+	return firstError(
+		decodeField(obj, fieldSpec{key: "name", alias: "", required: false, nullable: false}, &x.Name),
+		decodeField(obj, fieldSpec{key: "color", alias: "", required: false, nullable: false}, &x.Color),
+		decodeField(obj, fieldSpec{key: "icon", alias: "", required: false, nullable: true}, &x.Icon),
+		decodeField(obj, fieldSpec{key: "tracked", alias: "", required: false, nullable: false}, &x.Tracked),
+	)
+}
+
+// DefaultMarkDefinitions returns the seed marks (a new slice on each call).
+func DefaultMarkDefinitions() []MarkDefinition {
+	icon := "🔖"
+	return []MarkDefinition{
+		{Name: "Review later", Color: "#3b82f6", Icon: &icon, Tracked: true},
+		{Name: "Needs testing", Color: "#eab308", Icon: nil, Tracked: false},
+	}
 }
 
 type CustomCliProfile struct {
@@ -1758,6 +1808,8 @@ type LabelData struct {
 	Name   string `json:"name"`
 	Color  string `json:"color"`
 	Pinned bool   `json:"pinned,omitempty"`
+	// AddedAt is when the mark was added, in milliseconds.
+	AddedAt *uint64 `json:"added_at,omitempty"`
 }
 
 // UnmarshalJSON fills missing keys with the field default, rejects missing
@@ -1774,5 +1826,6 @@ func (x *LabelData) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "name", alias: "", required: true, nullable: false}, &x.Name),
 		decodeField(obj, fieldSpec{key: "color", alias: "", required: true, nullable: false}, &x.Color),
 		decodeField(obj, fieldSpec{key: "pinned", alias: "", required: false, nullable: false}, &x.Pinned),
+		decodeField(obj, fieldSpec{key: "added_at", alias: "", required: false, nullable: true}, &x.AddedAt),
 	)
 }
