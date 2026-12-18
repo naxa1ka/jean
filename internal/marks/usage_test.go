@@ -208,6 +208,32 @@ func TestRenameMarkEverywhere(t *testing.T) {
 	}
 }
 
+func TestRenameMarkRetryFinishesItemsAfterTheListWasRenamed(t *testing.T) {
+	f := newMarkFixture(t)
+	// A rename that stopped after the list: items still carry the old name.
+	if _, err := preferences.Mutate(context.Background(), f.rt, func(p *preferences.AppPreferences) error {
+		p.MarkDefinitions[0].Name = "Defect"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.takeEvents()
+
+	usage, err := f.call("rename_mark", `{"oldName":"Bug","newName":"Defect"}`)
+	if err != nil || usage != (MarkUsage{Worktrees: 3, Sessions: 4}) {
+		t.Fatalf("got %+v %v", usage, err)
+	}
+	if got := f.definitionNames(); !reflect.DeepEqual(got, []string{"Defect", "Later"}) {
+		t.Fatalf("list %v", got)
+	}
+	if got := f.worktreeLabels("w1"); got[0].Name != "Defect" {
+		t.Fatalf("w1 %+v", got)
+	}
+	if ev := f.takeEvents(); !reflect.DeepEqual(ev, []string{allInvalidated}) {
+		t.Fatalf("events %v", ev)
+	}
+}
+
 func TestRenameMarkIntoExistingNameChangesNothing(t *testing.T) {
 	f := newMarkFixture(t)
 	if _, err := f.call("rename_mark", `{"oldName":"Bug","newName":"later"}`); err == nil || err.Error() != "A mark named 'later' already exists" {

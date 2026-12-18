@@ -2,6 +2,7 @@ package marks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -204,16 +205,28 @@ func countMarkUsage(_ context.Context, rt *core.Runtime, a markNameArgs) (MarkUs
 	return usage, nil
 }
 
+// definitionIndex is the index of the mark called name (any case), or -1.
+func definitionIndex(list []preferences.MarkDefinition, name string) int {
+	for i, d := range list {
+		if strings.EqualFold(d.Name, name) {
+			return i
+		}
+	}
+	return -1
+}
+
+// errListRenamed: the list already has the new name and not the old one.
+var errListRenamed = errors.New("mark list already renamed")
+
 // renameMark renames a mark in the list, then on every worktree and session.
+// When an earlier rename stopped after the list (crash), a retry finishes
+// the items instead of failing.
 func renameMark(ctx context.Context, rt *core.Runtime, a renameMarkArgs) (MarkUsage, error) {
 	newName := strings.TrimSpace(a.NewName)
 	_, err := preferences.Mutate(ctx, rt, func(p *preferences.AppPreferences) error {
-		index := -1
-		for i, d := range p.MarkDefinitions {
-			if strings.EqualFold(d.Name, a.OldName) {
-				index = i
-				break
-			}
+		index := definitionIndex(p.MarkDefinitions, a.OldName)
+		if index < 0 && newName != "" && definitionIndex(p.MarkDefinitions, newName) >= 0 {
+			return errListRenamed
 		}
 		if index < 0 {
 			return fmt.Errorf("Mark '%s' is not in the list", a.OldName)
@@ -232,7 +245,7 @@ func renameMark(ctx context.Context, rt *core.Runtime, a renameMarkArgs) (MarkUs
 		p.MarkDefinitions = list
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errListRenamed) {
 		return MarkUsage{}, err
 	}
 	usage, err := applyToAllMarks(rt, func(labels []model.LabelData) ([]model.LabelData, bool) {
