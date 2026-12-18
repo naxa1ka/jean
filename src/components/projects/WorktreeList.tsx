@@ -31,6 +31,8 @@ import { groupWorktrees, worktreeGroupCollapseKey } from '@/lib/worktree-groups'
 import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
+import { useMarkDefinitions } from '@/lib/marks'
+import type { MarkDefinition } from '@/types/preferences'
 import {
   compareWorktreesForCanvasSort,
   getWorktreeLastActivity,
@@ -71,6 +73,7 @@ interface SortableWorktreeProps {
   closestEdge: Edge | null
   /** Stable: whether the dragged item (pdnd source data) may drop on this row */
   canDropOn: (sourceData: Record<string, unknown>, targetId: string) => boolean
+  markDefinitions: readonly MarkDefinition[]
 }
 
 const SortableWorktree = memo(function SortableWorktree({
@@ -82,6 +85,7 @@ const SortableWorktree = memo(function SortableWorktree({
   isDragging,
   closestEdge,
   canDropOn,
+  markDefinitions,
 }: SortableWorktreeProps) {
   const elementRef = useRef<HTMLDivElement | null>(null)
 
@@ -155,6 +159,7 @@ const SortableWorktree = memo(function SortableWorktree({
         projectId={projectId}
         projectPath={projectPath}
         defaultBranch={defaultBranch}
+        markDefinitions={markDefinitions}
       />
     </div>
   )
@@ -209,6 +214,8 @@ export function WorktreeList({
   groups = NO_GROUPS,
 }: WorktreeListProps) {
   const reorderWorktrees = useReorderWorktrees()
+  // Read once per list (all worktrees of a project share one server).
+  const markDefinitions = useMarkDefinitions(worktrees[0]?.serverId)
   const moveWorktreeToGroup = useMoveWorktreeToGroup()
   const reorderWorktreeGroups = useReorderWorktreeGroups()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -701,6 +708,7 @@ export function WorktreeList({
         isDragging={dragState.draggingId === worktree.id}
         closestEdge={isTarget ? dragState.closestEdge : null}
         canDropOn={canDropOn}
+        markDefinitions={markDefinitions}
       />
     )
   }

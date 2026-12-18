@@ -136,6 +136,7 @@ import { getSessionLabels } from '@/types/chat'
 import { countUnreadFailedWorkflowRuns } from '@/components/shared/workflow-run-utils'
 
 import { LabelModal } from '@/components/chat/LabelModal'
+import { useWorktreeMarkPicker } from '@/components/projects/useWorktreeMarkPicker'
 import { MARK_LIST_LEVEL, useMarkDefinitionsByServer } from '@/lib/marks'
 import { useMarksLevelLookup } from '@/lib/marks-level'
 import {
@@ -2764,35 +2765,32 @@ export function ProjectCanvasView({
     skipLabelHandling: true,
   })
 
-  // Worktree label modal state
-  const [worktreeLabelModalOpen, setWorktreeLabelModalOpen] = useState(false)
-  const [worktreeLabelTarget, setWorktreeLabelTarget] = useState<{
-    worktreeId: string
-    /** Server of the worktree: the picker uses its mark list. */
-    serverId: string
-    currentLabels: LabelData[]
-  } | null>(null)
+  // Worktree mark picker state (shared with the sidebar)
+  const {
+    open: openWorktreeMarkPicker,
+    isOpen: worktreeLabelModalOpen,
+    targetWorktreeId: worktreeLabelTargetId,
+    targetServerId: pickerServerId,
+    updateCurrentLabels: updateWorktreeLabelCurrentLabels,
+    modalProps: worktreeLabelModalProps,
+  } = useWorktreeMarkPicker({
+    projectId,
+    projectIdFor: rowProjectId,
+    pinnedLabels: projectPinnedLabels,
+  })
 
+  // Rows of other members use their own server's mark list.
   const openWorktreeLabelModal = useCallback(
-    (worktree: Worktree) => {
-      setWorktreeLabelTarget({
-        worktreeId: worktree.id,
-        serverId: projectServerId(
-          projectsById.get(worktree.project_id) ?? project
-        ),
-        currentLabels: mergePinnedLabels(
-          getWorktreeLabels(worktree),
-          projectPinnedLabels
-        ),
-      })
-      setWorktreeLabelModalOpen(true)
-    },
-    [projectPinnedLabels, projectsById, project]
+    (worktree: Worktree) =>
+      openWorktreeMarkPicker(
+        worktree,
+        projectServerId(projectsById.get(worktree.project_id) ?? project)
+      ),
+    [openWorktreeMarkPicker, projectsById, project]
   )
 
   // Picker labels: the target server's mark list plus the project pins.
   // Servers without a list keep the client registry and the labels in use.
-  const pickerServerId = worktreeLabelTarget?.serverId
   const pickerMarkDefinitions = markDefinitionsFor(pickerServerId)
   const pickerHasMarkList = marksLevelFor(pickerServerId) >= MARK_LIST_LEVEL
   const pickerExtraLabels = useMemo(
@@ -2898,30 +2896,6 @@ export function ProjectCanvasView({
     projectsById,
   ])
 
-  const handleWorktreeLabelApply = useCallback(
-    async (labels: LabelData[]) => {
-      if (!worktreeLabelTarget) return
-
-      try {
-        await invoke('update_worktree_labels', {
-          worktreeId: worktreeLabelTarget.worktreeId,
-          labels,
-        })
-        setWorktreeLabelTarget(target =>
-          target ? { ...target, currentLabels: labels } : target
-        )
-        queryClient.invalidateQueries({
-          queryKey: projectsQueryKeys.worktrees(
-            rowProjectId(worktreeLabelTarget.worktreeId)
-          ),
-        })
-      } catch (error) {
-        toast.error(`Failed to update marks: ${error}`)
-      }
-    },
-    [worktreeLabelTarget, queryClient, rowProjectId]
-  )
-
   const handleLabelPinnedChange = useCallback(
     async (label: LabelData, pinned: boolean) => {
       const nextPinnedLabels = setLabelPinned(
@@ -2967,23 +2941,24 @@ export function ProjectCanvasView({
         invalidateWorktreeLists(worktreesToUpdate)
       }
 
-      setWorktreeLabelTarget(target =>
-        target
-          ? {
-              ...target,
-              currentLabels: mergePinnedLabels(
-                target.currentLabels.map(existing =>
-                  existing.name.toLowerCase() === label.name.toLowerCase()
-                    ? { ...existing, pinned }
-                    : existing
-                ),
-                nextPinnedLabels
-              ),
-            }
-          : target
+      updateWorktreeLabelCurrentLabels(currentLabels =>
+        mergePinnedLabels(
+          currentLabels.map(existing =>
+            existing.name.toLowerCase() === label.name.toLowerCase()
+              ? { ...existing, pinned }
+              : existing
+          ),
+          nextPinnedLabels
+        )
       )
     },
-    [invalidateWorktreeLists, projectId, projectPinnedLabels, worktreeSections]
+    [
+      invalidateWorktreeLists,
+      projectId,
+      projectPinnedLabels,
+      worktreeSections,
+      updateWorktreeLabelCurrentLabels,
+    ]
   )
 
   // Keyboard navigation - disable when any modal/dialog is open
@@ -4086,17 +4061,8 @@ export function ProjectCanvasView({
 
       {/* Worktree mark picker */}
       <LabelModal
-        key={worktreeLabelTarget?.worktreeId ?? 'wt-label'}
-        isOpen={worktreeLabelModalOpen}
-        onClose={() => {
-          setWorktreeLabelModalOpen(false)
-          setWorktreeLabelTarget(null)
-        }}
-        sessionId={null}
-        currentLabels={worktreeLabelTarget?.currentLabels ?? []}
-        target="worktree"
-        serverId={worktreeLabelTarget?.serverId}
-        onApplyLabels={handleWorktreeLabelApply}
+        key={worktreeLabelTargetId ?? 'wt-label'}
+        {...worktreeLabelModalProps}
         onPinnedChange={handleLabelPinnedChange}
         extraLabels={pickerExtraLabels}
       />

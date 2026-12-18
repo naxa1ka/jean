@@ -1,5 +1,6 @@
 import {
   Archive,
+  Bookmark,
   Code,
   FolderOpen,
   GitBranchPlus,
@@ -23,6 +24,8 @@ interface WorktreeMenuItemsProps {
   ui: MenuPrimitives
   actions: ReturnType<typeof useWorktreeMenuActions>
   serverId?: string
+  /** Opens the worktree mark picker. Omit to hide "Marks…". */
+  onSetMarks?: () => void
 }
 
 /** Sidebar worktree actions, shared by the right-click and "⋯" menus. */
@@ -30,6 +33,7 @@ export function WorktreeMenuItems({
   ui,
   actions,
   serverId,
+  onSetMarks,
 }: WorktreeMenuItemsProps) {
   const {
     setShowDeleteConfirm,
@@ -90,6 +94,12 @@ export function WorktreeMenuItems({
         <ui.Item onClick={handleOpenPlanQueue}>
           <ListOrdered className="mr-2 h-4 w-4" />
           Plan queue…
+        </ui.Item>
+      )}
+      {onSetMarks && (
+        <ui.Item onClick={onSetMarks}>
+          <Bookmark className="mr-2 h-4 w-4" />
+          Marks…
         </ui.Item>
       )}
       {canMoveToGroup && (

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { useUIStore } from '@/store/ui-store'
 import type { Project, Worktree } from '@/types/projects'
 import type * as EnvironmentModule from '@/lib/environment'
@@ -19,7 +21,16 @@ vi.mock('@/services/projects', () => ({
   useOpenWorktreeInEditor: () => mutation,
   useRunScripts: () => ({ data: [] }),
   useProjects: () => ({ data: mocks.projects }),
+  useMoveWorktreeToGroup: () => mutation,
+  useCreateWorktreeGroup: () => mutation,
+  projectsQueryKeys: { worktrees: (id: string) => ['worktrees', id] },
 }))
+
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={new QueryClient()}>
+    {children}
+  </QueryClientProvider>
+)
 
 vi.mock('@/services/preferences', () => ({
   usePreferences: () => ({ data: undefined }),
@@ -70,8 +81,9 @@ describe('useWorktreeMenuActions plan queue entry', () => {
 
   it('hides the entry when the project has the queue off', () => {
     setQueueEnabled(false)
-    const { result } = renderHook(() =>
-      useWorktreeMenuActions({ worktree, projectId: 'project-1' })
+    const { result } = renderHook(
+      () => useWorktreeMenuActions({ worktree, projectId: 'project-1' }),
+      { wrapper }
     )
     expect(result.current.planQueueEnabled).toBe(false)
     expect(result.current.hasMenuItems).toBe(false)
@@ -79,8 +91,9 @@ describe('useWorktreeMenuActions plan queue entry', () => {
 
   it('shows the entry and opens the dialog for this worktree', () => {
     setQueueEnabled(true)
-    const { result } = renderHook(() =>
-      useWorktreeMenuActions({ worktree, projectId: 'project-1' })
+    const { result } = renderHook(
+      () => useWorktreeMenuActions({ worktree, projectId: 'project-1' }),
+      { wrapper }
     )
     expect(result.current.planQueueEnabled).toBe(true)
     expect(result.current.hasMenuItems).toBe(true)

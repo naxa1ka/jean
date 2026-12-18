@@ -14,7 +14,11 @@ import { isBaseSession, type Worktree } from '@/types/projects'
 import { useProjectsStore } from '@/store/projects-store'
 import { isGeneratingSessionName, useChatStore } from '@/store/chat-store'
 import { SessionMarkChips } from '@/components/chat/SessionMarkChips'
-import { useMarkDefinitions } from '@/lib/marks'
+import { NO_MARK_DEFINITIONS, useMarkDefinitions } from '@/lib/marks'
+import type { MarkDefinition } from '@/types/preferences'
+import { WorktreeMarksCapsule } from '@/components/dashboard/WorktreeMarksCapsule'
+import { shouldShowWorktreeLabelContextMenu } from '@/components/dashboard/worktree-label-context'
+import { isNativeApp } from '@/lib/environment'
 import { getResourceServerId } from '@/lib/marks-level'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -78,12 +82,15 @@ import {
 } from '@/components/ui/tooltip'
 import { useSidebarWidth } from '@/components/layout/SidebarWidthContext'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
+import { useWorktreeMarkPicker } from './useWorktreeMarkPicker'
 
 interface WorktreeItemProps {
   worktree: Worktree
   projectId: string
   projectPath: string
   defaultBranch: string
+  /** Mark list of the worktree's server, read once by the list (not per row). */
+  markDefinitions?: readonly MarkDefinition[]
 }
 
 interface WorktreeSessionListProps {
@@ -423,8 +430,21 @@ export const WorktreeItem = memo(function WorktreeItem({
   worktree,
   projectId,
   defaultBranch,
+  markDefinitions = NO_MARK_DEFINITIONS,
 }: WorktreeItemProps) {
   const isMobile = useIsMobile()
+  const markPicker = useWorktreeMarkPicker({
+    projectId,
+    serverId: worktree.serverId,
+  })
+  // Same gate as the canvas: native app and mobile only.
+  const openMarkPicker = markPicker.open
+  const handleSetMarks = shouldShowWorktreeLabelContextMenu({
+    isMobile,
+    isNative: isNativeApp(),
+  })
+    ? () => openMarkPicker(worktree)
+    : undefined
   const selectedWorktreeId = useProjectsStore(state => state.selectedWorktreeId)
   const selectWorktree = useProjectsStore(state => state.selectWorktree)
   const selectProject = useProjectsStore(state => state.selectProject)
@@ -942,7 +962,11 @@ export const WorktreeItem = memo(function WorktreeItem({
 
   return (
     <div>
-      <WorktreeContextMenu actions={menuActions} serverId={worktree.serverId}>
+      <WorktreeContextMenu
+        actions={menuActions}
+        serverId={worktree.serverId}
+        onSetMarks={handleSetMarks}
+      >
         <div
           role="button"
           tabIndex={0}
@@ -1014,6 +1038,10 @@ export const WorktreeItem = memo(function WorktreeItem({
             </span>
           )}
 
+          <WorktreeMarksCapsule
+            worktree={worktree}
+            definitions={markDefinitions}
+          />
           <WorktreePrBadge worktree={worktree} />
 
           {/* Sync / Pull / Push badges */}
@@ -1092,7 +1120,7 @@ export const WorktreeItem = memo(function WorktreeItem({
             </span>
           )}
 
-          {menuActions.hasMenuItems && (
+          {(menuActions.hasMenuItems || handleSetMarks) && (
             <RowOptionsMenu
               label="Worktree options"
               isMobile={isMobile}
@@ -1102,6 +1130,7 @@ export const WorktreeItem = memo(function WorktreeItem({
                 ui={dropdownMenuPrimitives}
                 actions={menuActions}
                 serverId={worktree.serverId}
+                onSetMarks={handleSetMarks}
               />
             </RowOptionsMenu>
           )}
@@ -1133,6 +1162,13 @@ export const WorktreeItem = memo(function WorktreeItem({
           isNarrowSidebar={isNarrowSidebar}
           onSessionSelect={handleSessionSelect}
           onSessionRemove={handleSessionRemove}
+        />
+      )}
+
+      {markPicker.isOpen && (
+        <LabelModal
+          key={markPicker.targetWorktreeId}
+          {...markPicker.modalProps}
         />
       )}
 
