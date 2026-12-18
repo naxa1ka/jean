@@ -154,14 +154,23 @@ export function MarksPane() {
     const list = latestList()
     const current = list[index]
     if (everywhere && current && patch.name !== undefined) {
-      try {
-        const usage = await renameMark(serverId, current.name, patch.name)
-        toast.success(`Renamed in ${itemCount(usage)}`)
-        return true
-      } catch (error) {
-        toast.error(`Failed to rename mark: ${error}`)
-        return false
-      }
+      const newName = patch.name
+      return enqueue(
+        list.map((definition, i) =>
+          i === index ? { ...definition, name: newName } : definition
+        ),
+        async () => {
+          try {
+            const usage = await renameMark(serverId, current.name, newName)
+            toast.success(`Renamed in ${itemCount(usage)}`)
+            return true
+          } catch (error) {
+            toast.error(`Failed to rename mark: ${error}`)
+            return false
+          }
+        },
+        false
+      )
     }
     return save(
       list.map((definition, i) =>
@@ -173,6 +182,21 @@ export function MarksPane() {
 
   const removeFromList = (name: string) =>
     save(latestList().filter(definition => definition.name !== name))
+
+  const removeEverywhere = (name: string) =>
+    enqueue(
+      latestList().filter(definition => definition.name !== name),
+      async () => {
+        try {
+          const removed = await removeMarkEverywhere(serverId, name)
+          toast.success(`Removed from ${itemCount(removed)}`)
+          return true
+        } catch (error) {
+          toast.error(`Failed to remove mark: ${error}`)
+          return false
+        }
+      }
+    )
 
   const move = (index: number, offset: -1 | 1) => {
     const next = [...latestList()]
@@ -224,6 +248,7 @@ export function MarksPane() {
           definition={removing}
           onClose={() => setRemoving(null)}
           onRemoveFromList={() => removeFromList(removing.name)}
+          onRemoveEverywhere={() => removeEverywhere(removing.name)}
         />
       )}
     </SettingsSection>
@@ -244,11 +269,13 @@ function RemoveMarkDialog({
   definition,
   onClose,
   onRemoveFromList,
+  onRemoveEverywhere,
 }: {
   serverId: string | undefined
   definition: MarkDefinition
   onClose: () => void
   onRemoveFromList: () => Promise<boolean>
+  onRemoveEverywhere: () => Promise<boolean>
 }) {
   const [usage, setUsage] = useState<MarkUsage | null>(null)
   const [alsoFromItems, setAlsoFromItems] = useState(true)
@@ -269,16 +296,7 @@ function RemoveMarkDialog({
 
   const confirm = async () => {
     onClose()
-    if (!alsoFromItems) {
-      await onRemoveFromList()
-      return
-    }
-    try {
-      const removed = await removeMarkEverywhere(serverId, definition.name)
-      toast.success(`Removed from ${itemCount(removed)}`)
-    } catch (error) {
-      toast.error(`Failed to remove mark: ${error}`)
-    }
+    await (alsoFromItems ? onRemoveEverywhere() : onRemoveFromList())
   }
 
   return (

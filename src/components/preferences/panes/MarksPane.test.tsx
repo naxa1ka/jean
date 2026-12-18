@@ -299,6 +299,31 @@ describe('MarksPane', () => {
       )
     })
 
+    it('saves a later edit after the rename, with the new name', async () => {
+      let finishRename: () => void = () => undefined
+      mocks.renameMark.mockReturnValueOnce(
+        new Promise(resolve => {
+          finishRename = () => resolve({ worktrees: 0, sessions: 0 })
+        })
+      )
+      renderPane('remote-1')
+      const input = screen.getByLabelText('Name of Needs testing')
+      fireEvent.change(input, { target: { value: 'QA' } })
+      fireEvent.blur(input)
+      fireEvent.click(
+        screen.getByRole('switch', { name: 'Track Needs testing in bell' })
+      )
+
+      expect(mocks.setMarkDefinitions).not.toHaveBeenCalled()
+      finishRename()
+      await waitFor(() =>
+        expect(savedList()).toEqual([
+          'remote-1',
+          [reviewLater, { ...needsTesting, name: 'QA', tracked: true }],
+        ])
+      )
+    })
+
     it('shows the usage counts before a remove', async () => {
       renderPane('remote-1')
       const buttons = screen.getAllByRole('button', {

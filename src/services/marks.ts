@@ -96,8 +96,9 @@ function invalidateMarkedItems() {
   queryClient.invalidateQueries({ queryKey: ['multi-server'] })
 }
 
+/** Resolves when the list is refetched, so a queued edit sees the new list. */
 function refetchPreferences(serverId: string | undefined) {
-  queryClient.invalidateQueries({
+  return queryClient.invalidateQueries({
     queryKey: preferencesQueryKeys.preferences(serverId ?? LOCAL_SERVER_ID),
   })
 }
@@ -122,7 +123,7 @@ export async function renameMark(
         renamed.findIndex(other => sameName(other.name, pin.name)) === index
     )
   })
-  refetchPreferences(serverId)
+  await refetchPreferences(serverId)
   invalidateMarkedItems()
   return usage
 }
@@ -140,7 +141,7 @@ export async function removeMarkEverywhere(
   updateServerPins(serverId, pins =>
     pins.filter(pin => !sameName(pin.name, name))
   )
-  refetchPreferences(serverId)
+  await refetchPreferences(serverId)
   invalidateMarkedItems()
   return usage
 }
