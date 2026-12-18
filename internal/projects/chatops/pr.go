@@ -314,16 +314,14 @@ func prViewPRLinkByNumber(ctx context.Context, rt *core.Runtime, worktreePath st
 
 // prSaveWorktreePRLink sets the number and URL; a missing worktree is not an error.
 func prSaveWorktreePRLink(rt *core.Runtime, worktreeID string, prNumber uint32, prURL string) error {
-	data, err := projects.LoadProjectsData(rt)
-	if err != nil {
-		return err
-	}
-	wt := data.FindWorktree(worktreeID)
-	if wt == nil {
+	return projects.UpdateProjectsData(rt, func(data *projects.ProjectsData) error {
+		wt := data.FindWorktree(worktreeID)
+		if wt == nil {
+			return projects.ErrNoChanges
+		}
+		wt.PRNumber, wt.PRURL = core.Ptr(prNumber), core.Ptr(prURL)
 		return nil
-	}
-	wt.PRNumber, wt.PRURL = core.Ptr(prNumber), core.Ptr(prURL)
-	return projects.SaveProjectsData(rt, data)
+	})
 }
 
 type prDetectAndLinkArgs struct {

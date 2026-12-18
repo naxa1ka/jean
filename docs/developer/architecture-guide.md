@@ -1061,6 +1061,8 @@ Background git status (`internal/projects/gitstatus.go`) fetches each remote bra
 
 PR status polling (`internal/integrations/github/prstatus.go`) uses REST. It does not use `gh pr view`. REST has no `reviewDecision`, so Jean takes the result from each reviewer's latest review. Mr. Robot scans use the GraphQL reserve and pause.
 
+PR auto-link (`internal/projects/chatops/prautolink.go`): on each `chat:done` for a worktree that is not a base session and has no full PR link, the backend runs branch detection (`prDetectAndLinkPRForWorktree`). On a match it saves the link, emits `cache:invalidate` for `projects`, and refreshes the PR status. It works with no client open. The frontend `PR_CREATED` marker (`useStreamingEvents.ts`) stays as a fast path for the open-PR magic prompt.
+
 ### Headless Mode
 
 The Go HTTP server (`internal/server`) runs Jean without the native window. Start it with `jean --headless` or `cmd/jean-server`:

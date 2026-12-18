@@ -22,7 +22,7 @@ Each slice sets its own row to `done`.
 | 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | done |
 | 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | done |
 | 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | done |
-| 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | pending |
+| 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | done |
 | 07 | pr-badge — clickable PR capsule on sidebar rows | d982ab53 | pending |
 | 08 | archive-backend — archive/unarchive/list commands, retention, checkout restore | 8b310b36 | pending |
 | 09 | archive-ui — archive menu, Archived worktrees field, retention input | 8b310b36, ff09bd58 | pending |
@@ -109,3 +109,4 @@ on save, so each key must be a typed field (slices 02–03 add them).
   session mark shows until slice 28 (data is kept).
 - 2026-12-18 slice 03: `preferences.Save` copies stored `mark_definitions`/`marks_migrated`; slice 30 must
   write them through its own locked path, not `Save`.
+- 2026-12-18 slice 06: kept the frontend `PR_CREATED` regex (upstream prompt still prints it; harmless with the backend hook).
