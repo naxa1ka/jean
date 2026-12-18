@@ -128,16 +128,43 @@ func Load(rt *core.Runtime) (AppPreferences, error) {
 	if err != nil {
 		return AppPreferences{}, err
 	}
+	p, needsResave, err := readMigrated(rt, path)
+	if err != nil || !needsResave {
+		return p, err
+	}
+	return resaveMigrated(rt, path, p), nil
+}
+
+// resaveMigrated writes the migrated preferences under writeMu. Load must not
+// wait for writeMu (see writeMu), so it skips the write when the lock is
+// busy: the writer that holds it (often Load's caller) saves the migrated
+// values, or the next Load does. Under the lock it reads the file again, so
+// it never writes over a newer save (marks of the startup migration, for one).
+func resaveMigrated(rt *core.Runtime, path string, p AppPreferences) AppPreferences {
+	if !writeMu.TryLock() {
+		return p
+	}
+	defer writeMu.Unlock()
+	fresh, needsResave, err := readMigrated(rt, path)
+	if err != nil {
+		return p
+	}
+	if needsResave {
+		_ = writePreferencesFile(path, fresh)
+	}
+	return fresh
+}
+
+// readMigrated reads preferences.json and applies every migration. It
+// reports whether a migration changed something that the file should keep.
+func readMigrated(rt *core.Runtime, path string) (AppPreferences, bool, error) {
 	p, raw, found, err := readPreferencesFile(path)
 	if err != nil {
-		return AppPreferences{}, err
+		return AppPreferences{}, false, err
 	}
 	if !found {
 		p = Default()
-		if autoSelectSystemCLISources(rt, &p, nil) {
-			_ = writePreferencesFile(path, p)
-		}
-		return p, nil
+		return p, autoSelectSystemCLISources(rt, &p, nil), nil
 	}
 
 	needsResave := p.MagicPrompts.migrateDefaults()
@@ -169,11 +196,7 @@ func Load(rt *core.Runtime) (AppPreferences, error) {
 		needsResave = true
 	}
 	needsResave = loadCLIProfileSettings(&p) || needsResave
-
-	if needsResave {
-		_ = writePreferencesFile(path, p)
-	}
-	return p, nil
+	return p, needsResave, nil
 }
 
 // Read loads preferences for other modules. It applies the in-memory
