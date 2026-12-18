@@ -542,7 +542,7 @@ func pollOwned(rt *core.Runtime) {
 		end, ended := ownedRunEnd(r.send, r.eventEnd, vp)
 		if !ended {
 			r.observed = false
-		} else if r.send == sendReturnedOK && !settled(r, vp, now) {
+		} else if needsSettle(r, end) && !settled(r, vp, now) {
 			ended = false
 		}
 		snapshot := *r
@@ -551,6 +551,15 @@ func pollOwned(rt *core.Runtime) {
 			advanceRun(rt, id, &snapshot, end, false)
 		}
 	}
+}
+
+// needsSettle: the end of a run the runner started waits for settled. That
+// covers a chat:done that arrives while the send is still in flight: the
+// send drains the message queue after it, before the queued prompt's run is
+// registered. Adopted runs ignore queued prompts (the resume path never
+// drains), and an error end while in flight is final.
+func needsSettle(r *ownedRun, end runEnd) bool {
+	return r.send == sendReturnedOK || (r.send == sendInFlight && end != runError)
 }
 
 // settled records one ended observation. True when an earlier one, at least

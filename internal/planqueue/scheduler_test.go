@@ -527,7 +527,60 @@ func TestFlowEventEndPollsOwnedRun(t *testing.T) {
 	h.set(func() { h.states["s1"] = runView{status: model.RunStateIdle, runs: 1} })
 	tick(h.rt)
 	h.set(func() { h.head = "h1" })
-	// While the send is in flight, a chat:done ends the run.
+	// While the send is in flight, a chat:done ends the run after the settle
+	// guard (the event's poll plus one more observation).
 	_ = h.rt.Emit("chat:done", map[string]string{"session_id": "s1"})
+	waitFor(t, "first observation", func() bool { return h.observed("s1") })
+	tick(h.rt)
 	waitFor(t, "done/ after chat:done", func() bool { return h.exists("done/001-a.md") })
+}
+
+// observed reports whether the owned run has a pending ended observation.
+func (h *runnerHarness) observed(id string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	r := st.owned[id]
+	return r != nil && r.observed
+}
+
+// chat:done arrives while the send is in flight; the send then drains a
+// queued prompt whose run commits later. The outcome must wait for it.
+func TestFlowDoneEventInFlightWaitsForTheDrain(t *testing.T) {
+	h := newRunnerHarness(t)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSend := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseSend() // a failed check must not leave the send blocked
+	off := h.rt.Subscribe(func(event string, payload json.RawMessage) { onEvent(h.rt, event, payload) })
+	defer off()
+	sendTurn = func(context.Context, *core.Runtime, backend.SendRequest) (model.ChatMessage, error) {
+		<-release
+		return model.ChatMessage{}, nil
+	}
+	h.write("001-a.md", "# A\n")
+	h.set(func() { h.states["s1"] = runView{status: model.RunStateIdle, runs: 1} })
+	tick(h.rt)
+	_ = h.rt.Emit("chat:done", map[string]string{"session_id": "s1"})
+	waitFor(t, "first observation", func() bool { return h.observed("s1") })
+	if !h.exists("running/001-a.md") {
+		t.Fatal("ended on one observation while the send was in flight")
+	}
+	// The send drains the queue: the queued prompt's run starts, then the send returns.
+	h.set(func() { h.states["s1"] = runView{status: model.RunStateRunning, runs: 2} })
+	releaseSend()
+	runners.Wait()
+	h.tick()
+	if !h.exists("running/001-a.md") {
+		t.Fatal("ended while the queued prompt runs")
+	}
+	// The follow-up commits and ends.
+	h.set(func() {
+		h.head = "h1"
+		h.states["s1"] = runView{status: model.RunStateIdle, runs: 2}
+	})
+	h.tick()
+	h.tick()
+	if !h.exists("done/001-a.md") {
+		t.Fatal("plan did not end done after the follow-up commit")
+	}
 }

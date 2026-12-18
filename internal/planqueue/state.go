@@ -24,7 +24,8 @@ type ownedRun struct {
 	eventEnd *runEnd
 	// model: the resolved model ("" = backend default).
 	model string
-	// Drain race guard (send returned): the outcome waits for two
+	// Drain race guard (send returned, or a done end while in flight): the
+	// outcome waits for two
 	// observations, at least settleDelay apart, with the same run count and
 	// an ended state.
 	observed     bool
