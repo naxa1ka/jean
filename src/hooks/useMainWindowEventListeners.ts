@@ -289,6 +289,8 @@ export function applyCacheInvalidationKeys(
           queryKey: ['multi-server', 'projects'],
         })
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
+        // Settings → Worktrees archived list (archive, restore, purge).
+        queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
         break
       case 'preferences':
         queryClient.invalidateQueries({

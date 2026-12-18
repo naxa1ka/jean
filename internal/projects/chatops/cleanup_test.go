@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/coollabsio/jean/internal/chat/store"
@@ -116,5 +117,53 @@ func TestLCCleanupDeletedItemsKeepsArchivedWhenRetentionZero(t *testing.T) {
 	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
 	if result.DeletedWorktrees != 0 || f.h.load().FindWorktree("wt") == nil || !platform.Exists(f.checkout) {
 		t.Fatalf("retention 0 must keep archived worktrees: %+v", result)
+	}
+}
+
+// A worktree restored after the purge took its snapshot is kept: record,
+// checkout and branch. Its runs are not cancelled.
+func TestLCCleanupDeletedItemsSkipsWorktreeRestoredDuringPurge(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 40*86400) })
+	var cancelled []string
+	projects.CancelWorktreeProcesses = func(_ *core.Runtime, id string) { cancelled = append(cancelled, id) }
+	lcBeforePurgeLock = func(id string) {
+		data := f.h.load()
+		data.FindWorktree(id).ArchivedAt = nil
+		f.h.save(data)
+	}
+	t.Cleanup(func() {
+		projects.CancelWorktreeProcesses = nil
+		lcBeforePurgeLock = func(string) {}
+	})
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 0 {
+		t.Fatalf("result %+v", result)
+	}
+	if f.h.load().FindWorktree("wt") == nil || !platform.Exists(f.checkout) || !f.branchExists("feature") {
+		t.Fatal("restored worktree purged")
+	}
+	if len(cancelled) != 0 {
+		t.Fatalf("cancelled %v", cancelled)
+	}
+}
+
+// A purge that deletes a worktree cancels its runs and tells clients to
+// refresh the project and archived lists.
+func TestLCCleanupDeletedItemsCancelsRunsAndInvalidates(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 40*86400) })
+	var cancelled []string
+	projects.CancelWorktreeProcesses = func(_ *core.Runtime, id string) { cancelled = append(cancelled, id) }
+	t.Cleanup(func() { projects.CancelWorktreeProcesses = nil })
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 1 {
+		t.Fatalf("result %+v", result)
+	}
+	if !reflect.DeepEqual(cancelled, []string{"wt"}) {
+		t.Fatalf("cancelled %v, want [wt]", cancelled)
+	}
+	if ev := f.h.waitEvent("cache:invalidate"); !strings.Contains(ev, `"projects"`) {
+		t.Fatalf("event %s", ev)
 	}
 }

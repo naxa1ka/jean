@@ -58,12 +58,26 @@ func lcCleanupDeletedItems(rt *core.Runtime) (*CleanupResult, error) {
 		if days == 0 || w.ArchivedAt == nil || *w.ArchivedAt >= archiveCutoff {
 			continue
 		}
+		lcBeforePurgeLock(w.ID)
 		recordsMu.Lock()
 		current, err := projects.LoadProjectsData(rt)
-		if err == nil {
-			current.RemoveWorktree(w.ID)
-			err = projects.SaveProjectsData(rt, current)
+		if err != nil {
+			recordsMu.Unlock()
+			return nil, err
 		}
+		// The snapshot is stale: the worktree may have been restored (or
+		// deleted) since. Purge only what is still archived past the cutoff.
+		cw := current.FindWorktree(w.ID)
+		if cw == nil || cw.ArchivedAt == nil || *cw.ArchivedAt >= archiveCutoff {
+			recordsMu.Unlock()
+			continue
+		}
+		w = *cw
+		if projects.CancelWorktreeProcesses != nil {
+			projects.CancelWorktreeProcesses(rt, w.ID)
+		}
+		current.RemoveWorktree(w.ID)
+		err = projects.SaveProjectsData(rt, current)
 		recordsMu.Unlock()
 		if err != nil {
 			return nil, err
@@ -78,6 +92,10 @@ func lcCleanupDeletedItems(rt *core.Runtime) (*CleanupResult, error) {
 		}
 		lcDeleteSessionFiles(rt, w.ID, lcSessionIDs(rt, w.ID))
 		result.DeletedWorktrees++
+	}
+
+	if result.DeletedWorktrees > 0 {
+		rt.EmitCacheInvalidation("projects")
 	}
 
 	// Sessions closed before the cutoff, in active worktrees.
@@ -113,6 +131,10 @@ func lcCleanupDeletedItems(rt *core.Runtime) (*CleanupResult, error) {
 	_, _ = store.CleanupOrphanedCombinedContexts(rt)
 	return result, nil
 }
+
+// lcBeforePurgeLock is a test seam: it runs before the purge takes
+// recordsMu for an expired archived worktree.
+var lcBeforePurgeLock = func(worktreeID string) {}
 
 // The startup-and-daily purge loop of each started runtime.
 var lcPurgeLoops sync.Map // *core.Runtime -> chan struct{}
