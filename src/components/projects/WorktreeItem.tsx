@@ -1150,6 +1150,7 @@ export const WorktreeItem = memo(function WorktreeItem({
         }}
         branchName={worktree.branch}
         mode={closeConfirm?.mode ?? 'worktree'}
+        showArchiveHint
         worktree={worktree}
         finishedSubSessionCount={closeConfirm?.finishedSubSessionIds?.length}
       />

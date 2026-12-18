@@ -30,6 +30,8 @@ interface CloseWorktreeDialogProps {
   onConfirm: (options: { closeSubSessions: boolean }) => void
   branchName?: string
   mode?: CloseConfirmMode
+  /** Worktree mode: show the modifier + middle-click archive hint (sidebar rows only). */
+  showArchiveHint?: boolean
   /** Worktree to delete. When it has uncommitted changes, a second step asks again. */
   worktree?: Worktree
   /** Finished sub-sessions of the session to delete, offered to delete too. */
@@ -42,6 +44,7 @@ export function CloseWorktreeDialog({
   onConfirm,
   branchName,
   mode = 'worktree',
+  showArchiveHint = false,
   worktree,
   finishedSubSessionCount = 0,
 }: CloseWorktreeDialogProps) {
@@ -54,6 +57,7 @@ export function CloseWorktreeDialog({
       onConfirm={onConfirm}
       branchName={branchName}
       mode={mode}
+      showArchiveHint={showArchiveHint}
       worktree={worktree}
       finishedSubSessionCount={finishedSubSessionCount}
     />
@@ -66,6 +70,7 @@ function CloseWorktreeDialogContent({
   onConfirm,
   branchName,
   mode = 'worktree',
+  showArchiveHint = false,
   worktree,
   finishedSubSessionCount = 0,
 }: CloseWorktreeDialogProps) {
@@ -129,7 +134,7 @@ function CloseWorktreeDialogContent({
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
-          {showBypassHint && (
+          {showBypassHint && (isSession || showArchiveHint) && (
             <p className="text-xs text-muted-foreground">
               {isSession
                 ? `Hold ${bypassLabel} while closing to skip this confirmation.`
