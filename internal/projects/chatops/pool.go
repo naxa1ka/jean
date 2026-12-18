@@ -130,7 +130,7 @@ func poolStartMaintainer(rt *core.Runtime) {
 		return
 	}
 	go func() {
-		poolCleanupStaleEntries(rt)
+		poolCleanupOnce(rt)
 		for {
 			poolReconcileAll(rt)
 			select {
@@ -175,6 +175,7 @@ func poolReconcileAll(rt *core.Runtime) {
 }
 
 func poolReconcileProject(rt *core.Runtime, projectID string) {
+	poolCleanupOnce(rt)
 	k := poolKey{rt, projectID}
 	if !poolAcquire(k) {
 		return
@@ -383,6 +384,7 @@ func poolCreateEntry(rt *core.Runtime, p *projects.Project, autoPull bool) error
 // busy (all when count < 0, every entry when match is nil) and returns them.
 // The caller ends each one with poolForget or poolRetire.
 func poolTakeEntries(rt *core.Runtime, projectID string, count int, match func(projects.PoolEntry) bool) ([]projects.PoolEntry, error) {
+	poolCleanupOnce(rt)
 	var taken []projects.PoolEntry
 	err := projects.UpdateWorktreePool(rt, func(d *projects.WorktreePoolData) error {
 		var idx []int
@@ -476,10 +478,22 @@ func poolDropMissingEntries(rt *core.Runtime) error {
 	return nil
 }
 
+var poolCleanups sync.Map // *core.Runtime -> *sync.Once
+
+// poolCleanupOnce runs poolCleanupStaleEntries once per runtime, before the
+// first take or reconcile; callers that come in meanwhile wait for it. A busy
+// entry is stale only before any claim or fill starts. The maintainer's start
+// hook cannot guarantee that alone: other start hooks (autofix scheduler, MCP
+// server) can create worktrees before it runs.
+func poolCleanupOnce(rt *core.Runtime) {
+	once, _ := poolCleanups.LoadOrStore(rt, &sync.Once{})
+	once.(*sync.Once).Do(func() { poolCleanupStaleEntries(rt) })
+}
+
 // poolCleanupStaleEntries finishes what a crash interrupted: it removes busy
 // entries and their checkouts. An entry whose folder is already a registered
-// worktree was claimed and saved; it is only forgotten. Call it before the
-// first reconcile, when no claim or fill can run.
+// worktree was claimed and saved; it is only forgotten. Run it through
+// poolCleanupOnce, so no claim or fill runs yet.
 func poolCleanupStaleEntries(rt *core.Runtime) {
 	pool, err := projects.LoadWorktreePool(rt)
 	if err != nil {

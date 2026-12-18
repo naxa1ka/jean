@@ -124,6 +124,35 @@ func TestPoolCleanupStaleEntriesRemovesBusyEntriesOnly(t *testing.T) {
 	}
 }
 
+// The stale cleanup runs before the first take, never after: an entry taken
+// by a claim at startup (busy, not registered yet) must survive the
+// maintainer's cleanup call.
+func TestPoolCleanupRunsBeforeFirstTakeOnly(t *testing.T) {
+	h := newHarness(t)
+	root := t.TempDir()
+	stale := poolEntry("p1", poolMkdir(t, filepath.Join(root, "stale")), 1)
+	stale.Busy = true
+	idle := poolEntry("p1", poolMkdir(t, filepath.Join(root, "idle")), 2)
+	poolWrite(t, h.rt, stale, idle)
+
+	taken, err := poolTakeEntries(h.rt, "p1", -1, nil)
+	if err != nil || len(taken) != 1 || taken[0].ID != idle.ID {
+		t.Fatalf("take: %+v, %v", taken, err)
+	}
+	poolCleanupOnce(h.rt) // the maintainer, starting late
+
+	got := poolRead(t, h.rt)
+	if len(got) != 1 || got[0].ID != idle.ID || !got[0].Busy {
+		t.Fatalf("entries: %+v", got)
+	}
+	if _, err := os.Stat(idle.Path); err != nil {
+		t.Fatalf("taken checkout removed: %v", err)
+	}
+	if _, err := os.Stat(stale.Path); !os.IsNotExist(err) {
+		t.Fatalf("stale checkout not removed: %v", err)
+	}
+}
+
 func TestPoolDropMissingEntries(t *testing.T) {
 	h := newHarness(t)
 	root := t.TempDir()
