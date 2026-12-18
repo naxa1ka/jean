@@ -37,6 +37,7 @@ import { useMarksLevelLookup } from '@/lib/marks-level'
 import { useQueryClient } from '@tanstack/react-query'
 import { chatQueryKeys, useUnreadSessions } from '@/services/chat'
 import {
+  TRACKED_ITEMS_QUERY_KEY,
   useConsolidatedTrackedItems,
   useTrackedServerSources,
 } from '@/services/multi-server-sessions'
@@ -74,7 +75,7 @@ function formatRelativeTime(timestamp: number): string {
 }
 
 const UNREAD_LIST_QUERY_KEY = ['all-sessions', 'unread']
-const TRACKED_LIST_QUERY_KEY = ['all-sessions', 'tracked']
+const TRACKED_LIST_QUERY_KEY = TRACKED_ITEMS_QUERY_KEY
 
 type BellTab = 'unread' | 'tracked'
 
@@ -701,6 +702,7 @@ export function UnreadBell() {
           chat.setSessionLabels(item.session.id, kept ?? [])
         }
         queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
+        queryClient.invalidateQueries({ queryKey: TRACKED_LIST_QUERY_KEY })
       } catch (error) {
         toast.error(`Failed to clear marks: ${error}`)
         void queryClient.refetchQueries({ queryKey: TRACKED_LIST_QUERY_KEY })

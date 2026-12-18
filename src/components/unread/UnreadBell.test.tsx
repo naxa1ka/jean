@@ -40,11 +40,12 @@ const markDefinitions: MarkDefinition[] = [
 ]
 
 vi.mock('@/services/multi-server-sessions', () => ({
+  TRACKED_ITEMS_QUERY_KEY: ['tracked-items'],
   useTrackedServerSources: () =>
     marksLevel >= 4 ? [{ serverId: 'local', name: 'Local', online: true }] : [],
   useConsolidatedTrackedItems: () =>
     useQuery({
-      queryKey: ['all-sessions', 'tracked', 'test'],
+      queryKey: ['tracked-items', 'test'],
       queryFn: () => ({ entries: [...trackedEntries] }),
     }),
 }))
