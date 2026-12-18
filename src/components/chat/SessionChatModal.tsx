@@ -1302,6 +1302,7 @@ export const SessionChatModal = memo(function SessionChatModal({
     return (
       <SessionContextMenuItems
         session={session}
+        worktreeId={worktreeId}
         resumeCommand={getResumeCommand(session)}
         nativeClientPending={isOpeningInNativeClient}
         onRename={() => handleStartRename(session.id, session.name)}
