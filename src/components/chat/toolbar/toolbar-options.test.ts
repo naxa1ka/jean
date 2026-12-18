@@ -1,6 +1,13 @@
+// Vite resolves this relative to the test file, not the cwd.
+import goPreferencesSource from '../../../../internal/preferences/types_gen.go?raw'
 import { describe, expect, it } from 'vitest'
+import { defaultPreferences } from '@/types/preferences'
+import { resolveDefaultModelForBackend } from '@/lib/session-defaults'
 import {
   DEVIN_MODEL_OPTIONS,
+  KIRO_MODEL_OPTIONS,
+  COPILOT_MODEL_OPTIONS,
+  COPILOT_EFFORT_LEVEL_OPTIONS,
   ANTIGRAVITY_EFFORT_LEVEL_OPTIONS,
   EFFORT_LEVEL_OPTIONS,
   MUSE_EFFORT_LEVEL_OPTIONS,
@@ -13,7 +20,7 @@ describe('ANTIGRAVITY_EFFORT_LEVEL_OPTIONS', () => {
   it('matches the agy --effort contract', () => {
     expect(
       ANTIGRAVITY_EFFORT_LEVEL_OPTIONS.map(option => option.value)
-    ).toEqual(['adaptive', 'low', 'medium', 'high'])
+    ).toEqual(['adaptive', 'low', 'medium', 'high', 'xhigh', 'max'])
   })
 })
 
@@ -49,6 +56,50 @@ describe('DEVIN_MODEL_OPTIONS', () => {
   it('exposes the Devin configured default model', () => {
     expect(DEVIN_MODEL_OPTIONS).toEqual([
       { value: 'devin/default', label: 'Configured default' },
+    ])
+  })
+})
+
+describe('KIRO_MODEL_OPTIONS', () => {
+  it('offers the namespaced kiro/auto default that TS and Go both store', () => {
+    const goDefaults = [
+      ...goPreferencesSource.matchAll(/SelectedKiroModel:\s*"([^"]+)"/g),
+    ].map(match => match[1])
+    const goDefault = goDefaults[0]
+
+    expect(goDefaults.length).toBeGreaterThan(0)
+    expect(new Set(goDefaults)).toEqual(new Set(['kiro/auto']))
+    expect(defaultPreferences.selected_kiro_model).toBe(goDefault)
+    expect(resolveDefaultModelForBackend('kiro', undefined)).toBe(goDefault)
+    expect(KIRO_MODEL_OPTIONS.map(option => option.value)).toContain(goDefault)
+  })
+})
+
+describe('COPILOT_MODEL_OPTIONS', () => {
+  it('offers the namespaced copilot/auto default that TS and Go both store', () => {
+    const goDefaults = [
+      ...goPreferencesSource.matchAll(/SelectedCopilotModel:\s*"([^"]+)"/g),
+    ].map(match => match[1])
+    const goDefault = goDefaults[0]
+
+    expect(goDefaults.length).toBeGreaterThan(0)
+    expect(new Set(goDefaults)).toEqual(new Set(['copilot/auto']))
+    expect(defaultPreferences.selected_copilot_model).toBe(goDefault)
+    expect(resolveDefaultModelForBackend('copilot', undefined)).toBe(goDefault)
+    expect(COPILOT_MODEL_OPTIONS.map(option => option.value)).toContain(
+      goDefault
+    )
+  })
+})
+
+describe('COPILOT_EFFORT_LEVEL_OPTIONS', () => {
+  it('matches the Copilot CLI reasoning efforts', () => {
+    expect(COPILOT_EFFORT_LEVEL_OPTIONS.map(option => option.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
     ])
   })
 })

@@ -1,4 +1,14 @@
-import { WorkingWaveform } from '@/components/ui/status-indicator'
+import { Kbd } from '@/components/ui/kbd'
+import { useNewWorktreeFromBranch } from '@/components/projects/useNewWorktreeFromBranch'
+import { createPortal } from 'react-dom'
+import {
+  TITLEBAR_ACTIONS_SLOT_ID,
+  TITLEBAR_BREADCRUMB_SLOT_ID,
+  TITLEBAR_CENTER_SLOT_ID,
+  TITLEBAR_PROJECT_MENU_SLOT_ID,
+  TITLEBAR_THREAD_DETAILS_SLOT_ID,
+  useTitleBarSlot,
+} from '@/components/titlebar/breadcrumb-slot'
 import {
   draggable,
   dropTargetForElements,
@@ -11,7 +21,6 @@ import {
 } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge'
 import {
   Fragment,
-  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -21,11 +30,7 @@ import {
   useState,
   Suspense,
 } from 'react'
-import {
-  useIsMutating,
-  useQueries,
-  useQueryClient,
-} from '@tanstack/react-query'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
 import { requestImportExistingWorktree } from '@/lib/import-existing-worktree'
 import { cn } from '@/lib/utils'
@@ -39,8 +44,8 @@ import {
 import {
   Search,
   X,
-  MoreHorizontal,
   ArrowUpDown,
+  Layers,
   Settings,
   Download,
   Plus,
@@ -49,19 +54,17 @@ import {
   AlertCircle,
   CircleDot,
   Check,
-  GitMerge,
   GitPullRequestArrow,
   ShieldAlert,
   Code,
   ExternalLink,
+  Category,
   Folder,
+  MoreHorizontal,
   FolderOpen,
-  Home,
   Terminal,
   Trash2,
   GripVertical,
-  Tag,
-  Bookmark,
 } from '@/components/icons/reicon'
 import { Button, raisedToolbar } from '@/components/ui/button'
 import {
@@ -70,12 +73,15 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from '@/components/ui/context-menu'
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -89,17 +95,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { BottomSheet } from '@/components/ui/bottom-sheet'
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
-import { Spinner } from '@/components/ui/spinner'
-import { GitStatusBadges } from '@/components/ui/git-status-badges'
-import {
-  useProjectBootstrap,
+  useProjectsBootstrap,
+  useProjects,
   useJeanConfig,
   isTauri,
   useCreateBaseSession,
@@ -110,18 +109,12 @@ import {
   useOpenWorktreeInTerminal,
   useRemoveProject,
   useReorderWorktrees,
-  useMoveWorktreeToGroup,
-  useReorderWorktreeGroups,
-  WORKTREE_GROUP_MUTATION_KEY,
   projectsQueryKeys,
+  CANVAS_GC_TIME,
   type PackageScript,
 } from '@/services/projects'
-import {
-  chatQueryKeys,
-  cancelChatMessage,
-  prefetchWorktreeDefaultSession,
-} from '@/services/chat'
-import { useHoverIntent } from '@/hooks/useHoverIntent'
+import { chatQueryKeys, cancelChatMessage } from '@/services/chat'
+import { CanvasLoadingView } from './CanvasLoadingView'
 import {
   useDependabotAlerts,
   useGitHubIssues,
@@ -131,7 +124,7 @@ import {
 } from '@/services/github'
 import { useGhCliAuth } from '@/services/gh-cli'
 import { providerLabels, useProjectGitProvider } from '@/services/git-provider'
-import { useGitStatus, useIsGitSyncing } from '@/services/git-status'
+import { fetchWorktreesStatus, useGitStatus } from '@/services/git-status'
 import { useChatStore } from '@/store/chat-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useUIStore } from '@/store/ui-store'
@@ -140,51 +133,41 @@ import {
   isBaseSession,
   type Project,
   type Worktree,
-  type WorktreeGroup,
+  type WorktreeGroupMode,
 } from '@/types/projects'
 import { getEditorLabel, getTerminalLabel } from '@/types/preferences'
 import type { LabelData, Session, WorktreeSessions } from '@/types/chat'
-import { getSessionLabels } from '@/types/chat'
 import { countUnreadFailedWorkflowRuns } from '@/components/shared/workflow-run-utils'
-import { SessionChatModal } from '@/components/chat/SessionChatModal'
-import {
-  getStackedBaseBranch,
-  resolveStackedOnPr,
-  shouldShowWorktreeBranchBadge,
-} from '@/components/chat/worktree-branch-badge'
 
 import { LabelModal } from '@/components/chat/LabelModal'
-import { useWorktreeMarkPicker } from '@/components/projects/useWorktreeMarkPicker'
-import { getLabelTextColor } from '@/lib/label-colors'
-import { MARK_LIST_LEVEL, resolveMark, useMarkDefinitions } from '@/lib/marks'
-import { useServerMarksLevel } from '@/lib/marks-level'
-import type { MarkDefinition } from '@/types/preferences'
 import {
+  countWorktreesWithLabel,
+  deleteLabelFromRegistry,
   getWorktreeLabels,
   getPinnedWorktreeLabelTabs,
   mergeLabelRegistry,
   mergePinnedLabels,
+  removeLabelFromLabels,
   setLabelPinned,
   type PinnedWorktreeLabelTab,
+  updateWorktreeLabelsByName,
 } from '@/lib/worktree-labels'
 import {
   type SessionCardData,
   createSessionCardDataCache,
   groupCardsByStatus,
   flattenGroups,
-  isActionableWaitingStatus,
 } from '@/components/chat/session-card-utils'
 import {
   resolveActiveSessionId,
   resolvePersistedActiveSessionId,
 } from '@/components/chat/session-lifecycle'
 import { WorktreeSetupCard } from '@/components/chat/WorktreeSetupCard'
-import { ScriptsSubmenu } from '@/components/open-in/ScriptsButton'
+import { ScriptsSubmenu } from '@/components/open-in/ScriptsSubmenu'
 import { useCanvasStoreState } from '@/components/chat/hooks/useCanvasStoreState'
 import {
   type WorktreeSortMode,
   compareWorktreesForCanvasSort,
-  getSessionActivityTimestamp,
   getWorktreeLastActivity,
 } from '@/components/projects/worktree-sort-utils'
 import { usePlanApproval } from '@/components/chat/hooks/usePlanApproval'
@@ -194,16 +177,12 @@ import { useCanvasKeyboardNav } from '@/components/chat/hooks/useCanvasKeyboardN
 import { useCanvasShortcutEvents } from '@/components/chat/hooks/useCanvasShortcutEvents'
 import { useDeleteWorktree } from '@/services/projects'
 import { usePreferences } from '@/services/preferences'
+import { hasLinearAccess } from '@/services/linear'
+import { hasSentryAccess } from '@/services/sentry'
+import { hasPlaneAccess } from '@/services/plane'
 import { DEFAULT_KEYBINDINGS, formatShortcutDisplay } from '@/types/keybindings'
-import type { CheckStatus, PrDisplayStatus } from '@/types/pr-status'
-import { usePrStatus } from '@/services/pr-status'
-import { getPrStatusDisplay } from '@/components/chat/toolbar/toolbar-utils'
-import { openExternal } from '@/lib/platform'
-import {
-  getCheckStatusDisplay,
-  isStaleActivity,
-  toMilliseconds,
-} from './worktree-row-status'
+import { ThreadDetailsButton } from '@/components/chat/toolbar/ThreadDetailsButton'
+import { SettingsTargetProvider } from '@/lib/settings-target'
 import { CloseWorktreeDialog } from '@/components/chat/CloseWorktreeDialog'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { hasBackendTransport } from '@/lib/environment'
@@ -225,12 +204,18 @@ import {
   type CanvasPredefinedFilterTabItem,
 } from './canvas-worktree-filters'
 import { MrRobotPanel, MrRobotProgress } from './MrRobotPanel'
-import { getWorktreeLabelContainerClassName } from './worktree-label-layout'
-import { WorktreeMarkedSessionsBadge } from './WorktreeMarkedSessionsBadge'
-import { WorktreePrBadge } from './WorktreePrBadge'
+import { CanvasWorktreeRow, getSessionMetrics } from './CanvasWorktreeRow'
+import { ListGroupHeader } from '@/components/worktree/compact-list'
+import { CanvasServerGroupHeader } from './CanvasServerGroupHeader'
+import {
+  moveServerGroup,
+  orderServerGroups,
+  sortByServerGroup,
+} from './canvas-server-groups'
+import { serverTagName } from '@/components/projects/ServerTag'
+import { projectServerId } from '@/components/projects/server-filter'
 import {
   CANVAS_ROW_STATE_LABELS,
-  getCanvasRowAttention,
   getCanvasRowState,
   sortByCanvasRowState,
   type CanvasRowState,
@@ -245,55 +230,37 @@ const LinkedProjectsModal = lazyWithPreload(() =>
     default: mod.LinkedProjectsModal,
   }))
 )
+// The session modal holds the whole chat window. Loading it with the
+// canvas would make the canvas wait for it.
+const SessionChatModal = lazyWithPreload(() =>
+  import('@/components/chat/SessionChatModal').then(mod => ({
+    default: mod.SessionChatModal,
+  }))
+)
 import type { DiffRequest } from '@/types/git-diff'
 import { toast } from 'sonner'
-import { fetchWorktreesStatus, performGitSync } from '@/services/git-status'
-import { pushNeedsRemotePicker, useRemotePicker } from '@/hooks/useRemotePicker'
 import {
   DRAG_SCOPE_CANVAS_WORKTREE_LIST,
   isWorktreeDragData,
-  isWorktreeGroupDragData,
-  UNGROUPED_GROUP_ID,
 } from '@/lib/drag-and-drop/types'
-import {
-  resolveWorktreeGroupDrop,
-  type WorktreeGroupDropSource,
-} from '@/lib/drag-and-drop/worktree-group-drop'
+import { reorderWithClosestEdge } from '@/lib/drag-and-drop/reorder'
 import { announceDrag } from '@/lib/drag-and-drop/live-region'
 import { DropIndicator } from '@/components/drag-and-drop/DropIndicator'
 import {
   applyWorktreeDropSnapshot,
   emptyWorktreeDropSnapshot,
-  getSnapshotFromWorktreeListElement,
-  getWorktreeListDropSnapshot,
-  getWorktreeListElement,
+  getSnapshotFromWorktreeDropTarget,
+  getSnapshotFromWorktreeElement,
+  getWorktreeDropTargetForScope,
+  getWorktreeElementFromEventTarget,
+  getWorktreeElementFromPoint,
   type WorktreeDropSnapshot,
   type WorktreeReorderDragState,
 } from '@/lib/drag-and-drop/worktree-reorder-ux'
 import { openCanvasConflictResolution } from './conflict-resolution-navigation'
-import {
-  canGroupWorktree,
-  effectiveGroupId,
-  moveToGroupEndOrder,
-  worktreeGroupCollapseKey,
-} from '@/lib/worktree-groups'
-import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
-import { MoveToGroupMenuItems } from '@/components/projects/MoveToGroupMenuItems'
-import { CanvasWorktreeGroupHeader } from './CanvasWorktreeGroupHeader'
-import {
-  buildCanvasGroupedList,
-  findGroupedKeyboardMoveTarget,
-  nearestVisibleWorktreeId,
-} from './canvas-worktree-groups'
 import { getCanvasDiffRequest } from './canvas-diff-request'
 import { resolveModalWorktreeSnapshot } from './modal-worktree-snapshot'
-import {
-  PlanQueueMenuItem,
-  PlanQueueProgress,
-} from '@/components/plan-queue/PlanQueueProgress'
-import { planQueueCanToggle } from '@/components/plan-queue/plan-queue-utils'
-import { usePlanQueueSummaries } from '@/services/plan-queue'
-import type { PlanQueueSummary } from '@/types/plan-queue'
+import { useCanvasServerMembers } from './useCanvasServerMembers'
 
 interface ProjectCanvasViewProps {
   projectId: string
@@ -302,7 +269,13 @@ interface ProjectCanvasViewProps {
 
 const EMPTY_PINNED_LABELS: LabelData[] = []
 const EMPTY_LABELS: LabelData[] = []
-const NO_WORKTREE_GROUPS: readonly WorktreeGroup[] = []
+
+const WORKTREE_GROUP_OPTIONS: { value: WorktreeGroupMode; label: string }[] = [
+  { value: 'state', label: 'Status' },
+  { value: 'server', label: 'Jean instance' },
+]
+
+const EMPTY_SERVER_GROUP_ORDER: string[] = []
 
 const WORKTREE_SORT_OPTIONS: { value: WorktreeSortMode; label: string }[] = [
   { value: 'created', label: 'Creation date' },
@@ -313,34 +286,57 @@ const WORKTREE_SORT_OPTIONS: { value: WorktreeSortMode; label: string }[] = [
 interface WorktreeSection {
   worktree: Worktree
   cards: SessionCardData[]
+  deletedSessionActivityAt?: number
   isPending?: boolean
 }
 
-function useCanvasRowVisibility() {
-  const elementRef = useRef<HTMLDivElement | null>(null)
-  const [isVisible, setIsVisible] = useState(true)
-
-  useEffect(() => {
-    const element = elementRef.current
-    if (!element || typeof IntersectionObserver === 'undefined') return
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        const nextIsVisible = entry?.isIntersecting ?? true
-        setIsVisible(previous =>
-          previous === nextIsVisible ? previous : nextIsVisible
+function CanvasOptionSheet<T extends string>({
+  open,
+  onOpenChange,
+  title,
+  description,
+  options,
+  value,
+  onSelect,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: string
+  description: string
+  options: { value: T; label: string }[]
+  value: T
+  onSelect: (value: T) => void
+}) {
+  return (
+    <BottomSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      description={description}
+    >
+      {options.map(option => {
+        const selected = option.value === value
+        return (
+          <button
+            key={option.value}
+            type="button"
+            className={cn(
+              'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
+              selected && 'bg-accent'
+            )}
+            aria-pressed={selected}
+            onClick={() => {
+              onSelect(option.value)
+              onOpenChange(false)
+            }}
+          >
+            <span className="flex-1 font-medium">{option.label}</span>
+            {selected && <Check className="h-4 w-4 shrink-0" />}
+          </button>
         )
-      },
-      // Keep nearby rows warm so keyboard navigation and short scrolls do not
-      // churn their subscriptions at the viewport edge.
-      { rootMargin: '600px 0px' }
-    )
-
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-
-  return { elementRef, isVisible }
+      })}
+    </BottomSheet>
+  )
 }
 
 function canManuallyReorderWorktree(worktree: Worktree): boolean {
@@ -352,39 +348,24 @@ function canManuallyReorderWorktree(worktree: Worktree): boolean {
   )
 }
 
-type CanvasDraggingKind = WorktreeGroupDropSource['kind']
-
-interface CanvasWorktreeDragState extends WorktreeReorderDragState {
-  draggingKind: CanvasDraggingKind
-}
-
-const IDLE_CANVAS_DRAG_STATE: CanvasWorktreeDragState = {
-  draggingId: null,
-  draggingKind: 'worktree',
-  targetId: null,
-  closestEdge: null,
-}
-
-function sameIds(a: readonly string[], b: readonly string[]) {
-  return a.length === b.length && a.every((id, index) => id === b[index])
-}
+type CanvasWorktreeDragState = WorktreeReorderDragState
 
 function SortableCanvasWorktreeSection({
   section,
+  group,
   disabled,
   isDragging,
   closestEdge,
   projectId,
-  canDropRow,
   children,
 }: {
   section: WorktreeSection
+  /** Rows can only be dropped on rows of the same group. */
+  group: string
   disabled: boolean
   isDragging: boolean
   closestEdge: Edge | null
   projectId: string
-  /** Stable: whether the dragged row may drop here (canvas drop resolver). */
-  canDropRow?: (sourceId: string, targetId: string) => boolean
   children: React.ReactNode
 }) {
   const elementRef = useRef<HTMLDivElement | null>(null)
@@ -404,7 +385,7 @@ function SortableCanvasWorktreeSection({
             source.data.projectId === projectId &&
             source.data.scope === DRAG_SCOPE_CANVAS_WORKTREE_LIST &&
             source.data.worktreeId !== section.worktree.id &&
-            (canDropRow?.(source.data.worktreeId, section.worktree.id) ?? false)
+            source.data.group === group
           )
         },
         getData: ({ input, element }) => {
@@ -437,13 +418,14 @@ function SortableCanvasWorktreeSection({
             projectId,
             worktreeId: section.worktree.id,
             scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+            group,
           }),
         })
       )
     }
 
     return combine(...cleanupFns)
-  }, [canDropRow, disabled, projectId, section.worktree.id])
+  }, [disabled, projectId, group, section.worktree.id])
 
   return (
     <div
@@ -457,18 +439,14 @@ function SortableCanvasWorktreeSection({
         <button
           ref={dragHandleRef}
           type="button"
-          className="absolute -left-5 top-2 z-10 flex h-7 w-5 cursor-grab items-center justify-center rounded text-muted-foreground/45 opacity-0 transition-opacity hover:bg-muted/70 hover:text-muted-foreground group-hover/canvas-list:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50 active:cursor-grabbing"
+          className="absolute -left-4 top-1 z-10 flex h-7 w-4 cursor-grab items-center justify-center rounded text-muted-foreground/45 opacity-0 transition-opacity hover:bg-muted/70 hover:text-muted-foreground group-hover/canvas-list:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50 active:cursor-grabbing"
           aria-label={`Reorder ${isBaseSession(section.worktree) ? 'Base Session' : section.worktree.name}`}
           onClick={event => event.stopPropagation()}
         >
           <GripVertical className="h-4 w-4" />
         </button>
       )}
-      {/* content-visibility clips paint and hit-testing to the box: keep it
-          off the element that holds the grip (it sits left of the row). */}
-      <div className="[content-visibility:auto] [contain-intrinsic-size:0_220px]">
-        {children}
-      </div>
+      {children}
     </div>
   )
 }
@@ -479,17 +457,6 @@ interface FlatCard {
   card: SessionCardData | null // null for pending worktrees
   globalIndex: number
   isPending?: boolean
-}
-
-function toFlatCards(sections: readonly WorktreeSection[]): FlatCard[] {
-  // One entry per worktree
-  return sections.map((section, globalIndex) => ({
-    worktreeId: section.worktree.id,
-    worktreePath: section.worktree.path,
-    card: section.cards[0] ?? null,
-    globalIndex,
-    isPending: section.isPending,
-  }))
 }
 
 interface CanvasHighlight {
@@ -506,37 +473,14 @@ export function getCanvasHighlight(
   }
 }
 
-interface CanvasLabelFilterTabItem extends PinnedWorktreeLabelTab {
-  icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>
-}
-
 type CanvasFilterTabItem =
   | CanvasPredefinedFilterTabItem
-  | CanvasLabelFilterTabItem
+  | PinnedWorktreeLabelTab
 
 function isLabelFilterTabItem(
   tab: CanvasFilterTabItem
-): tab is CanvasLabelFilterTabItem {
+): tab is PinnedWorktreeLabelTab {
   return isLabelFilterTab(tab.value)
-}
-
-function formatRelativeTime(timestamp?: number): string | null {
-  if (!timestamp) return null
-  const diffMs = Date.now() - toMilliseconds(timestamp)
-  if (diffMs < 0) return 'just now'
-  const minuteMs = 60_000
-  const hourMs = 60 * minuteMs
-  const dayMs = 24 * hourMs
-  if (diffMs < hourMs) {
-    const minutes = Math.max(1, Math.floor(diffMs / minuteMs))
-    return `${minutes}m ago`
-  }
-  if (diffMs < dayMs) {
-    const hours = Math.floor(diffMs / hourMs)
-    return `${hours}h ago`
-  }
-  const days = Math.floor(diffMs / dayMs)
-  return `${days}d ago`
 }
 
 function getSectionRowState(section: WorktreeSection): CanvasRowState {
@@ -546,27 +490,6 @@ function getSectionRowState(section: WorktreeSection): CanvasRowState {
     runningCount,
     isPending: section.isPending,
   })
-}
-
-function getSessionMetrics(cards: SessionCardData[]) {
-  const waitingCount = cards.filter(c =>
-    isActionableWaitingStatus(c.status)
-  ).length
-  const runningCount = cards.filter(
-    c =>
-      c.status === 'planning' || c.status === 'vibing' || c.status === 'yoloing'
-  ).length
-  const latestActivityAt = cards.reduce(
-    (latest, card) =>
-      Math.max(latest, getSessionActivityTimestamp(card.session)),
-    0
-  )
-
-  return {
-    waitingCount,
-    runningCount,
-    latestActivityAt,
-  }
 }
 
 /**
@@ -593,614 +516,35 @@ function createStableSectionCardsCache(): (
   }
 }
 
-const WorktreeSectionHeader = memo(function WorktreeSectionHeader({
-  worktree,
-  projectId,
-  defaultBranch,
-  openPRs,
-  cards,
-  showDetails = false,
-  compact = false,
-  isSelected,
-  rowIndex = 0,
-  onRowClick,
-  onDiffClick,
-  onSetLabels,
-  onResolveConflicts,
-  disableTextSelection = false,
-  planQueue,
-  markDefinitions,
-  worktreeGroups = NO_WORKTREE_GROUPS,
-  onMoveToGroup,
-}: {
-  worktree: Worktree
-  projectId: string
-  defaultBranch: string
-  openPRs?: { number: number; headRefName: string }[]
-  cards?: SessionCardData[]
-  showDetails?: boolean
-  /** Mobile layout: one status icon, title, time and a muted meta line. */
-  compact?: boolean
-  isSelected?: boolean
-  rowIndex?: number
-  onRowClick?: (worktree: Worktree, rowIndex: number) => void
-  onDiffClick?: (request: DiffRequest) => void
-  onSetLabels?: (worktree: Worktree) => void
-  onResolveConflicts?: (worktree: Worktree) => void
-  disableTextSelection?: boolean
-  /** Queue summary; compact rows put Pause/Resume in the long-press menu. */
-  planQueue?: PlanQueueSummary
-  /** Mark list of the project's server; the definition wins for color and icon. */
-  markDefinitions: readonly MarkDefinition[]
-  /** Project groups for the "Move to group" menu (set with `onMoveToGroup`). */
-  worktreeGroups?: readonly WorktreeGroup[]
-  onMoveToGroup?: (worktree: Worktree, groupId: string | null) => void
-}) {
-  const { elementRef: rowVisibilityRef, isVisible } = useCanvasRowVisibility()
-  const stackedBaseBranch = getStackedBaseBranch(
-    worktree.base_branch,
-    worktree.branch,
-    defaultBranch,
-    worktree.base_remote
-  )
-  const stackedOnPR = resolveStackedOnPr(
-    stackedBaseBranch,
-    openPRs,
-    defaultBranch
-  )
-  const isBase = isBaseSession(worktree)
-  const rowTitle = isBase ? 'Base Session' : worktree.name
-  const { data: gitStatus } = useGitStatus(isVisible ? worktree.id : null)
-  const isGitSyncing = useIsGitSyncing(worktree.id)
-
-  const behindCount =
-    gitStatus?.behind_count ?? worktree.cached_behind_count ?? 0
-  const unpushedCount =
-    gitStatus?.unpushed_count ?? worktree.cached_unpushed_count ?? 0
-
-  // Diff stats: only uncommitted changes (committed branch diff is hidden)
-  const diffAdded =
-    gitStatus?.uncommitted_added ?? worktree.cached_uncommitted_added ?? 0
-  const diffRemoved =
-    gitStatus?.uncommitted_removed ?? worktree.cached_uncommitted_removed ?? 0
-
-  const pickRemoteOrRun = useRemotePicker(worktree.path)
-
-  const runGitSync = useCallback(() => {
-    const runSync = async (remote?: string) => {
-      await performGitSync({
-        needsPull: behindCount > 0,
-        needsPush: unpushedCount > 0,
-        pull: {
-          worktreeId: worktree.id,
-          worktreePath: worktree.path,
-          baseBranch: worktree.base_branch ?? defaultBranch,
-          projectId,
-          remote: worktree.base_remote,
-          onMergeConflict: () => onResolveConflicts?.(worktree),
-        },
-        prNumber: worktree.pr_number,
-        pushRemote: remote,
-      })
-    }
-
-    if (unpushedCount > 0 && pushNeedsRemotePicker(worktree.pr_number)) {
-      pickRemoteOrRun(runSync)
-    } else {
-      void runSync()
-    }
-  }, [
-    behindCount,
-    unpushedCount,
-    worktree,
-    defaultBranch,
-    projectId,
-    onResolveConflicts,
-    pickRemoteOrRun,
-  ])
-
-  const handleSync = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation()
-      runGitSync()
-    },
-    [runGitSync]
-  )
-
-  const handleRowClick = useCallback(() => {
-    onRowClick?.(worktree, rowIndex)
-  }, [onRowClick, worktree, rowIndex])
-  const queryClient = useQueryClient()
-  const rowHover = useHoverIntent(() => {
-    void prefetchWorktreeDefaultSession(queryClient, worktree.id, worktree.path)
-  })
-
-  const handleSetLabels = useCallback(() => {
-    onSetLabels?.(worktree)
-  }, [onSetLabels, worktree])
-
-  const [labelsExpanded, setLabelsExpanded] = useState(false)
-  const toggleLabelsExpanded = useCallback((e: React.SyntheticEvent) => {
-    e.stopPropagation()
-    setLabelsExpanded(expanded => !expanded)
-  }, [])
-
-  const openDiff = useCallback(() => {
-    onDiffClick?.(getCanvasDiffRequest(worktree, defaultBranch, 'uncommitted'))
-  }, [onDiffClick, worktree, defaultBranch])
-
-  const handleDiffClick = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation()
-      openDiff()
-    },
-    [openDiff]
-  )
-
-  const sessionMetrics = useMemo(
-    () => (cards && cards.length > 0 ? getSessionMetrics(cards) : null),
-    [cards]
-  )
-
-  const lastActivity = formatRelativeTime(sessionMetrics?.latestActivityAt)
-  const displayBranch = gitStatus?.current_branch ?? worktree.branch
-  const showBranchBadge = shouldShowWorktreeBranchBadge({
-    displayBranch,
-    worktreeName: rowTitle,
-    defaultBranch,
-    stackedBaseBranch,
-    securityAlertNumber: worktree.security_alert_number,
-    advisoryGhsaId: worktree.advisory_ghsa_id,
-  })
-  const worktreeLabels = getWorktreeLabels(worktree).map(label =>
-    resolveMark(label, markDefinitions)
-  )
-  const waitingCount = sessionMetrics?.waitingCount ?? 0
-  const runningCount = sessionMetrics?.runningCount ?? 0
-  const isStale =
-    !isBase &&
-    runningCount === 0 &&
-    waitingCount === 0 &&
-    isStaleActivity([
-      sessionMetrics?.latestActivityAt,
-      worktree.last_opened_at,
-      worktree.created_at,
-    ])
-
-  const { data: prStatus } = usePrStatus(
-    isVisible && worktree.pr_number ? worktree.id : null
-  )
-  const prDisplayStatus =
-    prStatus?.display_status ??
-    (worktree.cached_pr_status as PrDisplayStatus | undefined)
-  const prCheckStatus =
-    prStatus?.check_status ??
-    (worktree.cached_check_status as CheckStatus | undefined)
-  const prDisplay = prDisplayStatus ? getPrStatusDisplay(prDisplayStatus) : null
-  const prChecks = prCheckStatus ? getCheckStatusDisplay(prCheckStatus) : null
-  const attention = worktree.pr_number
-    ? getCanvasRowAttention({
-        checkStatus: prCheckStatus,
-        mergeable: prStatus?.mergeable,
-      })
-    : null
-  const compactLabels = worktreeLabels
-  const markedSessionsBadge = (
-    <WorktreeMarkedSessionsBadge
-      worktreeId={worktree.id}
-      worktreePath={worktree.path}
-      cards={cards}
-      definitions={markDefinitions}
-      compact={compact}
-    />
-  )
-
-  const compactContent = compact && (
-    <div className="flex min-w-0 items-start gap-2.5">
-      <span className="flex h-lh w-3.5 shrink-0 items-center justify-center">
-        {waitingCount > 0 ? (
-          <span
-            role="img"
-            aria-label={`${waitingCount} waiting`}
-            className="size-2 rounded-full bg-warning"
-          />
-        ) : runningCount > 0 ? (
-          <WorkingWaveform label={`${runningCount} running`} />
-        ) : worktree.pr_number && prDisplay ? (
-          prDisplayStatus === 'merged' ? (
-            <GitMerge
-              aria-label={`PR ${prDisplay.label}`}
-              className={cn('size-3', prDisplay.className)}
-            />
-          ) : (
-            <GitPullRequestArrow
-              aria-label={`PR ${prDisplay.label}`}
-              className={cn('size-3', prDisplay.className)}
-            />
-          )
-        ) : (
-          <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-        )}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate">{rowTitle}</span>
-          {compactLabels.length > 0 && !labelsExpanded && (
-            <button
-              type="button"
-              aria-label={`Show marks: ${compactLabels.map(l => l.name).join(', ')}`}
-              aria-expanded={false}
-              title={compactLabels.map(l => l.name).join(', ')}
-              className="-m-1.5 flex shrink-0 items-center gap-1.5 p-1.5"
-              onClick={toggleLabelsExpanded}
-              onKeyDown={e => e.stopPropagation()}
-            >
-              {compactLabels.slice(0, 3).map(label =>
-                label.icon ? (
-                  <span key={label.name} className="text-2xs leading-none">
-                    {label.icon}
-                  </span>
-                ) : (
-                  <span
-                    key={label.name}
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: label.color }}
-                  />
-                )
-              )}
-              {compactLabels.length > 3 && (
-                <span className="text-2xs text-muted-foreground">
-                  +{compactLabels.length - 3}
-                </span>
-              )}
-            </button>
-          )}
-          {markedSessionsBadge}
-          <span className="ml-auto shrink-0 pl-2 text-xs tabular-nums text-muted-foreground">
-            {lastActivity}
-          </span>
-        </div>
-        {labelsExpanded && compactLabels.length > 0 && (
-          <button
-            type="button"
-            aria-label="Hide marks"
-            aria-expanded
-            className="flex flex-wrap items-center gap-1 py-0.5 text-left"
-            onClick={toggleLabelsExpanded}
-            onKeyDown={e => e.stopPropagation()}
-          >
-            {compactLabels.map(label => (
-              <span
-                key={label.name}
-                className="inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-medium"
-                style={{
-                  backgroundColor: label.color,
-                  color: getLabelTextColor(label.color),
-                }}
-              >
-                {label.icon && <span className="mr-1">{label.icon}</span>}
-                {label.name}
-              </span>
-            ))}
-          </button>
-        )}
-        {(displayBranch !== rowTitle && displayBranch && !isBase) ||
-        stackedBaseBranch ||
-        worktree.pr_number ||
-        worktree.security_alert_number ||
-        worktree.advisory_ghsa_id ? (
-          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {displayBranch && displayBranch !== rowTitle && !isBase && (
-              <span className="min-w-0 truncate">{displayBranch}</span>
-            )}
-            {stackedBaseBranch && (
-              <span className="min-w-0 shrink truncate">
-                → {stackedBaseBranch}
-                {stackedOnPR && ` #${stackedOnPR.number}`}
-              </span>
-            )}
-            {worktree.pr_number && (
-              <span className="inline-flex shrink-0 items-center gap-0.5">
-                <WorktreePrBadge worktree={worktree} compact />
-                {prCheckStatus === 'success' && (
-                  <Check
-                    aria-label="Checks passed"
-                    className="size-3 text-success"
-                  />
-                )}
-              </span>
-            )}
-            {(worktree.security_alert_number || worktree.advisory_ghsa_id) && (
-              <ShieldAlert
-                aria-label="Security alert"
-                className="size-3 shrink-0 text-warning"
-              />
-            )}
-            {attention && (
-              <span className="shrink-0 text-destructive">
-                {attention === 'conflicts' ? 'Conflicts' : 'Checks failing'}
-              </span>
-            )}
-          </div>
-        ) : null}
-      </div>
-    </div>
-  )
-
-  const row = (
-    <div
-      ref={rowVisibilityRef}
-      className={cn(
-        'group relative border border-transparent transition-colors',
-        showDetails
-          ? compact
-            ? 'mb-0.5 rounded-md px-3 py-1.5'
-            : 'mb-1 rounded-md px-3 py-2'
-          : 'mb-0.5 flex items-center gap-2',
-        onRowClick &&
-          (showDetails
-            ? 'cursor-pointer hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50'
-            : 'cursor-pointer px-2 -mx-2 py-1 hover:bg-muted/50'),
-        isSelected && onRowClick && 'border-border/40 bg-muted/35',
-        compact &&
-          isStale &&
-          !isSelected &&
-          'opacity-55 hover:opacity-100 focus-within:opacity-100',
-        disableTextSelection && 'select-none'
-      )}
-      style={disableTextSelection ? { WebkitTouchCallout: 'none' } : undefined}
-      onClick={onRowClick ? handleRowClick : undefined}
-      onPointerEnter={onRowClick ? () => rowHover.start(undefined) : undefined}
-      onPointerLeave={onRowClick ? rowHover.cancel : undefined}
-      onKeyDown={e => {
-        if (!onRowClick) return
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          handleRowClick()
-        }
-      }}
-      role={onRowClick ? 'button' : undefined}
-      tabIndex={onRowClick ? 0 : undefined}
-      aria-label={onRowClick ? `Open ${rowTitle}` : undefined}
-    >
-      {showDetails && isSelected && onRowClick && (
-        <span className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-primary" />
-      )}
-
-      {compactContent || (
-        <div className={cn(showDetails ? 'flex flex-col gap-1.5' : 'contents')}>
-          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
-            {waitingCount > 0 ? (
-              <span
-                role="img"
-                aria-label={`${waitingCount} waiting`}
-                className="size-2 shrink-0 rounded-full bg-warning"
-              />
-            ) : (
-              runningCount > 0 && (
-                <WorkingWaveform label={`${runningCount} running`} />
-              )
-            )}
-            <span className="flex min-w-0 flex-1 flex-col gap-1 font-medium sm:flex-row sm:items-center sm:gap-1.5">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate">{rowTitle}</span>
-                {showBranchBadge && (
-                  <span className="hidden items-center gap-1 rounded border border-border/50 px-1.5 py-0.5 text-2xs font-normal text-muted-foreground sm:inline-flex">
-                    {stackedBaseBranch && (
-                      <>
-                        <span className="max-w-32 truncate">
-                          {stackedBaseBranch}
-                        </span>
-                        {stackedOnPR && (
-                          <>
-                            <GitPullRequestArrow className="h-2.5 w-2.5" />#
-                            {stackedOnPR.number}
-                          </>
-                        )}
-                        <span className="text-border">←</span>
-                      </>
-                    )}
-                    <span className="max-w-40 truncate">{displayBranch}</span>
-                    {worktree.security_alert_number && (
-                      <>
-                        <span className="text-border">·</span>
-                        <ShieldAlert className="h-2.5 w-2.5 text-warning" />#
-                        {worktree.security_alert_number}
-                      </>
-                    )}
-                    {worktree.advisory_ghsa_id && (
-                      <>
-                        <span className="text-border">·</span>
-                        <ShieldAlert className="h-2.5 w-2.5 text-warning" />
-                        <span className="max-w-20 truncate">
-                          {worktree.advisory_ghsa_id}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                )}
-                <span
-                  className="inline-flex items-center font-normal hover:bg-muted/50 rounded px-1.5 py-0.5"
-                  onClick={e => e.stopPropagation()}
-                >
-                  <GitStatusBadges
-                    behindCount={behindCount}
-                    unpushedCount={unpushedCount}
-                    diffAdded={diffAdded}
-                    diffRemoved={diffRemoved}
-                    isSyncing={isGitSyncing}
-                    onSync={handleSync}
-                    onDiffClick={handleDiffClick}
-                  />
-                </span>
-              </span>
-              {showBranchBadge && (
-                <span className="inline-flex max-w-full items-center gap-1 self-start rounded border border-border/50 px-1.5 py-0.5 text-2xs font-normal text-muted-foreground sm:hidden">
-                  {stackedBaseBranch && (
-                    <>
-                      <span className="max-w-32 truncate">
-                        {stackedBaseBranch}
-                      </span>
-                      {stackedOnPR && (
-                        <>
-                          <GitPullRequestArrow className="h-2.5 w-2.5 shrink-0" />
-                          #{stackedOnPR.number}
-                        </>
-                      )}
-                      <span className="shrink-0 text-border">←</span>
-                    </>
-                  )}
-                  <span className="max-w-full truncate">{displayBranch}</span>
-                  {worktree.security_alert_number && (
-                    <>
-                      <span className="text-border">·</span>
-                      <ShieldAlert className="h-2.5 w-2.5 shrink-0 text-warning" />
-                      #{worktree.security_alert_number}
-                    </>
-                  )}
-                  {worktree.advisory_ghsa_id && (
-                    <>
-                      <span className="text-border">·</span>
-                      <ShieldAlert className="h-2.5 w-2.5 shrink-0 text-warning" />
-                      <span className="max-w-20 truncate">
-                        {worktree.advisory_ghsa_id}
-                      </span>
-                    </>
-                  )}
-                </span>
-              )}
-            </span>
-            {worktreeLabels.length > 0 && (
-              <span className={getWorktreeLabelContainerClassName()}>
-                {worktreeLabels.slice(0, 3).map(label => (
-                  <span
-                    key={label.name}
-                    className="inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-medium"
-                    style={{
-                      backgroundColor: label.color,
-                      color: getLabelTextColor(label.color),
-                    }}
-                  >
-                    {label.icon && <span className="mr-1">{label.icon}</span>}
-                    {label.name}
-                  </span>
-                ))}
-                {worktreeLabels.length > 3 && (
-                  <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-                    +{worktreeLabels.length - 3}
-                  </span>
-                )}
-              </span>
-            )}
-            <WorktreePrBadge worktree={worktree} />
-            {markedSessionsBadge}
-          </div>
-          {showDetails && sessionMetrics && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              {lastActivity && (
-                <span className="rounded px-2 py-0.5">{lastActivity}</span>
-              )}
-              {onRowClick && (
-                <span className="ml-auto hidden text-2xs opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 sm:inline-flex">
-                  Press Enter to open
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-
-  // Compact rows move PR, diff and sync details into the long-press menu.
-  const showPrDetails = compact && !!worktree.pr_number
-  const showDiffDetails =
-    compact && !!onDiffClick && (diffAdded > 0 || diffRemoved > 0)
-  const showSyncDetails = compact && (behindCount > 0 || unpushedCount > 0)
-  const showQueueToggle =
-    compact && !!planQueue && planQueueCanToggle(planQueue)
-  const hasCompactDetails =
-    showPrDetails || showDiffDetails || showSyncDetails || showQueueToggle
-
-  const showMoveToGroup =
-    !!onMoveToGroup && worktreeGroups.length > 0 && canGroupWorktree(worktree)
-
-  if (!onSetLabels && !hasCompactDetails && !showMoveToGroup) return row
-
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
-      <ContextMenuContent className={hasCompactDetails ? 'w-60' : 'w-44'}>
-        {showPrDetails && (
-          <ContextMenuItem
-            disabled={!worktree.pr_url}
-            onSelect={() => {
-              if (worktree.pr_url) void openExternal(worktree.pr_url)
-            }}
-          >
-            <GitPullRequestArrow className="mr-2 h-4 w-4" />
-            <span className="truncate">
-              PR #{worktree.pr_number}
-              {prDisplay && ` · ${prDisplay.label}`}
-              {prChecks && ` · ${prChecks.label}`}
-            </span>
-          </ContextMenuItem>
-        )}
-        {showDiffDetails && (
-          <ContextMenuItem onSelect={openDiff}>
-            <Code className="mr-2 h-4 w-4" />
-            View changes
-            <span className="ml-auto pl-2 text-xs tabular-nums">
-              <span className="text-success">+{diffAdded}</span>{' '}
-              <span className="text-destructive">-{diffRemoved}</span>
-            </span>
-          </ContextMenuItem>
-        )}
-        {showSyncDetails && (
-          <ContextMenuItem onSelect={runGitSync}>
-            <ArrowUpDown className="mr-2 h-4 w-4" />
-            Sync
-            <span className="ml-auto pl-2 text-xs tabular-nums text-muted-foreground">
-              {behindCount > 0 && `↓${behindCount}`}
-              {behindCount > 0 && unpushedCount > 0 && ' '}
-              {unpushedCount > 0 && `↑${unpushedCount}`}
-            </span>
-          </ContextMenuItem>
-        )}
-        {showQueueToggle && <PlanQueueMenuItem summary={planQueue} />}
-        {(onSetLabels || showMoveToGroup) && hasCompactDetails && (
-          <ContextMenuSeparator />
-        )}
-        {onSetLabels && (
-          <ContextMenuItem onSelect={handleSetLabels}>
-            <Bookmark className="mr-2 h-4 w-4" />
-            Marks…
-          </ContextMenuItem>
-        )}
-        {showMoveToGroup && (
-          <MoveToGroupMenuItems
-            groups={worktreeGroups}
-            currentGroupId={effectiveGroupId(worktree, worktreeGroups)}
-            onMove={groupId => onMoveToGroup(worktree, groupId)}
-          />
-        )}
-      </ContextMenuContent>
-    </ContextMenu>
-  )
-})
-
 export function ProjectCanvasView({
   projectId,
   project,
 }: ProjectCanvasViewProps) {
   useEffect(
-    () => preloadWhenIdle([GitDiffModal.preload, LinkedProjectsModal.preload]),
+    () =>
+      preloadWhenIdle([
+        SessionChatModal.preload,
+        GitDiffModal.preload,
+        LinkedProjectsModal.preload,
+      ]),
     []
   )
   const { data: preferences } = usePreferences(project.serverId)
+  const linearConfigured = hasLinearAccess(project, preferences)
+  const sentryConfigured = hasSentryAccess(project, preferences)
+  const planeConfigured = hasPlaneAccess(project, preferences)
   const worktreeSortMode = useProjectsStore(
     state =>
       state.projectCanvasSettings[projectId]?.worktreeSortMode ?? 'created'
+  )
+  const worktreeGroupMode = useProjectsStore(
+    state =>
+      state.projectCanvasSettings[projectId]?.worktreeGroupMode ?? 'state'
+  )
+  const savedServerGroupOrder = useProjectsStore(
+    state =>
+      state.projectCanvasSettings[projectId]?.serverGroupOrder ??
+      EMPTY_SERVER_GROUP_ORDER
   )
   const projectPinnedLabels = useProjectsStore(
     state =>
@@ -1210,17 +554,11 @@ export function ProjectCanvasView({
   const projectLabels = useProjectsStore(
     state => state.projectCanvasSettings[projectId]?.labels ?? EMPTY_LABELS
   )
-  const marksLevel = useServerMarksLevel(project.serverId)
-  const markDefinitions = useMarkDefinitions(project.serverId)
 
   // Project action mutations
   const createBaseSession = useCreateBaseSession()
   const removeProject = useRemoveProject()
   const reorderWorktrees = useReorderWorktrees()
-  const moveWorktreeToGroup = useMoveWorktreeToGroup()
-  const reorderWorktreeGroups = useReorderWorktreeGroups()
-  const isWorktreeGroupMutating =
-    useIsMutating({ mutationKey: WORKTREE_GROUP_MUTATION_KEY }) > 0
   const openOnGitHub = useOpenProjectOnGitHub()
   const openInFinder = useOpenWorktreeInFinder()
   const openWorktreesFolder = useOpenProjectWorktreesFolder()
@@ -1237,29 +575,22 @@ export function ProjectCanvasView({
   const canOpenTerminal = canOpenInTerminal()
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false)
   const [isSortSheetOpen, setIsSortSheetOpen] = useState(false)
+  const [isGroupSheetOpen, setIsGroupSheetOpen] = useState(false)
   const showWorktreeLabelContextMenu = shouldShowWorktreeLabelContextMenu({
     isMobile,
     isNative: isTauri(),
   })
-  // Grouped mode: the project's groups replace the row-state headers. The
-  // Robot tab and projects without groups keep the state headers.
-  const worktreeGroupsSupported = useWorktreeGroupsSupported(project.serverId)
-  const worktreeGroups = worktreeGroupsSupported
-    ? (project.worktree_groups ?? NO_WORKTREE_GROUPS)
-    : NO_WORKTREE_GROUPS
-  const isGroupedMode =
-    worktreeGroups.length > 0 && activeFilterTab !== 'auto_fix'
-  const collapsedWorktreeGroupKeys = useProjectsStore(
-    state => state.collapsedWorktreeGroupKeys
-  )
+  const newWorktreeFromBranch = useNewWorktreeFromBranch()
   const disableWorktreeTextSelection = shouldDisableWorktreeTextSelection({
     isMobile,
   })
 
   // Open PRs: used to link a worktree's base_branch to a PR number in row badges
-  const { data: gitProviderInfo } = useProjectGitProvider(project?.path)
+  const { data: gitProviderInfo } = useProjectGitProvider(project?.path, {
+    projectId: project?.id,
+  })
   const gitProvider = gitProviderInfo?.provider ?? 'github'
-  const isGitlab = gitProvider === 'gitlab'
+  const isGithub = gitProvider === 'github'
   const forgeLabels = providerLabels(gitProvider)
   const { data: openPRs } = useGitHubPRs(project?.path ?? null, 'open', {
     ownerId: projectId ?? undefined,
@@ -1267,20 +598,26 @@ export function ProjectCanvasView({
 
   // Forge counts for the project actions menu. Trigger the gh auth query
   // directly so it works on web access (App.tsx only runs it in native mode).
-  const { data: ghAuth } = useGhCliAuth({ enabled: !isGitlab })
-  const githubCountsEnabled = !isGitlab && !!ghAuth?.authenticated
+  const { data: ghAuth } = useGhCliAuth({ enabled: isGithub })
+  const githubCountsEnabled = isGithub && !!ghAuth?.authenticated
   const FORGE_COUNT_STALE_TIME = 5 * 60 * 1000
   const { data: issueResult } = useGitHubIssues(project?.path ?? null, 'open', {
-    enabled: isGitlab || githubCountsEnabled,
+    enabled: !isGithub || githubCountsEnabled,
     staleTime: FORGE_COUNT_STALE_TIME,
     ownerId: projectId ?? undefined,
   })
-  const { data: alerts } = useDependabotAlerts(project?.path ?? null, 'open', {
-    enabled: githubCountsEnabled,
-    staleTime: FORGE_COUNT_STALE_TIME,
-  })
+  const { data: alerts } = useDependabotAlerts(
+    project?.path ?? null,
+    project?.id,
+    'open',
+    {
+      enabled: githubCountsEnabled,
+      staleTime: FORGE_COUNT_STALE_TIME,
+    }
+  )
   const { data: advisories } = useRepositoryAdvisories(
     project?.path ?? null,
+    project?.id,
     undefined,
     {
       enabled: githubCountsEnabled,
@@ -1289,6 +626,7 @@ export function ProjectCanvasView({
   )
   const { data: workflowRuns } = useWorkflowRuns(
     project?.path ?? null,
+    project?.id,
     undefined,
     {
       enabled: githubCountsEnabled,
@@ -1314,12 +652,51 @@ export function ProjectCanvasView({
     [workflowRuns?.runs, seenFailedWorkflowRunIds]
   )
 
-  // Load worktrees and session lists only for the selected project canvas.
-  const { data: worktrees = [], isLoading: worktreesLoading } =
-    useProjectBootstrap(projectId)
+  // Load worktrees and session lists for the selected project canvas. When
+  // the repo is on several Jean servers, the canvas also lists the worktrees
+  // of its copies there (title-bar server filter "All servers").
+  const { memberProjectIds, showServerBadges } =
+    useCanvasServerMembers(projectId)
+  const isMultiProject = memberProjectIds.length > 1
+  // Selected project first: its base session and manual order lead the list.
+  const projectRank = useMemo(
+    () => new Map(memberProjectIds.map((id, index) => [id, index])),
+    [memberProjectIds]
+  )
+  const { data: worktrees, isLoading: worktreesLoading } =
+    useProjectsBootstrap(memberProjectIds)
+  // Rows of other members act on their own project, not the canvas project.
+  const queryClient = useQueryClient()
+  const { data: allProjects } = useProjects()
+  const projectsById = useMemo(
+    () => new Map((allProjects ?? []).map(p => [p.id, p])),
+    [allProjects]
+  )
+  const worktreeById = useMemo(
+    () => new Map(worktrees.map(wt => [wt.id, wt])),
+    [worktrees]
+  )
+  const worktreeByIdRef = useLatestRef(worktreeById)
+  const rowProjectId = useCallback(
+    (worktreeId: string) =>
+      worktreeByIdRef.current.get(worktreeId)?.project_id ?? projectId,
+    [projectId, worktreeByIdRef]
+  )
+  const invalidateWorktreeLists = useCallback(
+    (worktreesToRefresh: Pick<Worktree, 'project_id'>[]) => {
+      const ids = new Set(worktreesToRefresh.map(wt => wt.project_id))
+      if (ids.size === 0) ids.add(projectId)
+      for (const id of ids) {
+        queryClient.invalidateQueries({
+          queryKey: projectsQueryKeys.worktrees(id),
+        })
+      }
+    },
+    [projectId, queryClient]
+  )
   // The permanent base session does not block project removal
   const removableWorktreeCount = worktrees.filter(
-    wt => !isBaseSession(wt)
+    wt => wt.project_id === projectId && !isBaseSession(wt)
   ).length
 
   // Filter worktrees: include ready, pending, and error (exclude deleting)
@@ -1347,6 +724,9 @@ export function ProjectCanvasView({
       issues: getCanvasFilterTabCount(visibleWorktrees, 'issues'),
       prs: getCanvasFilterTabCount(visibleWorktrees, 'prs'),
       security: getCanvasFilterTabCount(visibleWorktrees, 'security'),
+      linear: getCanvasFilterTabCount(visibleWorktrees, 'linear'),
+      sentry: getCanvasFilterTabCount(visibleWorktrees, 'sentry'),
+      plane: getCanvasFilterTabCount(visibleWorktrees, 'plane'),
       auto_fix: getCanvasFilterTabCount(visibleWorktrees, 'auto_fix'),
     }
   }, [visibleWorktrees])
@@ -1360,22 +740,40 @@ export function ProjectCanvasView({
     [visibleWorktrees, projectPinnedLabels]
   )
 
+  // Integration tabs show when the integration is set up for the project, or
+  // when a worktree still links to it.
+  const hiddenFilterTabs = useMemo(() => {
+    const hidden = new Set<CanvasFilterTab>()
+    if (!linearConfigured && filterTabCounts.linear === 0) hidden.add('linear')
+    if (!sentryConfigured && filterTabCounts.sentry === 0) hidden.add('sentry')
+    if (!planeConfigured && filterTabCounts.plane === 0) hidden.add('plane')
+    return hidden
+  }, [linearConfigured, sentryConfigured, planeConfigured, filterTabCounts])
+
   const canvasFilterTabs = useMemo<CanvasFilterTabItem[]>(
     () => [
-      ...CANVAS_FILTER_TABS,
-      ...pinnedLabelTabs.map(tab => ({
-        ...tab,
-        icon: Tag,
-      })),
+      ...CANVAS_FILTER_TABS.filter(tab => !hiddenFilterTabs.has(tab.value)),
+      ...pinnedLabelTabs,
     ],
-    [pinnedLabelTabs]
+    [pinnedLabelTabs, hiddenFilterTabs]
   )
 
   useEffect(() => {
+    // Wait for preferences: a global key is only known after they load.
+    if (preferences && hiddenFilterTabs.has(activeFilterTab)) {
+      useProjectsStore.getState().setProjectCanvasActiveFilter(projectId, 'all')
+      return
+    }
     if (!isLabelFilterTab(activeFilterTab)) return
     if (pinnedLabelTabs.some(tab => tab.value === activeFilterTab)) return
     useProjectsStore.getState().setProjectCanvasActiveFilter(projectId, 'all')
-  }, [activeFilterTab, pinnedLabelTabs, projectId])
+  }, [
+    activeFilterTab,
+    hiddenFilterTabs,
+    pinnedLabelTabs,
+    preferences,
+    projectId,
+  ])
 
   const assignedWorktreeLabels = useMemo(() => {
     const labels: LabelData[] = []
@@ -1388,26 +786,14 @@ export function ProjectCanvasView({
     return labels
   }, [readyWorktrees, pendingWorktrees])
 
-  // Labels for the mark picker: the server mark list plus the project pins.
-  // Older servers have no list: they keep the client registry and labels in use.
+  // All worktree labels (unfiltered by search) for the label modal
   const allWorktreeLabels = useMemo(
     () =>
-      marksLevel >= MARK_LIST_LEVEL
-        ? mergePinnedLabels(
-            markDefinitions.map(({ name, color }) => ({ name, color })),
-            projectPinnedLabels
-          )
-        : mergeLabelRegistry(
-            mergeLabelRegistry(projectLabels, projectPinnedLabels),
-            assignedWorktreeLabels
-          ),
-    [
-      marksLevel,
-      markDefinitions,
-      projectLabels,
-      projectPinnedLabels,
-      assignedWorktreeLabels,
-    ]
+      mergeLabelRegistry(
+        mergeLabelRegistry(projectLabels, projectPinnedLabels),
+        assignedWorktreeLabels
+      ),
+    [projectLabels, projectPinnedLabels, assignedWorktreeLabels]
   )
 
   // Load sessions for all worktrees dynamically using useQueries.
@@ -1429,7 +815,7 @@ export function ProjectCanvasView({
         },
         enabled: !!wt.id && !!wt.path,
         staleTime: 1000 * 60 * 5,
-        gcTime: 1000 * 60 * 2,
+        gcTime: CANVAS_GC_TIME,
       })),
     [readyWorktrees]
   )
@@ -1448,6 +834,7 @@ export function ProjectCanvasView({
       {
         sessions: Session[]
         activeSessionId: string | null
+        deletedSessionActivityAt: number
         isLoading: boolean
       }
     >()
@@ -1457,6 +844,8 @@ export function ProjectCanvasView({
         map.set(worktreeId, {
           sessions: query.data?.sessions ?? [],
           activeSessionId: query.data?.active_session_id ?? null,
+          deletedSessionActivityAt:
+            query.data?.deleted_session_activity_at ?? 0,
           isLoading: query.isLoading,
         })
       }
@@ -1486,7 +875,6 @@ export function ProjectCanvasView({
 
   // Use shared store state hook
   const storeState = useCanvasStoreState()
-  const queryClient = useQueryClient()
   const sessionCardDataCache = useMemo(() => createSessionCardDataCache(), [])
   const stableSectionCards = useMemo(() => createStableSectionCardsCache(), [])
 
@@ -1495,9 +883,10 @@ export function ProjectCanvasView({
       if (!isTauri()) return
 
       const now = Math.floor(Date.now() / 1000)
+      const worktreeProjectId = rowProjectId(worktreeId)
 
       queryClient.setQueryData<Worktree[]>(
-        projectsQueryKeys.worktrees(projectId),
+        projectsQueryKeys.worktrees(worktreeProjectId),
         current =>
           current?.map(worktree =>
             worktree.id === worktreeId
@@ -1509,16 +898,16 @@ export function ProjectCanvasView({
       void invoke('set_worktree_last_opened', { worktreeId })
         .then(() => {
           queryClient.invalidateQueries({
-            queryKey: projectsQueryKeys.worktrees(projectId),
+            queryKey: projectsQueryKeys.worktrees(worktreeProjectId),
           })
         })
         .catch(() => {
           queryClient.invalidateQueries({
-            queryKey: projectsQueryKeys.worktrees(projectId),
+            queryKey: projectsQueryKeys.worktrees(worktreeProjectId),
           })
         })
     },
-    [projectId, queryClient]
+    [queryClient, rowProjectId]
   )
 
   const openWorktreeModal = useCallback(
@@ -1540,7 +929,9 @@ export function ProjectCanvasView({
 
   const handlePackageScript = useCallback(
     async (script: PackageScript) => {
-      let baseWorktree = worktrees.find(isBaseSession)
+      let baseWorktree = worktrees.find(
+        wt => wt.project_id === projectId && isBaseSession(wt)
+      )
       if (!baseWorktree) {
         try {
           baseWorktree = await createBaseSession.mutateAsync(projectId)
@@ -1558,35 +949,6 @@ export function ProjectCanvasView({
       useTerminalStore.getState().setModalTerminalOpen(baseWorktree.id, true)
     },
     [createBaseSession, openWorktreeModal, projectId, worktrees]
-  )
-
-  // Row menu "Move to group": end of the target group in manual sort, using
-  // the full cached order (never the search / tab filtered sections).
-  const handleMoveWorktreeToGroup = useCallback(
-    (worktree: Worktree, groupId: string | null) => {
-      const cached =
-        queryClient.getQueryData<Worktree[]>(
-          projectsQueryKeys.worktrees(projectId)
-        ) ?? []
-      const worktreeIds =
-        worktreeSortMode === 'manual'
-          ? moveToGroupEndOrder(cached, worktree.id, groupId, worktreeGroups)
-          : undefined
-      moveWorktreeToGroup.mutate({
-        projectId,
-        worktreeId: worktree.id,
-        groupId,
-        ...(worktreeIds ? { worktreeIds } : {}),
-        switchToManualSort: false,
-      })
-    },
-    [
-      moveWorktreeToGroup,
-      projectId,
-      queryClient,
-      worktreeGroups,
-      worktreeSortMode,
-    ]
   )
 
   const handleCanvasResolveConflicts = useCallback(
@@ -1644,12 +1006,12 @@ export function ProjectCanvasView({
             return (
               worktreeMatchesSearch ||
               session.name.toLowerCase().includes(normalizedSearchQuery) ||
-              getSessionLabels(session).some(label =>
-                label.name.toLowerCase().includes(normalizedSearchQuery)
-              ) ||
-              (storeState.sessionLabels[session.id] ?? []).some(label =>
-                label.name.toLowerCase().includes(normalizedSearchQuery)
-              )
+              (session.label?.name ?? '')
+                .toLowerCase()
+                .includes(normalizedSearchQuery) ||
+              (storeState.sessionLabels[session.id]?.name ?? '')
+                .toLowerCase()
+                .includes(normalizedSearchQuery)
             )
           })
         : sessions
@@ -1659,29 +1021,21 @@ export function ProjectCanvasView({
         sessionCardDataCache(session, storeState)
       )
 
-      // Sort: marked first, grouped by the sorted set of mark names, then unmarked
-      const markSortKeys = new Map(
-        cards.map(card => [
-          card,
-          card.labels
-            .map(label => label.name)
-            .sort()
-            .join('\u0000'),
-        ])
-      )
+      // Sort: labeled first, grouped by label name, then unlabeled
       cards.sort((a, b) => {
-        const aKey = markSortKeys.get(a) ?? ''
-        const bKey = markSortKeys.get(b) ?? ''
-        if (aKey && !bKey) return -1
-        if (!aKey && bKey) return 1
-        return aKey.localeCompare(bKey)
+        if (a.label && !b.label) return -1
+        if (!a.label && b.label) return 1
+        if (a.label && b.label) return a.label.name.localeCompare(b.label.name)
+        return 0
       })
 
       // Re-order by status group so flat array matches visual group order
       const grouped = flattenGroups(groupCardsByStatus(cards))
+      const deletedSessionActivityAt =
+        sessionData?.deletedSessionActivityAt ?? 0
       const latestActivityAt = getWorktreeLastActivity(
         filteredSessions,
-        worktree.created_at,
+        Math.max(worktree.created_at, deletedSessionActivityAt),
         storeState.sendingSessionIds
       )
 
@@ -1695,6 +1049,7 @@ export function ProjectCanvasView({
         readySections.push({
           worktree,
           cards: stableSectionCards(worktree.id, grouped),
+          deletedSessionActivityAt,
         })
       }
     }
@@ -1705,7 +1060,8 @@ export function ProjectCanvasView({
         a.worktree,
         b.worktree,
         latestActivityByWorktreeId,
-        worktreeSortMode
+        worktreeSortMode,
+        projectRank
       )
     )
 
@@ -1721,52 +1077,65 @@ export function ProjectCanvasView({
     searchQuery,
     worktreeSortMode,
     activeFilterTab,
+    projectRank,
   ])
 
   // Rows are grouped by state (Needs input, Running, Idle) like a mail inbox.
+  // When the canvas lists several servers and the user chose it, rows are
+  // first grouped by Jean server, with the state groups inside each server.
   // The sort mode still decides the order inside each group.
-  const worktreeSections = useMemo(
-    () => sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
-    [orderedWorktreeSections]
+  const groupByServer = showServerBadges && worktreeGroupMode === 'server'
+  const sectionServerId = useCallback(
+    (section: WorktreeSection) =>
+      projectServerId(projectsById.get(section.worktree.project_id) ?? project),
+    [projectsById, project]
   )
-
-  // Grouped mode render order. Used only for rendering and navigation;
-  // `worktreeSections` stays the full state-sorted list.
-  const hasCanvasSearchQuery = searchQuery.trim().length > 0
-  const groupedList = useMemo(
+  const serverGroupIds = useMemo(
     () =>
-      isGroupedMode
-        ? buildCanvasGroupedList({
-            sections: orderedWorktreeSections,
-            groups: worktreeGroups,
-            projectId,
-            collapsedKeys: collapsedWorktreeGroupKeys,
-            hasSearchQuery: hasCanvasSearchQuery,
-            activeFilterTab,
-            getRowState: getSectionRowState,
-          })
-        : null,
+      groupByServer
+        ? orderServerGroups(
+            orderedWorktreeSections.map(sectionServerId),
+            savedServerGroupOrder
+          )
+        : EMPTY_SERVER_GROUP_ORDER,
     [
-      activeFilterTab,
-      collapsedWorktreeGroupKeys,
-      hasCanvasSearchQuery,
-      isGroupedMode,
+      groupByServer,
       orderedWorktreeSections,
-      projectId,
-      worktreeGroups,
+      sectionServerId,
+      savedServerGroupOrder,
     ]
   )
-  // Rows the user can see and navigate, in visual order.
-  const displayRows = groupedList?.visibleRows ?? worktreeSections
-  // Every row in visual order, rows of collapsed groups too.
-  const allDisplayRows = groupedList?.allRows ?? worktreeSections
-  const hiddenWorktreeIds = useMemo(() => {
-    if (!groupedList) return null
-    const visible = new Set(groupedList.visibleRows.map(s => s.worktree.id))
-    return new Set(
-      groupedList.allRows.map(s => s.worktree.id).filter(id => !visible.has(id))
-    )
-  }, [groupedList])
+  const worktreeSections = useMemo(
+    () =>
+      groupByServer
+        ? sortByServerGroup(
+            sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
+            sectionServerId,
+            serverGroupIds
+          )
+        : sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
+    [groupByServer, orderedWorktreeSections, sectionServerId, serverGroupIds]
+  )
+  const serverGroupCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    if (!groupByServer) return counts
+    for (const section of worktreeSections) {
+      const serverId = sectionServerId(section)
+      counts.set(serverId, (counts.get(serverId) ?? 0) + 1)
+    }
+    return counts
+  }, [groupByServer, worktreeSections, sectionServerId])
+  const moveCanvasServerGroup = useCallback(
+    (activeId: string, targetId: string, edge: Edge | null) => {
+      useProjectsStore
+        .getState()
+        .setProjectCanvasServerGroupOrder(
+          projectId,
+          moveServerGroup(serverGroupIds, activeId, targetId, edge)
+        )
+    },
+    [projectId, serverGroupIds]
+  )
 
   // Summary counts are independent of canvas search and the selected tab.
   const robotRows = useMemo(
@@ -1782,27 +1151,13 @@ export function ProjectCanvasView({
     [visibleWorktrees, sessionsByWorktreeId, sessionCardDataCache, storeState]
   )
 
-  const planQueueEnabled = Boolean(project.plan_queue_settings?.enabled)
-  const { data: planQueueSummaries } = usePlanQueueSummaries(
-    projectId,
-    planQueueEnabled && !project.offline
-  )
-  const planQueueByWorktreeId = useMemo(() => {
-    const map = new Map<string, PlanQueueSummary>()
-    if (!planQueueEnabled) return map
-    for (const summary of planQueueSummaries ?? [])
-      if (summary.total > 0) map.set(summary.worktreeId, summary)
-    return map
-  }, [planQueueEnabled, planQueueSummaries])
-
+  // Manual order is per project: no reordering while rows of several
+  // projects are mixed.
   const canvasReorderEnabled =
-    !isMobile && activeFilterTab === 'all' && searchQuery.trim().length === 0
-  const canvasDragDisabled =
-    !canvasReorderEnabled ||
-    reorderWorktrees.isPending ||
-    moveWorktreeToGroup.isPending ||
-    reorderWorktreeGroups.isPending ||
-    isWorktreeGroupMutating
+    !isMobile &&
+    !isMultiProject &&
+    activeFilterTab === 'all' &&
+    searchQuery.trim().length === 0
 
   // Reorder against the ungrouped order: grouping is derived from live state
   // and must not leak into the persisted manual order.
@@ -1827,323 +1182,269 @@ export function ProjectCanvasView({
     [worktreeSections]
   )
 
-  const canvasWorktreesById = useMemo(
-    () => new Map(worktrees.map(worktree => [worktree.id, worktree])),
-    [worktrees]
-  )
-  // Persisted order of every reorderable row (base session and rows of
-  // collapsed groups included). Grouping and the state sort are derived from
-  // live state and must not leak into the manual order.
-  const canvasFullOrderedIds = useMemo(
-    () =>
-      orderedWorktreeSections.flatMap(section =>
-        isBaseSession(section.worktree) ||
-        canManuallyReorderWorktree(section.worktree)
-          ? [section.worktree.id]
-          : []
-      ),
-    [orderedWorktreeSections]
+  // State groups are per server when rows are grouped by server.
+  const rowStateGroupKey = useCallback(
+    (section: WorktreeSection, rowState: CanvasRowState) =>
+      groupByServer ? `${sectionServerId(section)}\u0000${rowState}` : rowState,
+    [groupByServer, sectionServerId]
   )
 
+  const canvasRowGroupById = useMemo(
+    () =>
+      new Map(
+        worktreeSections.map(section => [
+          section.worktree.id,
+          rowStateGroupKey(
+            section,
+            canvasRowStateById.get(section.worktree.id) ?? 'idle'
+          ),
+        ])
+      ),
+    [worktreeSections, canvasRowStateById, rowStateGroupKey]
+  )
+
+  const canvasRowStateCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const key of canvasRowGroupById.values()) {
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return counts
+  }, [canvasRowGroupById])
+
+  const canvasDraggableIdSet = useMemo(
+    () => new Set(canvasDraggableIds),
+    [canvasDraggableIds]
+  )
   const [canvasDragState, setCanvasDragState] =
-    useState<CanvasWorktreeDragState>(IDLE_CANVAS_DRAG_STATE)
+    useState<CanvasWorktreeDragState>({
+      draggingId: null,
+      targetId: null,
+      closestEdge: null,
+    })
   const latestCanvasDropTargetRef = useRef<WorktreeDropSnapshot>(
     emptyWorktreeDropSnapshot
   )
   const canvasDragStateRef = useRef(canvasDragState)
-  // pdnd onDrop, the document capture drop and the list drop all see the
-  // same drop: the first one commits, the others only clean up.
-  const canvasDropHandledRef = useRef(false)
-  const canvasListRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     canvasDragStateRef.current = canvasDragState
   }, [canvasDragState])
 
-  const canvasSourceFor = useCallback(
-    (kind: CanvasDraggingKind, id: string): WorktreeGroupDropSource =>
-      kind === 'group'
-        ? { kind, projectId, groupId: id }
-        : { kind, projectId, worktreeId: id },
-    [projectId]
+  const getCanvasWorktreeDropTarget = useCallback(
+    (dropTargets: { data: Record<string | symbol, unknown> }[]) =>
+      getWorktreeDropTargetForScope(
+        dropTargets,
+        DRAG_SCOPE_CANVAS_WORKTREE_LIST
+      ),
+    []
   )
 
-  const resolveCanvasDrop = useCallback(
-    (source: WorktreeGroupDropSource, snapshot: WorktreeDropSnapshot) => {
-      if (!snapshot.targetId) return null
-      return resolveWorktreeGroupDrop({
-        projectId,
-        fullOrderedIds: canvasFullOrderedIds,
-        worktreesById: canvasWorktreesById,
-        groups: worktreeGroups,
-        rowStateById: canvasRowStateById,
-        source,
-        target:
-          snapshot.kind === 'header'
-            ? {
-                kind: 'header',
-                projectId,
-                groupId: snapshot.groupId ?? snapshot.targetId,
-                edge: snapshot.closestEdge,
-              }
-            : {
-                kind: 'row',
-                projectId,
-                worktreeId: snapshot.targetId,
-                edge: snapshot.closestEdge,
-              },
+  const reorderCanvasFromDrop = useCallback(
+    (activeId: string, overId: string, closestEdge: Edge | null) => {
+      if (!canvasReorderEnabled || activeId === overId) return
+
+      const oldIndex = canvasDraggableIds.indexOf(activeId)
+      const newIndex = canvasDraggableIds.indexOf(overId)
+
+      if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) return
+      if (canvasRowGroupById.get(activeId) !== canvasRowGroupById.get(overId)) {
+        return
+      }
+
+      const reorderedDraggableIds = reorderWithClosestEdge({
+        items: canvasDraggableIds,
+        startIndex: oldIndex,
+        indexOfTarget: newIndex,
+        closestEdgeOfTarget: closestEdge,
       })
+      const nextDraggableIds = [...reorderedDraggableIds]
+      const fullOrderedIds = orderedWorktreeSections.map(section => {
+        const worktreeId = section.worktree.id
+        if (!canvasDraggableIdSet.has(worktreeId)) return worktreeId
+        return nextDraggableIds.shift() ?? worktreeId
+      })
+
+      reorderWorktrees.mutate({
+        projectId,
+        worktreeIds: fullOrderedIds.filter(worktreeId => {
+          const worktree = worktrees.find(wt => wt.id === worktreeId)
+          return (
+            worktree != null &&
+            (isBaseSession(worktree) || canManuallyReorderWorktree(worktree))
+          )
+        }),
+        switchToManualSort: worktreeSortMode !== 'manual',
+      })
+      announceDrag('Worktree section reordered')
     },
     [
-      canvasFullOrderedIds,
-      canvasRowStateById,
-      canvasWorktreesById,
-      projectId,
-      worktreeGroups,
-    ]
-  )
-  // Read through a ref so row / header callbacks are stable and drop targets
-  // do not re-register.
-  const resolveCanvasDropRef = useLatestRef(resolveCanvasDrop)
-
-  // pdnd source data of this canvas list -> resolver source (null = not ours)
-  const canvasSourceFromData = useCallback(
-    (data: Record<string, unknown>): WorktreeGroupDropSource | null => {
-      if (
-        isWorktreeDragData(data) &&
-        data.projectId === projectId &&
-        data.scope === DRAG_SCOPE_CANVAS_WORKTREE_LIST
-      ) {
-        return canvasSourceFor('worktree', data.worktreeId)
-      }
-      if (
-        isWorktreeGroupDragData(data) &&
-        data.projectId === projectId &&
-        data.scope === DRAG_SCOPE_CANVAS_WORKTREE_LIST
-      ) {
-        return canvasSourceFor('group', data.groupId)
-      }
-      return null
-    },
-    [canvasSourceFor, projectId]
-  )
-
-  const canDropCanvasRow = useCallback(
-    (sourceId: string, targetId: string) =>
-      resolveCanvasDropRef.current(canvasSourceFor('worktree', sourceId), {
-        targetId,
-        closestEdge: 'top',
-      }) !== null,
-    [canvasSourceFor, resolveCanvasDropRef]
-  )
-  const canDropOnCanvasHeader = useCallback(
-    (sourceData: Record<string, unknown>, groupId: string) => {
-      const source = canvasSourceFromData(sourceData)
-      return (
-        source !== null &&
-        resolveCanvasDropRef.current(source, {
-          targetId: groupId,
-          closestEdge: 'top',
-          kind: 'header',
-          groupId,
-        }) !== null
-      )
-    },
-    [canvasSourceFromData, resolveCanvasDropRef]
-  )
-
-  const commitCanvasDrop = useCallback(
-    (source: WorktreeGroupDropSource, snapshot: WorktreeDropSnapshot) => {
-      if (!canvasReorderEnabled) return
-      const result = resolveCanvasDrop(source, snapshot)
-      if (!result) {
-        announceDrag('Drop cancelled')
-        return
-      }
-      const switchToManualSort = worktreeSortMode !== 'manual'
-      if (result.kind === 'reorderGroups') {
-        reorderWorktreeGroups.mutate({ projectId, groupIds: result.groupIds })
-        announceDrag('Group reordered')
-        return
-      }
-      if (source.kind !== 'worktree') return
-      if (result.kind === 'reorder') {
-        if (sameIds(result.worktreeIds, canvasFullOrderedIds)) return
-        reorderWorktrees.mutate({
-          projectId,
-          worktreeIds: result.worktreeIds,
-          switchToManualSort,
-        })
-        announceDrag('Worktree section reordered')
-        return
-      }
-      moveWorktreeToGroup.mutate({
-        projectId,
-        worktreeId: source.worktreeId,
-        groupId: result.groupId,
-        worktreeIds: result.worktreeIds,
-        switchToManualSort,
-      })
-      announceDrag(
-        result.groupId
-          ? 'Worktree moved to group'
-          : 'Worktree moved to Ungrouped'
-      )
-    },
-    [
-      canvasFullOrderedIds,
+      canvasDraggableIdSet,
+      canvasDraggableIds,
       canvasReorderEnabled,
-      moveWorktreeToGroup,
+      canvasRowGroupById,
+      orderedWorktreeSections,
       projectId,
-      reorderWorktreeGroups,
       reorderWorktrees,
-      resolveCanvasDrop,
+      worktrees,
       worktreeSortMode,
     ]
   )
 
-  /** Clears drag state; returns the drop to commit, or null when already handled. */
-  const finishCanvasDrag = useCallback(() => {
-    const { draggingId, draggingKind } = canvasDragStateRef.current
-    const snapshot = latestCanvasDropTargetRef.current
-    latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-    setCanvasDragState(IDLE_CANVAS_DRAG_STATE)
-    if (canvasDropHandledRef.current || !draggingId) return null
-    canvasDropHandledRef.current = true
-    return { source: canvasSourceFor(draggingKind, draggingId), snapshot }
-  }, [canvasSourceFor])
+  const nativeCanvasDropHandledRef = useRef(false)
 
   useEffect(() => {
     return monitorForElements({
-      canMonitor: ({ source }) => canvasSourceFromData(source.data) !== null,
+      canMonitor: ({ source }) =>
+        isWorktreeDragData(source.data) &&
+        source.data.projectId === projectId &&
+        source.data.scope === DRAG_SCOPE_CANVAS_WORKTREE_LIST,
       onDragStart: ({ source }) => {
-        const dragSource = canvasSourceFromData(source.data)
-        if (!dragSource) return
+        if (!isWorktreeDragData(source.data)) return
         latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-        canvasDropHandledRef.current = false
-        const isGroup = dragSource.kind === 'group'
-        const nextState: CanvasWorktreeDragState = {
-          ...IDLE_CANVAS_DRAG_STATE,
-          draggingId: isGroup ? dragSource.groupId : dragSource.worktreeId,
-          draggingKind: dragSource.kind,
-        }
-        // Native fallbacks may fire before the next render.
-        canvasDragStateRef.current = nextState
-        setCanvasDragState(nextState)
-        announceDrag(
-          isGroup
-            ? 'Started dragging group'
-            : 'Started dragging worktree section'
-        )
+        setCanvasDragState({
+          draggingId: source.data.worktreeId,
+          targetId: null,
+          closestEdge: null,
+        })
+        announceDrag('Started dragging worktree section')
       },
       onDropTargetChange: ({ location }) => {
-        const snapshot = getWorktreeListDropSnapshot(
-          location.current.dropTargets,
-          DRAG_SCOPE_CANVAS_WORKTREE_LIST,
-          projectId
+        const snapshot = getSnapshotFromWorktreeDropTarget(
+          getCanvasWorktreeDropTarget(location.current.dropTargets)
         )
         latestCanvasDropTargetRef.current = snapshot
         setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
       },
       onDrag: ({ location }) => {
-        const snapshot = getWorktreeListDropSnapshot(
-          location.current.dropTargets,
-          DRAG_SCOPE_CANVAS_WORKTREE_LIST,
-          projectId
+        const snapshot = getSnapshotFromWorktreeDropTarget(
+          getCanvasWorktreeDropTarget(location.current.dropTargets)
         )
         latestCanvasDropTargetRef.current = snapshot
         setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
       },
-      onDrop: ({ location }) => {
-        const targetSnapshot = getWorktreeListDropSnapshot(
-          location.current.dropTargets,
-          DRAG_SCOPE_CANVAS_WORKTREE_LIST,
-          projectId
-        )
-        if (targetSnapshot.targetId) {
-          latestCanvasDropTargetRef.current = targetSnapshot
+      onDrop: ({ source, location }) => {
+        if (nativeCanvasDropHandledRef.current) {
+          nativeCanvasDropHandledRef.current = false
+          return
         }
-        const drop = finishCanvasDrag()
-        if (drop) commitCanvasDrop(drop.source, drop.snapshot)
+        setCanvasDragState({
+          draggingId: null,
+          targetId: null,
+          closestEdge: null,
+        })
+        if (!isWorktreeDragData(source.data)) return
+        const targetSnapshot = getSnapshotFromWorktreeDropTarget(
+          getCanvasWorktreeDropTarget(location.current.dropTargets)
+        )
+        const fallback = latestCanvasDropTargetRef.current
+        const snapshot = targetSnapshot.targetId ? targetSnapshot : fallback
+        latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
+        const { targetId, closestEdge } = snapshot
+        if (!targetId) {
+          announceDrag('Worktree section move cancelled')
+          return
+        }
+        reorderCanvasFromDrop(source.data.worktreeId, targetId, closestEdge)
       },
     })
-  }, [canvasSourceFromData, commitCanvasDrop, finishCanvasDrag, projectId])
-
-  // Native HTML5 fallback: snapshot of the row / header under the pointer,
-  // only inside the canvas list and only when the resolver accepts it.
-  const nativeCanvasSnapshotAt = useCallback(
-    (eventTarget: EventTarget | null, clientY: number) => {
-      const { draggingId, draggingKind } = canvasDragStateRef.current
-      if (!draggingId) return null
-      const element = getWorktreeListElement({
-        eventTarget,
-        container: canvasListRef.current,
-        scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
-        projectId,
-      })
-      const snapshot = getSnapshotFromWorktreeListElement({
-        element,
-        draggingId,
-        clientY,
-      })
-      const source = canvasSourceFor(draggingKind, draggingId)
-      return resolveCanvasDropRef.current(source, snapshot) ? snapshot : null
-    },
-    [canvasSourceFor, projectId, resolveCanvasDropRef]
-  )
+  }, [getCanvasWorktreeDropTarget, projectId, reorderCanvasFromDrop])
 
   const handleNativeCanvasDragOver = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
-      const snapshot = nativeCanvasSnapshotAt(event.target, event.clientY)
-      if (!snapshot) return
+      if (!canvasDragState.draggingId) return
+      const target = getWorktreeElementFromEventTarget({
+        eventTarget: event.target,
+        scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+      })
+      const snapshot = getSnapshotFromWorktreeElement({
+        element: target,
+        draggingId: canvasDragState.draggingId,
+        clientY: event.clientY,
+      })
+      if (!snapshot.targetId) return
+
       event.preventDefault()
       latestCanvasDropTargetRef.current = snapshot
       setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
     },
-    [nativeCanvasSnapshotAt]
+    [canvasDragState.draggingId]
   )
 
   const handleNativeCanvasDrop = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
-      if (!canvasDragStateRef.current.draggingId) return
+      if (!canvasDragState.draggingId) return
       event.preventDefault()
       event.stopPropagation()
-      const drop = finishCanvasDrag()
-      if (drop) commitCanvasDrop(drop.source, drop.snapshot)
+      const fallback = latestCanvasDropTargetRef.current
+      nativeCanvasDropHandledRef.current = true
+      setCanvasDragState({
+        draggingId: null,
+        targetId: null,
+        closestEdge: null,
+      })
+      latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
+      if (fallback.targetId) {
+        reorderCanvasFromDrop(
+          canvasDragState.draggingId,
+          fallback.targetId,
+          fallback.closestEdge
+        )
+      }
     },
-    [commitCanvasDrop, finishCanvasDrag]
+    [canvasDragState.draggingId, reorderCanvasFromDrop]
   )
 
   const handleNativeCanvasDragEnd = useCallback(() => {
     latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-    setCanvasDragState(IDLE_CANVAS_DRAG_STATE)
+    setCanvasDragState({ draggingId: null, targetId: null, closestEdge: null })
   }, [])
 
   useEffect(() => {
     const handleDocumentDragOver = (event: DragEvent) => {
-      const snapshot = nativeCanvasSnapshotAt(
-        document.elementFromPoint(event.clientX, event.clientY),
-        event.clientY
-      )
-      if (!snapshot) return
+      const draggingId = canvasDragStateRef.current.draggingId
+      if (!draggingId) return
+      const target = getWorktreeElementFromPoint({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        scope: DRAG_SCOPE_CANVAS_WORKTREE_LIST,
+      })
+      const snapshot = getSnapshotFromWorktreeElement({
+        element: target,
+        draggingId,
+        clientY: event.clientY,
+      })
+      if (!snapshot.targetId) return
+
       event.preventDefault()
       latestCanvasDropTargetRef.current = snapshot
       setCanvasDragState(state => applyWorktreeDropSnapshot(state, snapshot))
     }
 
     const handleDocumentDrop = (event: DragEvent) => {
-      if (!canvasDragStateRef.current.draggingId) return
-      if (!latestCanvasDropTargetRef.current.targetId) return
+      const draggingId = canvasDragStateRef.current.draggingId
+      if (!draggingId) return
+      const fallback = latestCanvasDropTargetRef.current
+      if (!fallback.targetId) return
       event.preventDefault()
       event.stopPropagation()
-      const drop = finishCanvasDrag()
-      if (drop) commitCanvasDrop(drop.source, drop.snapshot)
+      nativeCanvasDropHandledRef.current = true
+      setCanvasDragState({
+        draggingId: null,
+        targetId: null,
+        closestEdge: null,
+      })
+      latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
+      reorderCanvasFromDrop(draggingId, fallback.targetId, fallback.closestEdge)
     }
 
     const handleDocumentDragEnd = () => {
       if (!canvasDragStateRef.current.draggingId) return
       latestCanvasDropTargetRef.current = emptyWorktreeDropSnapshot
-      setCanvasDragState(IDLE_CANVAS_DRAG_STATE)
+      setCanvasDragState({
+        draggingId: null,
+        targetId: null,
+        closestEdge: null,
+      })
     }
 
     document.addEventListener('dragover', handleDocumentDragOver, true)
@@ -2155,47 +1456,25 @@ export function ProjectCanvasView({
       document.removeEventListener('drop', handleDocumentDrop, true)
       document.removeEventListener('dragend', handleDocumentDragEnd, true)
     }
-  }, [commitCanvasDrop, finishCanvasDrag, nativeCanvasSnapshotAt])
+  }, [reorderCanvasFromDrop])
 
-  // Hovering a collapsed header while dragging a row expands it.
-  const hoveredCanvasHeaderKey =
-    canvasDragState.draggingId &&
-    canvasDragState.draggingKind === 'worktree' &&
-    canvasDragState.kind === 'header' &&
-    canvasDragState.groupId
-      ? worktreeGroupCollapseKey(
-          projectId,
-          canvasDragState.groupId === UNGROUPED_GROUP_ID
-            ? null
-            : canvasDragState.groupId
-        )
-      : null
-  const isHoveredCanvasHeaderCollapsed =
-    hoveredCanvasHeaderKey !== null &&
-    collapsedWorktreeGroupKeys.has(hoveredCanvasHeaderKey)
-  useEffect(() => {
-    if (!hoveredCanvasHeaderKey || !isHoveredCanvasHeaderCollapsed) return
-    const timeoutId = window.setTimeout(() => {
-      useProjectsStore
-        .getState()
-        .setWorktreeGroupCollapsed(hoveredCanvasHeaderKey, false)
-      announceDrag('Group expanded')
-    }, 500)
-    return () => window.clearTimeout(timeoutId)
-  }, [hoveredCanvasHeaderKey, isHoveredCanvasHeaderCollapsed])
-
-  // Build flat array of the visible cards for keyboard navigation (rows of
-  // collapsed groups are left out so indices match `cardRefs`).
-  const flatCards: FlatCard[] = useMemo(
-    () => toFlatCards(displayRows),
-    [displayRows]
-  )
-  // Full visual order, collapsed rows too (restore search only).
-  const allFlatCards: FlatCard[] = useMemo(
-    () =>
-      allDisplayRows === displayRows ? flatCards : toFlatCards(allDisplayRows),
-    [allDisplayRows, displayRows, flatCards]
-  )
+  // Build flat array of all cards for keyboard navigation
+  const flatCards: FlatCard[] = useMemo(() => {
+    const result: FlatCard[] = []
+    let globalIndex = 0
+    for (const section of worktreeSections) {
+      // One entry per worktree
+      result.push({
+        worktreeId: section.worktree.id,
+        worktreePath: section.worktree.path,
+        card: section.cards[0] ?? null,
+        globalIndex,
+        isPending: section.isPending,
+      })
+      globalIndex++
+    }
+    return result
+  }, [worktreeSections])
 
   // Selection state
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
@@ -2203,6 +1482,31 @@ export function ProjectCanvasView({
     worktreeId: string
     worktreePath: string
   } | null>(null)
+  const zenMode = useUIStore(state => state.zenMode)
+  // Desktop: the project header (name, menu, search, new worktree) lives in
+  // the window title bar. The open session view uses the title bar instead.
+  const titleBarEnabled = !isMobile && !zenMode && !selectedWorktreeModal
+  const projectMenuSlot = useTitleBarSlot(
+    TITLEBAR_PROJECT_MENU_SLOT_ID,
+    titleBarEnabled
+  )
+  const titleBarNameSlot = useTitleBarSlot(
+    TITLEBAR_BREADCRUMB_SLOT_ID,
+    titleBarEnabled
+  )
+  const titleBarActionsSlot = useTitleBarSlot(
+    TITLEBAR_ACTIONS_SLOT_ID,
+    titleBarEnabled
+  )
+  const titleBarCenterSlot = useTitleBarSlot(
+    TITLEBAR_CENTER_SLOT_ID,
+    titleBarEnabled
+  )
+  // The open session view portals its own (full) details button here
+  const threadDetailsSlot = useTitleBarSlot(
+    TITLEBAR_THREAD_DETAILS_SLOT_ID,
+    !zenMode && !selectedWorktreeModal
+  )
   const selectedModalWorktreeSnapshotRef = useRef<Worktree | null>(null)
   const selectedModalWorktree = resolveModalWorktreeSnapshot(
     selectedWorktreeModal?.worktreeId ?? null,
@@ -2236,6 +1540,11 @@ export function ProjectCanvasView({
         reloadState.activeSessionId
       )
   }, [projectId])
+  // The canvas reopens this project's last session once its cards load.
+  // Until then, show a loader so the worktree list does not flash first.
+  const [awaitingSessionRestore] = useState(
+    () => !!useChatStore.getState().lastOpenedPerProject[projectId]
+  )
   const searchInputRef = useRef<HTMLInputElement>(null)
   // Track highlighted card to survive reordering
   const highlightedCardRef = useRef<CanvasHighlight | null>(null)
@@ -2282,20 +1591,22 @@ export function ProjectCanvasView({
     useWorktreeApproval({
       worktreeId: selectedFlatCard?.worktreeId ?? '',
       worktreePath: selectedFlatCard?.worktreePath ?? '',
-      projectId: projectId ?? null,
+      projectId:
+        (selectedFlatCard &&
+          worktreeById.get(selectedFlatCard.worktreeId)?.project_id) ||
+        projectId,
     })
 
   const deleteWorktree = useDeleteWorktree()
 
   const closeWorktreeDirectly = useCallback(
     (worktreeId: string) => {
-      if (!project) return
       const wt = visibleWorktrees.find(w => w.id === worktreeId)
       // The base session is permanent: it never closes.
       if (!wt || isBaseSession(wt)) return
-      deleteWorktree.mutate({ worktreeId: wt.id, projectId: project.id })
+      deleteWorktree.mutate({ worktreeId: wt.id, projectId: wt.project_id })
     },
-    [project, visibleWorktrees, deleteWorktree]
+    [visibleWorktrees, deleteWorktree]
   )
 
   // Stable callbacks for the memoized SessionChatModal. The latest modal
@@ -2455,31 +1766,6 @@ export function ProjectCanvasView({
       setSelectedIndex(cardIndex)
       return
     }
-    // Selected row is in a collapsed group. With the modal open it still
-    // shows that worktree: keep the selection. Otherwise move to the nearest
-    // visible row so Enter / Cmd+W never act on another worktree.
-    if (cardIndex === -1 && hiddenWorktreeIds?.has(highlighted.worktreeId)) {
-      if (selectedWorktreeModal) return
-      const nextId = nearestVisibleWorktreeId(
-        allFlatCards.map(fc => fc.worktreeId),
-        new Set(flatCards.map(fc => fc.worktreeId)),
-        highlighted.worktreeId
-      )
-      const nextIndex = nextId
-        ? flatCards.findIndex(fc => fc.worktreeId === nextId)
-        : -1
-      const nextItem = flatCards[nextIndex]
-      if (!nextItem) {
-        // Nothing visible: do not auto-open a modal once a group expands.
-        suppressNextRestoreAutoOpenRef.current = true
-        highlightedCardRef.current = null
-        setSelectedIndex(null)
-        return
-      }
-      highlightedCardRef.current = getCanvasHighlight(nextItem)
-      setSelectedIndex(nextIndex)
-      return
-    }
     if (cardIndex === -1 && activeFilterTab !== 'all' && flatCards.length > 0) {
       setSelectedIndex(0)
       const fallbackItem = flatCards[0]
@@ -2490,14 +1776,7 @@ export function ProjectCanvasView({
           }
         : null
     }
-  }, [
-    selectedWorktreeModal,
-    flatCards,
-    allFlatCards,
-    hiddenWorktreeIds,
-    selectedIndex,
-    activeFilterTab,
-  ])
+  }, [selectedWorktreeModal, flatCards, selectedIndex, activeFilterTab])
 
   // Keep a valid selection when the selected item disappears (delete/close).
   // In list layout this prefers the previous row, matching expected canvas behavior.
@@ -2505,15 +1784,6 @@ export function ProjectCanvasView({
   useEffect(() => {
     if (selectedIndex === null) return
     if (searchQuery) return
-    // Grouped mode: the re-sync effect owns rows that a collapse hid, and the
-    // open modal keeps its worktree selected.
-    if (
-      hiddenWorktreeIds &&
-      (selectedWorktreeModal ||
-        hiddenWorktreeIds.has(highlightedCardRef.current?.worktreeId ?? ''))
-    ) {
-      return
-    }
     if (flatCards.length === 0) {
       setSelectedIndex(null)
       highlightedCardRef.current = null
@@ -2538,14 +1808,7 @@ export function ProjectCanvasView({
     } else {
       highlightedCardRef.current = null
     }
-  }, [
-    flatCards,
-    selectedIndex,
-    searchQuery,
-    activeFilterTab,
-    hiddenWorktreeIds,
-    selectedWorktreeModal,
-  ])
+  }, [flatCards, selectedIndex, searchQuery, activeFilterTab])
 
   // Auto-open session modal for newly created worktrees / unread-session clicks
   useEffect(() => {
@@ -2663,7 +1926,6 @@ export function ProjectCanvasView({
     let shouldAutoOpenModal = false
     let resolvedLastOpenedSessionId: string | null = null
     let lastOpenedPickIsTemporary = false
-    let hiddenLastOpenedCard: FlatCard | null = null
 
     // First: check lastOpenedPerProject for this project
     const lastOpened = lastOpenedPerProject[projectId]
@@ -2684,44 +1946,32 @@ export function ProjectCanvasView({
         resolvedLastOpenedSessionId !== null &&
         resolvePersistedActiveSessionId(selection) === null
 
-      // Search the full order: the worktree may be in a collapsed group.
-      // In list layout there is one card per worktree, so match the worktree.
-      const lastOpenedCard = allFlatCards.find(
-        fc =>
-          !fc.isPending &&
-          fc.card !== null &&
-          fc.worktreeId === lastOpened.worktreeId
-      )
-      if (lastOpenedCard) {
-        shouldAutoOpenModal = true
-        targetIndex = flatCards.findIndex(
-          fc => fc.worktreeId === lastOpenedCard.worktreeId
-        )
-        if (targetIndex === -1) hiddenLastOpenedCard = lastOpenedCard
-      }
-    }
-
-    // Last opened worktree is in a collapsed group: open it (openWorktreeModal
-    // selects it and the reveal hook expands its group). When the auto-open is
-    // suppressed, select a visible card instead.
-    if (hiddenLastOpenedCard?.card) {
-      if (!suppressNextRestoreAutoOpenRef.current) {
-        if (!lastOpenedPickIsTemporary) {
-          useChatStore
-            .getState()
-            .setActiveSession(
-              hiddenLastOpenedCard.worktreeId,
-              resolvedLastOpenedSessionId ??
-                hiddenLastOpenedCard.card.session.id
-            )
+      for (const fc of flatCards) {
+        if (!fc.card || fc.isPending) continue
+        if (
+          fc.worktreeId === lastOpened.worktreeId &&
+          fc.card.session.id === lastOpened.sessionId
+        ) {
+          targetIndex = fc.globalIndex
+          shouldAutoOpenModal = true
+          break
         }
-        openWorktreeModal(
-          hiddenLastOpenedCard.worktreeId,
-          hiddenLastOpenedCard.worktreePath
-        )
-        return
       }
-      shouldAutoOpenModal = false
+
+      // In list layout (or reordered cards), there may be only one card per worktree,
+      // so exact session match can fail even when the worktree exists.
+      if (targetIndex === -1) {
+        const worktreeCard = flatCards.find(
+          fc =>
+            !fc.isPending &&
+            fc.card !== null &&
+            fc.worktreeId === lastOpened.worktreeId
+        )
+        if (worktreeCard) {
+          targetIndex = worktreeCard.globalIndex
+          shouldAutoOpenModal = true
+        }
+      }
     }
 
     // Second: check the last active worktree's session
@@ -2795,7 +2045,6 @@ export function ProjectCanvasView({
     }
   }, [
     flatCards,
-    allFlatCards,
     selectedIndex,
     selectedWorktreeModal,
     projectId,
@@ -2869,16 +2118,7 @@ export function ProjectCanvasView({
       const oldIndex = canvasDraggableIds.indexOf(activeId)
       if (oldIndex === -1) return
 
-      const targetId = isGroupedMode
-        ? findGroupedKeyboardMoveTarget({
-            visibleIds: flatCards.map(fc => fc.worktreeId),
-            activeId,
-            direction,
-            worktreesById: new Map(worktrees.map(w => [w.id, w])),
-            groups: worktreeGroups,
-            rowStateById: canvasRowStateById,
-          })
-        : canvasDraggableIds[oldIndex + direction]
+      const targetId = canvasDraggableIds[oldIndex + direction]
       if (!targetId) return
 
       if (selectedItem?.card) {
@@ -2890,23 +2130,19 @@ export function ProjectCanvasView({
         highlightedCardRef.current = null
       }
 
-      commitCanvasDrop(
-        { kind: 'worktree', projectId, worktreeId: activeId },
-        { targetId, closestEdge: direction > 0 ? 'bottom' : 'top' }
+      reorderCanvasFromDrop(
+        activeId,
+        targetId,
+        direction > 0 ? 'bottom' : 'top'
       )
     },
     [
       canvasDraggableIds,
       canvasReorderEnabled,
-      canvasRowStateById,
-      commitCanvasDrop,
       flatCards,
-      isGroupedMode,
-      projectId,
+      reorderCanvasFromDrop,
       reorderWorktrees.isPending,
       selectedIndex,
-      worktreeGroups,
-      worktrees,
     ]
   )
 
@@ -2981,16 +2217,10 @@ export function ProjectCanvasView({
   // This fixes the bug where closing a session calls selectProject() which clears selectedWorktreeId,
   // but the dashboard still has a card selected via selectedIndex
   useEffect(() => {
-    if (selectedIndex === null) return
-    // The open modal owns the selected worktree (Cmd+M / Update PR target it).
-    if (
-      selectedWorktreeModal &&
-      flatCards[selectedIndex]?.worktreeId !== selectedWorktreeModal.worktreeId
-    ) {
-      return
+    if (selectedIndex !== null) {
+      syncSelectionToStore(selectedIndex)
     }
-    syncSelectionToStore(selectedIndex)
-  }, [selectedIndex, syncSelectionToStore, selectedWorktreeModal, flatCards])
+  }, [selectedIndex, syncSelectionToStore])
 
   // CMD+1–9: open worktree by index (dispatched by centralized keybinding system)
   const onOpenWorktreeByIndex = useEffectEvent((e: Event) => {
@@ -3004,9 +2234,9 @@ export function ProjectCanvasView({
         firstFlatIndexByWorktreeId.set(fc.worktreeId, i)
       }
     }
-    // Find the nth non-pending visible worktree section (visual order)
+    // Find the nth non-pending worktree section
     let count = 0
-    for (const section of displayRows) {
+    for (const section of worktreeSections) {
       if (section.isPending) continue
       if (count === index) {
         const flatIndex = firstFlatIndexByWorktreeId.get(section.worktree.id)
@@ -3077,17 +2307,29 @@ export function ProjectCanvasView({
   })
 
   // Worktree label modal state
-  const {
-    open: openWorktreeLabelModal,
-    isOpen: worktreeLabelModalOpen,
-    targetWorktreeId: worktreeLabelTargetId,
-    updateCurrentLabels: updateWorktreeLabelCurrentLabels,
-    modalProps: worktreeLabelModalProps,
-  } = useWorktreeMarkPicker({
-    projectId,
-    serverId: project?.serverId,
-    pinnedLabels: projectPinnedLabels,
-  })
+  const [worktreeLabelModalOpen, setWorktreeLabelModalOpen] = useState(false)
+  const [worktreeLabelTarget, setWorktreeLabelTarget] = useState<{
+    worktreeId: string
+    currentLabels: LabelData[]
+  } | null>(null)
+  const [labelDeleteTarget, setLabelDeleteTarget] = useState<{
+    label: LabelData
+    assignedCount: number
+  } | null>(null)
+
+  const openWorktreeLabelModal = useCallback(
+    (worktree: Worktree) => {
+      setWorktreeLabelTarget({
+        worktreeId: worktree.id,
+        currentLabels: mergePinnedLabels(
+          getWorktreeLabels(worktree),
+          projectPinnedLabels
+        ),
+      })
+      setWorktreeLabelModalOpen(true)
+    },
+    [projectPinnedLabels]
+  )
 
   // Listen for toggle-session-label event — open label modal for worktree
   const onToggleSessionLabel = useEffectEvent(() => {
@@ -3139,7 +2381,9 @@ export function ProjectCanvasView({
       if (!section) return
 
       const isBase = isBaseSession(section.worktree)
-      const defaultBranch = project?.default_branch ?? 'main'
+      const defaultBranch =
+        (projectsById.get(section.worktree.project_id) ?? project)
+          .default_branch ?? 'main'
 
       setCanvasDiffRequest(prev => {
         if (requestedType) {
@@ -3170,8 +2414,45 @@ export function ProjectCanvasView({
     selectedIndex,
     flatCards,
     worktreeSections,
-    project?.default_branch,
+    project,
+    projectsById,
   ])
+
+  const handleWorktreeLabelApply = useCallback(
+    async (labels: LabelData[]) => {
+      if (!worktreeLabelTarget) return
+
+      try {
+        await invoke('update_worktree_labels', {
+          worktreeId: worktreeLabelTarget.worktreeId,
+          labels,
+        })
+        useProjectsStore
+          .getState()
+          .setProjectCanvasLabels(
+            projectId,
+            mergeLabelRegistry(
+              mergeLabelRegistry(
+                projectLabels,
+                worktreeLabelTarget.currentLabels
+              ),
+              labels
+            )
+          )
+        setWorktreeLabelTarget(target =>
+          target ? { ...target, currentLabels: labels } : target
+        )
+        queryClient.invalidateQueries({
+          queryKey: projectsQueryKeys.worktrees(
+            rowProjectId(worktreeLabelTarget.worktreeId)
+          ),
+        })
+      } catch (error) {
+        toast.error(`Failed to update labels: ${error}`)
+      }
+    },
+    [worktreeLabelTarget, queryClient, projectId, projectLabels, rowProjectId]
+  )
 
   const handleLabelPinnedChange = useCallback(
     async (label: LabelData, pinned: boolean) => {
@@ -3184,6 +2465,12 @@ export function ProjectCanvasView({
       useProjectsStore
         .getState()
         .setProjectCanvasPinnedLabels(projectId, nextPinnedLabels)
+      useProjectsStore
+        .getState()
+        .setProjectCanvasLabels(
+          projectId,
+          mergeLabelRegistry(projectLabels, [{ ...label, pinned }])
+        )
 
       const worktreesToUpdate = worktreeSections.flatMap(s => {
         const wt = s.worktree
@@ -3215,33 +2502,182 @@ export function ProjectCanvasView({
           )
         }
 
-        queryClient.invalidateQueries({
-          queryKey: projectsQueryKeys.worktrees(projectId),
-        })
+        invalidateWorktreeLists(worktreesToUpdate)
       }
 
-      updateWorktreeLabelCurrentLabels(currentLabels =>
-        mergePinnedLabels(
-          currentLabels.map(existing =>
-            existing.name.toLowerCase() === label.name.toLowerCase()
-              ? { ...existing, pinned }
-              : existing
-          ),
-          nextPinnedLabels
-        )
+      setWorktreeLabelTarget(target =>
+        target
+          ? {
+              ...target,
+              currentLabels: mergePinnedLabels(
+                target.currentLabels.map(existing =>
+                  existing.name.toLowerCase() === label.name.toLowerCase()
+                    ? { ...existing, pinned }
+                    : existing
+                ),
+                nextPinnedLabels
+              ),
+            }
+          : target
       )
     },
     [
+      invalidateWorktreeLists,
       projectId,
+      projectLabels,
       projectPinnedLabels,
-      queryClient,
       worktreeSections,
-      updateWorktreeLabelCurrentLabels,
     ]
   )
 
+  const handleLabelColorChange = useCallback(
+    async (labelName: string, newColor: string) => {
+      useProjectsStore
+        .getState()
+        .setProjectCanvasLabels(
+          projectId,
+          updateWorktreeLabelsByName(projectLabels, labelName, newColor)
+        )
+
+      if (
+        projectPinnedLabels.some(
+          label => label.name.toLowerCase() === labelName.toLowerCase()
+        )
+      ) {
+        useProjectsStore.getState().setProjectCanvasPinnedLabels(
+          projectId,
+          projectPinnedLabels.map(label =>
+            label.name.toLowerCase() === labelName.toLowerCase()
+              ? { ...label, color: newColor }
+              : label
+          )
+        )
+      }
+
+      const worktreesToUpdate = worktreeSections.flatMap(s => {
+        const wt = s.worktree
+        return getWorktreeLabels(wt).some(
+          label => label.name.toLowerCase() === labelName.toLowerCase()
+        )
+          ? [wt]
+          : []
+      })
+
+      if (worktreesToUpdate.length === 0) return
+
+      const results = await Promise.allSettled(
+        worktreesToUpdate.map(wt =>
+          invoke('update_worktree_labels', {
+            worktreeId: wt.id,
+            labels: updateWorktreeLabelsByName(
+              getWorktreeLabels(wt),
+              labelName,
+              newColor
+            ),
+          })
+        )
+      )
+
+      const failures = results.filter(r => r.status === 'rejected')
+      if (failures.length > 0) {
+        toast.error(`Failed to update color for ${failures.length} worktree(s)`)
+      }
+
+      invalidateWorktreeLists(worktreesToUpdate)
+    },
+    [
+      invalidateWorktreeLists,
+      projectId,
+      projectLabels,
+      projectPinnedLabels,
+      worktreeSections,
+    ]
+  )
+
+  const handleDeleteLabelRequest = useCallback(
+    (label: LabelData) => {
+      const allWorktrees = [...readyWorktrees, ...pendingWorktrees]
+      setLabelDeleteTarget({
+        label,
+        assignedCount: countWorktreesWithLabel(allWorktrees, label.name),
+      })
+    },
+    [readyWorktrees, pendingWorktrees]
+  )
+
+  const handleConfirmDeleteLabel = useCallback(async () => {
+    if (!labelDeleteTarget) return
+
+    const labelName = labelDeleteTarget.label.name
+    const allWorktrees = [...readyWorktrees, ...pendingWorktrees]
+    const worktreesToUpdate = allWorktrees.filter(wt =>
+      getWorktreeLabels(wt).some(
+        label => label.name.toLowerCase() === labelName.toLowerCase()
+      )
+    )
+
+    useProjectsStore
+      .getState()
+      .setProjectCanvasLabels(
+        projectId,
+        deleteLabelFromRegistry(projectLabels, labelName)
+      )
+    useProjectsStore
+      .getState()
+      .setProjectCanvasPinnedLabels(
+        projectId,
+        deleteLabelFromRegistry(projectPinnedLabels, labelName)
+      )
+
+    if (worktreesToUpdate.length > 0) {
+      const results = await Promise.allSettled(
+        worktreesToUpdate.map(wt =>
+          invoke('update_worktree_labels', {
+            worktreeId: wt.id,
+            labels: removeLabelFromLabels(getWorktreeLabels(wt), labelName),
+          })
+        )
+      )
+
+      const failures = results.filter(r => r.status === 'rejected')
+      if (failures.length > 0) {
+        toast.error(
+          `Failed to delete label from ${failures.length} worktree(s)`
+        )
+      } else {
+        toast.success(`Deleted label "${labelName}"`)
+      }
+
+      invalidateWorktreeLists(worktreesToUpdate)
+    } else {
+      toast.success(`Deleted label "${labelName}"`)
+    }
+
+    setWorktreeLabelTarget(target =>
+      target
+        ? {
+            ...target,
+            currentLabels: removeLabelFromLabels(
+              target.currentLabels,
+              labelName
+            ),
+          }
+        : target
+    )
+    setLabelDeleteTarget(null)
+  }, [
+    invalidateWorktreeLists,
+    labelDeleteTarget,
+    pendingWorktrees,
+    projectId,
+    projectLabels,
+    projectPinnedLabels,
+    readyWorktrees,
+  ])
+
   // Keyboard navigation - disable when any modal/dialog is open
-  const isModalOpen = !!selectedWorktreeModal || worktreeLabelModalOpen
+  const isModalOpen =
+    !!selectedWorktreeModal || worktreeLabelModalOpen || !!labelDeleteTarget
   const { cardRefs } = useCanvasKeyboardNav({
     cards: flatCards,
     selectedIndex,
@@ -3382,16 +2818,16 @@ export function ProjectCanvasView({
   // Periodically refresh git status for all worktrees while on the dashboard
   // (once per minute; the active worktree is polled faster by the backend)
   useEffect(() => {
-    if (!isTauri() || !projectId || readyWorktrees.length === 0) return
+    if (!isTauri() || readyWorktrees.length === 0) return
 
     const interval = setInterval(() => {
       if (document.hasFocus()) {
-        fetchWorktreesStatus(projectId)
+        for (const id of memberProjectIds) fetchWorktreesStatus(id)
       }
     }, 60_000)
 
     return () => clearInterval(interval)
-  }, [projectId, readyWorktrees.length])
+  }, [memberProjectIds, readyWorktrees.length])
 
   // Refresh git status when session modal closes (user returns to canvas)
   const prevModalRef = useRef(selectedWorktreeModal)
@@ -3400,10 +2836,10 @@ export function ProjectCanvasView({
     const isOpen = !!selectedWorktreeModal
     prevModalRef.current = selectedWorktreeModal
 
-    if (wasOpen && !isOpen && isTauri() && projectId) {
-      fetchWorktreesStatus(projectId)
+    if (wasOpen && !isOpen && isTauri()) {
+      for (const id of memberProjectIds) fetchWorktreesStatus(id)
     }
-  }, [selectedWorktreeModal, projectId])
+  }, [selectedWorktreeModal, memberProjectIds])
 
   // Check if loading
   const isLoading =
@@ -3411,11 +2847,35 @@ export function ProjectCanvasView({
     (readyWorktrees.length > 0 &&
       readyWorktrees.some(wt => !sessionsByWorktreeId.has(wt.id)))
 
+  const sessionModalOpen =
+    !!selectedWorktreeModal && !!selectedModalWorktree && !!project
+  // Mount the session modal on its first open, then keep it mounted.
+  const [sessionModalMounted, setSessionModalMounted] = useState(false)
+  if (sessionModalOpen && !sessionModalMounted) setSessionModalMounted(true)
+
+  const restoringSession =
+    awaitingSessionRestore &&
+    !selectedWorktreeModal &&
+    selectedIndex === null &&
+    (isLoading || flatCards.some(fc => !fc.isPending && fc.card))
+
+  if (restoringSession) {
+    // Keep the canvas empty until the session opens, so the worktree list
+    // does not flash first.
+    return (
+      <CanvasLoadingView
+        projectName={project?.name ?? ''}
+        titleBarNameSlot={titleBarNameSlot}
+        skeleton={false}
+      />
+    )
+  }
   if (isLoading && worktreeSections.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <Spinner className="h-6 w-6" />
-      </div>
+      <CanvasLoadingView
+        projectName={project?.name ?? ''}
+        titleBarNameSlot={titleBarNameSlot}
+      />
     )
   }
 
@@ -3434,550 +2894,567 @@ export function ProjectCanvasView({
   // Track global card index for refs
   let cardIndex = 0
 
+  const projectMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size={projectMenuSlot ? 'icon-xs' : 'icon-sm'}
+          className={cn(
+            'relative',
+            projectMenuSlot
+              ? 'rounded-none text-foreground/70 hover:text-foreground'
+              : 'text-muted-foreground'
+          )}
+          aria-label="Project actions"
+        >
+          {projectMenuSlot ? (
+            <Category className="size-3.5" />
+          ) : (
+            <MoreHorizontal className="h-4 w-4" />
+          )}
+          {failedWorkflowCount > 0 && (
+            <span
+              aria-hidden
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive"
+            />
+          )}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <DropdownMenuItem
+          onSelect={() => {
+            useProjectsStore.getState().selectProject(projectId)
+            useUIStore.getState().setNewWorktreeModalOpen(true)
+          }}
+        >
+          <Plus className="h-4 w-4" />
+          New Worktree
+        </DropdownMenuItem>
+
+        <DropdownMenuItem
+          onSelect={() => requestImportExistingWorktree(projectId)}
+        >
+          <Download className="h-4 w-4" />
+          Import Existing Worktree
+        </DropdownMenuItem>
+
+        <DropdownMenuItem
+          onSelect={() =>
+            useProjectsStore.getState().openProjectSettings(projectId)
+          }
+        >
+          <Settings className="h-4 w-4" />
+          Project Settings
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            useProjectsStore.getState().selectProject(projectId)
+            const { setNewWorktreeModalDefaultTab, setNewWorktreeModalOpen } =
+              useUIStore.getState()
+            setNewWorktreeModalDefaultTab('issues')
+            setNewWorktreeModalOpen(true)
+          }}
+        >
+          <CircleDot className="h-4 w-4 text-success" />
+          {issueCount > 0 ? `${issueCount} Issues` : 'Issues'}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            useProjectsStore.getState().selectProject(projectId)
+            const { setNewWorktreeModalDefaultTab, setNewWorktreeModalOpen } =
+              useUIStore.getState()
+            setNewWorktreeModalDefaultTab('prs')
+            setNewWorktreeModalOpen(true)
+          }}
+        >
+          <GitPullRequestArrow className="h-4 w-4 text-info" />
+          {openPRCount > 0
+            ? `${openPRCount} ${forgeLabels.pullRequestsShort}`
+            : forgeLabels.pullRequestsShort}
+        </DropdownMenuItem>
+        {isGithub && (
+          <DropdownMenuItem
+            onSelect={() =>
+              useUIStore.getState().setWorkflowRunsModalOpen(true, {
+                projectId: project.id,
+                projectPath: project.path,
+              })
+            }
+          >
+            {failedWorkflowCount > 0 ? (
+              <AlertCircle className="h-4 w-4 text-destructive" />
+            ) : (
+              <Activity className="h-4 w-4" />
+            )}
+            {failedWorkflowCount > 0
+              ? `${failedWorkflowCount} Failed Workflows`
+              : workflowRunCount > 0
+                ? `${workflowRunCount} Workflows`
+                : 'Workflows'}
+          </DropdownMenuItem>
+        )}
+        {isGithub && (
+          <DropdownMenuItem
+            onSelect={() => {
+              useProjectsStore.getState().selectProject(projectId)
+              const { setNewWorktreeModalDefaultTab, setNewWorktreeModalOpen } =
+                useUIStore.getState()
+              setNewWorktreeModalDefaultTab('security')
+              setNewWorktreeModalOpen(true)
+            }}
+          >
+            <ShieldAlert className="h-4 w-4 text-warning" />
+            {securityCount > 0 ? `${securityCount} Security` : 'Security'}
+          </DropdownMenuItem>
+        )}
+
+        {(canOpenEditor ||
+          canOpenTerminal ||
+          canOpenInFinder(project.serverId)) && (
+          <>
+            <DropdownMenuSeparator />
+
+            {canOpenEditor && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  openInEditor.mutate({
+                    worktreePath: project.path,
+                    projectId: project.id,
+                    editor: preferences?.editor,
+                  })
+                }
+              >
+                <Code className="h-4 w-4" />
+                Open in {getEditorLabel(preferences?.editor)}
+              </DropdownMenuItem>
+            )}
+
+            {canOpenInFinder(project.serverId) && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  openInFinder.mutate({
+                    worktreePath: project.path,
+                    projectId: project.id,
+                  })
+                }
+              >
+                <FolderOpen className="h-4 w-4" />
+                Open in Finder
+              </DropdownMenuItem>
+            )}
+
+            {canOpenTerminal && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  openInTerminal.mutate({
+                    worktreePath: project.path,
+                    projectId: project.id,
+                    terminal: preferences?.terminal,
+                  })
+                }
+              >
+                <Terminal className="h-4 w-4" />
+                Open in {getTerminalLabel(preferences?.terminal)}
+              </DropdownMenuItem>
+            )}
+
+            {canOpenInFinder(project.serverId) && (
+              <>
+                <DropdownMenuSeparator />
+
+                <DropdownMenuItem
+                  onSelect={() => openWorktreesFolder.mutate(projectId)}
+                >
+                  <Folder className="h-4 w-4" />
+                  Open Worktrees Folder
+                </DropdownMenuItem>
+              </>
+            )}
+          </>
+        )}
+
+        {!canOpenEditor &&
+          !canOpenTerminal &&
+          !canOpenInFinder(project.serverId) && <DropdownMenuSeparator />}
+
+        {!isMobile && (
+          <ScriptsSubmenu
+            projectId={project.id}
+            owner={{ projectId: project.id }}
+            worktreePath={project.path}
+            onRun={handlePackageScript}
+          />
+        )}
+
+        <DropdownMenuItem onSelect={() => openOnGitHub.mutate(projectId)}>
+          <ExternalLink className="h-4 w-4" />
+          Open on {forgeLabels.name}
+        </DropdownMenuItem>
+
+        {isMobile ? (
+          <DropdownMenuItem onSelect={() => setIsSortSheetOpen(true)}>
+            <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
+            Sort worktrees
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2">
+              <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
+              Sort worktrees
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-44">
+              <DropdownMenuRadioGroup
+                value={worktreeSortMode}
+                onValueChange={value =>
+                  useProjectsStore
+                    .getState()
+                    .setProjectCanvasWorktreeSortMode(
+                      projectId,
+                      value as WorktreeSortMode
+                    )
+                }
+              >
+                {WORKTREE_SORT_OPTIONS.map(option => (
+                  <DropdownMenuRadioItem
+                    key={option.value}
+                    value={option.value}
+                  >
+                    {option.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+
+        {/* Server groups exist only when the canvas lists several servers
+            (native app, including the phone app); web access lists one. */}
+        {showServerBadges && isMobile && (
+          <DropdownMenuItem onSelect={() => setIsGroupSheetOpen(true)}>
+            <Layers className="h-4 w-4 text-muted-foreground" />
+            Group worktrees
+          </DropdownMenuItem>
+        )}
+        {showServerBadges && !isMobile && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2">
+              <Layers className="h-4 w-4 text-muted-foreground" />
+              Group worktrees
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-44">
+              <DropdownMenuRadioGroup
+                value={worktreeGroupMode}
+                onValueChange={value =>
+                  useProjectsStore
+                    .getState()
+                    .setProjectCanvasWorktreeGroupMode(
+                      projectId,
+                      value as WorktreeGroupMode
+                    )
+                }
+              >
+                {WORKTREE_GROUP_OPTIONS.map(option => (
+                  <DropdownMenuRadioItem
+                    key={option.value}
+                    value={option.value}
+                  >
+                    {option.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+
+        <DropdownMenuSeparator />
+
+        <DropdownMenuItem
+          variant="destructive"
+          onSelect={() => removeProject.mutate(projectId)}
+          disabled={removableWorktreeCount > 0}
+          className="whitespace-nowrap"
+        >
+          <Trash2 className="h-4 w-4 shrink-0" />
+          Remove Project
+          {removableWorktreeCount > 0 && (
+            <span className="ml-auto text-xs opacity-60 shrink-0">
+              ({removableWorktreeCount} worktrees)
+            </span>
+          )}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   return (
     <div className="relative flex h-full flex-col">
+      {threadDetailsSlot &&
+        createPortal(
+          // Usage comes from the project's server: the phone app has no local CLIs
+          <SettingsTargetProvider serverId={projectServerId(project)}>
+            <ThreadDetailsButton worktreeId={null} />
+          </SettingsTargetProvider>,
+          threadDetailsSlot
+        )}
       <div className="flex-1 flex flex-col overflow-auto">
         {/* Header and filters - sticky together over content */}
         <div className="sticky top-0 z-10 bg-background/60 backdrop-blur-md">
-          <div
-            className={cn(
-              // Same height as the session header so the project title lines up
-              'relative grid grid-cols-[auto_1fr_auto] items-center gap-4 px-4 border-b border-border/20',
-              MODAL_TERMINAL_PRIMARY_ROW_CLASS
-            )}
-          >
-            <div className="flex flex-col shrink-0">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-sm font-normal text-muted-foreground">
+          {projectMenuSlot &&
+          titleBarNameSlot &&
+          titleBarActionsSlot &&
+          titleBarCenterSlot ? (
+            <>
+              {createPortal(
+                <h2 className="truncate text-sm font-medium">
                   {project.name}
-                </h2>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="relative text-muted-foreground"
-                      aria-label="Project actions"
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
-                      {failedWorkflowCount > 0 && (
-                        <span
-                          aria-hidden
-                          className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive"
+                </h2>,
+                titleBarNameSlot
+              )}
+              {createPortal(projectMenu, projectMenuSlot)}
+              {createPortal(
+                <>
+                  {(worktreeSections.length > 0 || searchQuery) && (
+                    <div className="relative w-64">
+                      <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        ref={searchInputRef}
+                        placeholder="Search worktrees and sessions..."
+                        value={searchQuery}
+                        onChange={e => setSearchQuery(e.target.value)}
+                        aria-label="Search worktrees and sessions"
+                        name="worktree-search"
+                        className="h-6 border-0 bg-transparent pl-6 text-xs shadow-none dark:bg-transparent"
+                      />
+                    </div>
+                  )}
+                </>,
+                titleBarCenterSlot
+              )}
+              {createPortal(
+                <>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="New worktree"
+                        className="rounded-none text-foreground/70 hover:text-foreground"
+                        onClick={() => {
+                          useProjectsStore.getState().selectProject(projectId)
+                          useUIStore.getState().setNewWorktreeModalOpen(true)
+                        }}
+                      >
+                        <Plus className="size-3.5" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>New worktree</TooltipContent>
+                  </Tooltip>
+                </>,
+                titleBarActionsSlot
+              )}
+            </>
+          ) : (
+            <div
+              className={cn(
+                // Same height as the session header so the project title lines up
+                'relative grid grid-cols-[auto_1fr_auto] items-center gap-4 px-4 border-b border-border/20',
+                MODAL_TERMINAL_PRIMARY_ROW_CLASS
+              )}
+            >
+              <div className="flex flex-col shrink-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-sm font-normal text-muted-foreground">
+                    {project.name}
+                  </h2>
+                  {projectMenu}
+                  {isMobile && (
+                    <>
+                      <CanvasOptionSheet
+                        open={isSortSheetOpen}
+                        onOpenChange={setIsSortSheetOpen}
+                        title="Sort worktrees"
+                        description="Choose how worktrees are ordered in this project."
+                        options={WORKTREE_SORT_OPTIONS}
+                        value={worktreeSortMode}
+                        onSelect={value =>
+                          useProjectsStore
+                            .getState()
+                            .setProjectCanvasWorktreeSortMode(projectId, value)
+                        }
+                      />
+                      {showServerBadges && (
+                        <CanvasOptionSheet
+                          open={isGroupSheetOpen}
+                          onOpenChange={setIsGroupSheetOpen}
+                          title="Group worktrees"
+                          description="Choose how worktrees are grouped in this project."
+                          options={WORKTREE_GROUP_OPTIONS}
+                          value={worktreeGroupMode}
+                          onSelect={value =>
+                            useProjectsStore
+                              .getState()
+                              .setProjectCanvasWorktreeGroupMode(
+                                projectId,
+                                value
+                              )
+                          }
                         />
                       )}
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-64">
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        useProjectsStore.getState().selectProject(projectId)
-                        useUIStore.getState().setNewWorktreeModalOpen(true)
-                      }}
-                    >
-                      <Plus className="h-4 w-4" />
-                      New Worktree
-                    </DropdownMenuItem>
-
-                    <DropdownMenuItem
-                      onSelect={() => requestImportExistingWorktree(projectId)}
-                    >
-                      <Download className="h-4 w-4" />
-                      Import Existing Worktree
-                    </DropdownMenuItem>
-
-                    <DropdownMenuItem
-                      onSelect={() => createBaseSession.mutate(projectId)}
-                    >
-                      <Home className="h-4 w-4" />
-                      Open Base Session
-                    </DropdownMenuItem>
-
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        useProjectsStore
-                          .getState()
-                          .openProjectSettings(projectId)
-                      }
-                    >
-                      <Settings className="h-4 w-4" />
-                      Project Settings
-                    </DropdownMenuItem>
-
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        useProjectsStore.getState().selectProject(projectId)
-                        const {
-                          setNewWorktreeModalDefaultTab,
-                          setNewWorktreeModalOpen,
-                        } = useUIStore.getState()
-                        setNewWorktreeModalDefaultTab('issues')
-                        setNewWorktreeModalOpen(true)
-                      }}
-                    >
-                      <CircleDot className="h-4 w-4 text-success" />
-                      {issueCount > 0 ? `${issueCount} Issues` : 'Issues'}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        useProjectsStore.getState().selectProject(projectId)
-                        const {
-                          setNewWorktreeModalDefaultTab,
-                          setNewWorktreeModalOpen,
-                        } = useUIStore.getState()
-                        setNewWorktreeModalDefaultTab('prs')
-                        setNewWorktreeModalOpen(true)
-                      }}
-                    >
-                      <GitPullRequestArrow className="h-4 w-4 text-info" />
-                      {openPRCount > 0
-                        ? `${openPRCount} ${forgeLabels.pullRequestsShort}`
-                        : forgeLabels.pullRequestsShort}
-                    </DropdownMenuItem>
-                    {!isGitlab && (
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          useUIStore
-                            .getState()
-                            .setWorkflowRunsModalOpen(true, project.path)
-                        }
-                      >
-                        {failedWorkflowCount > 0 ? (
-                          <AlertCircle className="h-4 w-4 text-destructive" />
-                        ) : (
-                          <Activity className="h-4 w-4" />
-                        )}
-                        {failedWorkflowCount > 0
-                          ? `${failedWorkflowCount} Failed Workflows`
-                          : workflowRunCount > 0
-                            ? `${workflowRunCount} Workflows`
-                            : 'Workflows'}
-                      </DropdownMenuItem>
-                    )}
-                    {!isGitlab && (
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          useProjectsStore.getState().selectProject(projectId)
-                          const {
-                            setNewWorktreeModalDefaultTab,
-                            setNewWorktreeModalOpen,
-                          } = useUIStore.getState()
-                          setNewWorktreeModalDefaultTab('security')
-                          setNewWorktreeModalOpen(true)
-                        }}
-                      >
-                        <ShieldAlert className="h-4 w-4 text-warning" />
-                        {securityCount > 0
-                          ? `${securityCount} Security`
-                          : 'Security'}
-                      </DropdownMenuItem>
-                    )}
-
-                    {(canOpenEditor ||
-                      canOpenTerminal ||
-                      canOpenInFinder(project.serverId)) && (
-                      <>
-                        <DropdownMenuSeparator />
-
-                        {canOpenEditor && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              openInEditor.mutate({
-                                worktreePath: project.path,
-                                editor: preferences?.editor,
-                              })
-                            }
-                          >
-                            <Code className="h-4 w-4" />
-                            Open in {getEditorLabel(preferences?.editor)}
-                          </DropdownMenuItem>
-                        )}
-
-                        {canOpenInFinder(project.serverId) && (
-                          <DropdownMenuItem
-                            onSelect={() => openInFinder.mutate(project.path)}
-                          >
-                            <FolderOpen className="h-4 w-4" />
-                            Open in Finder
-                          </DropdownMenuItem>
-                        )}
-
-                        {canOpenTerminal && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              openInTerminal.mutate({
-                                worktreePath: project.path,
-                                terminal: preferences?.terminal,
-                              })
-                            }
-                          >
-                            <Terminal className="h-4 w-4" />
-                            Open in {getTerminalLabel(preferences?.terminal)}
-                          </DropdownMenuItem>
-                        )}
-
-                        {canOpenInFinder(project.serverId) && (
-                          <>
-                            <DropdownMenuSeparator />
-
-                            <DropdownMenuItem
-                              onSelect={() =>
-                                openWorktreesFolder.mutate(projectId)
-                              }
-                            >
-                              <Folder className="h-4 w-4" />
-                              Open Worktrees Folder
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </>
-                    )}
-
-                    {!canOpenEditor &&
-                      !canOpenTerminal &&
-                      !canOpenInFinder(project.serverId) && (
-                        <DropdownMenuSeparator />
-                      )}
-
-                    {!isMobile && (
-                      <ScriptsSubmenu
-                        projectId={project.id}
-                        worktreePath={project.path}
-                        onRun={handlePackageScript}
-                      />
-                    )}
-
-                    <DropdownMenuItem
-                      onSelect={() => openOnGitHub.mutate(projectId)}
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                      Open on {forgeLabels.name}
-                    </DropdownMenuItem>
-
-                    {isMobile ? (
-                      <DropdownMenuItem
-                        onSelect={() => setIsSortSheetOpen(true)}
-                      >
-                        <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
-                        Sort worktrees
-                      </DropdownMenuItem>
-                    ) : (
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="gap-2">
-                          <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
-                          Sort worktrees
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent className="w-44">
-                          <DropdownMenuRadioGroup
-                            value={worktreeSortMode}
-                            onValueChange={value =>
-                              useProjectsStore
-                                .getState()
-                                .setProjectCanvasWorktreeSortMode(
-                                  projectId,
-                                  value as WorktreeSortMode
-                                )
-                            }
-                          >
-                            {WORKTREE_SORT_OPTIONS.map(option => (
-                              <DropdownMenuRadioItem
-                                key={option.value}
-                                value={option.value}
-                              >
-                                {option.label}
-                              </DropdownMenuRadioItem>
-                            ))}
-                          </DropdownMenuRadioGroup>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                    )}
-
-                    <DropdownMenuSeparator />
-
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onSelect={() => removeProject.mutate(projectId)}
-                      disabled={removableWorktreeCount > 0}
-                      className="whitespace-nowrap"
-                    >
-                      <Trash2 className="h-4 w-4 shrink-0" />
-                      Remove Project
-                      {removableWorktreeCount > 0 && (
-                        <span className="ml-auto text-xs opacity-60 shrink-0">
-                          ({removableWorktreeCount} worktrees)
-                        </span>
-                      )}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                {isMobile && (
-                  <Sheet
-                    open={isSortSheetOpen}
-                    onOpenChange={setIsSortSheetOpen}
-                  >
-                    <SheetContent
-                      side="bottom"
-                      className="max-h-[75svh] overflow-hidden rounded-t-xl p-0"
-                      showCloseButton={false}
-                    >
-                      <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
-                        <SheetTitle>Sort worktrees</SheetTitle>
-                        <SheetDescription className="sr-only">
-                          Choose how worktrees are ordered in this project.
-                        </SheetDescription>
-                      </SheetHeader>
-                      <div className="overflow-y-auto px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
-                        {WORKTREE_SORT_OPTIONS.map(option => {
-                          const selected = option.value === worktreeSortMode
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              className={cn(
-                                'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left active:bg-accent',
-                                selected && 'bg-accent'
-                              )}
-                              aria-pressed={selected}
-                              onClick={() => {
-                                useProjectsStore
-                                  .getState()
-                                  .setProjectCanvasWorktreeSortMode(
-                                    projectId,
-                                    option.value
-                                  )
-                                setIsSortSheetOpen(false)
-                              }}
-                            >
-                              <span className="flex-1 font-medium">
-                                {option.label}
-                              </span>
-                              {selected && (
-                                <Check className="h-4 w-4 shrink-0" />
-                              )}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </SheetContent>
-                  </Sheet>
-                )}
-                {/* Mobile: magnifier icon inline with badges */}
-                {isMobile &&
-                  (worktreeSections.length > 0 || searchQuery) &&
-                  !isMobileSearchOpen && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="relative text-muted-foreground"
-                      onClick={() => setIsMobileSearchOpen(true)}
-                      aria-label="Open search"
-                    >
-                      <Search className="h-4 w-4" />
-                      {searchQuery && (
-                        <span className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-primary" />
-                      )}
-                    </Button>
+                    </>
                   )}
-              </div>
-            </div>
-            {(worktreeSections.length > 0 || searchQuery) && (
-              <>
-                {/* Desktop: inline search bar */}
-                {!isMobile && (
-                  <div className="flex justify-center">
-                    <div className="relative w-full max-w-xs">
-                      <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                      <Input
-                        ref={searchInputRef}
-                        placeholder="Search worktrees and sessions..."
-                        value={searchQuery}
-                        onChange={e => setSearchQuery(e.target.value)}
-                        aria-label="Search worktrees and sessions"
-                        name="worktree-search"
-                        className="h-8 border-border/30 bg-transparent pl-7 text-xs shadow-none dark:bg-transparent"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Mobile: full-width search overlay */}
-                {isMobile && isMobileSearchOpen && (
-                  <div className="absolute inset-0 z-20 flex items-center gap-2 bg-background/95 backdrop-blur-md px-4">
-                    <div className="relative flex-1">
-                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                      <Input
-                        ref={searchInputRef}
-                        placeholder="Search worktrees and sessions..."
-                        value={searchQuery}
-                        onChange={e => setSearchQuery(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Escape') {
-                            setIsMobileSearchOpen(false)
-                          }
-                        }}
-                        aria-label="Search worktrees and sessions"
-                        name="worktree-search"
-                        className="pl-9 bg-transparent border-border/30"
-                      />
-                    </div>
-                    {searchQuery && (
+                  {/* Mobile: magnifier icon inline with badges */}
+                  {isMobile &&
+                    (worktreeSections.length > 0 || searchQuery) &&
+                    !isMobileSearchOpen && (
                       <Button
                         variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 shrink-0 text-muted-foreground"
-                        onClick={() => setSearchQuery('')}
-                        aria-label="Clear search"
+                        size="icon-sm"
+                        className="relative text-muted-foreground"
+                        onClick={() => setIsMobileSearchOpen(true)}
+                        aria-label="Open search"
                       >
-                        <X className="h-4 w-4" />
+                        <Search className="h-4 w-4" />
+                        {searchQuery && (
+                          <span className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-primary" />
+                        )}
                       </Button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0 text-muted-foreground text-sm"
-                      onClick={() => setIsMobileSearchOpen(false)}
-                      aria-label="Close search"
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
-            <div className="flex items-center gap-2 shrink-0 justify-end col-start-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={raisedToolbar}
-                onClick={() => {
-                  useProjectsStore.getState().selectProject(projectId)
-                  useUIStore.getState().setNewWorktreeModalOpen(true)
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New worktree
-              </Button>
-            </div>
-          </div>
+                </div>
+              </div>
+              {(worktreeSections.length > 0 || searchQuery) && (
+                <>
+                  {/* Desktop: inline search bar */}
+                  {!isMobile && (
+                    <div className="flex justify-center">
+                      <div className="relative w-full max-w-xs">
+                        <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          ref={searchInputRef}
+                          placeholder="Search worktrees and sessions..."
+                          value={searchQuery}
+                          onChange={e => setSearchQuery(e.target.value)}
+                          aria-label="Search worktrees and sessions"
+                          name="worktree-search"
+                          className="h-8 border-0 bg-transparent pl-7 text-xs shadow-none dark:bg-transparent"
+                        />
+                      </div>
+                    </div>
+                  )}
 
-          <div className="border-b border-border/20 bg-background/80 px-4 py-2">
+                  {/* Mobile: full-width search overlay */}
+                  {isMobile && isMobileSearchOpen && (
+                    <div className="absolute inset-0 z-20 flex items-center gap-2 bg-background/95 backdrop-blur-md px-4">
+                      <div className="relative flex-1">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          ref={searchInputRef}
+                          placeholder="Search worktrees and sessions..."
+                          value={searchQuery}
+                          onChange={e => setSearchQuery(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Escape') {
+                              setIsMobileSearchOpen(false)
+                            }
+                          }}
+                          aria-label="Search worktrees and sessions"
+                          name="worktree-search"
+                          className="pl-9 bg-transparent border-border/30"
+                        />
+                      </div>
+                      {searchQuery && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 shrink-0 text-muted-foreground"
+                          onClick={() => setSearchQuery('')}
+                          aria-label="Clear search"
+                        >
+                          <X className="h-4 w-4" />
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="shrink-0 text-muted-foreground text-sm"
+                        onClick={() => setIsMobileSearchOpen(false)}
+                        aria-label="Close search"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="flex items-center gap-2 shrink-0 justify-end col-start-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className={raisedToolbar}
+                  onClick={() => {
+                    useProjectsStore.getState().selectProject(projectId)
+                    useUIStore.getState().setNewWorktreeModalOpen(true)
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New worktree
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Same height as the chat session tabs and the right panel header
+              so their bottom borders line up */}
+          <div className="flex h-10 items-center border-b border-border/20 bg-background/80 px-2 md:px-4">
             <div
               role="tablist"
               aria-label="Worktree filters"
-              className="flex gap-1 overflow-x-auto"
+              className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-hide"
             >
               {canvasFilterTabs.map(tab => {
-                const Icon = tab.icon
                 const isActive = activeFilterTab === tab.value
-                const isPinnedLabelTab = isLabelFilterTabItem(tab)
-                const count = isPinnedLabelTab
-                  ? tab.count
-                  : filterTabCounts[tab.value]
                 const settingsPane =
                   'settingsPane' in tab ? tab.settingsPane : undefined
-                const settingsPlacement =
-                  'settingsPlacement' in tab ? tab.settingsPlacement : undefined
                 const badge = 'badge' in tab ? tab.badge : undefined
-                if (settingsPane && settingsPlacement === 'inside') {
-                  return (
-                    <div
-                      key={tab.value}
-                      className={cn(
-                        'inline-flex shrink-0 items-center overflow-hidden rounded-md border text-xs font-medium transition-colors',
-                        isActive
-                          ? 'border-primary/30 bg-primary/10 text-primary'
-                          : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-                      )}
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        className="inline-flex shrink-0 items-center gap-1.5 pl-3 py-1.5"
-                        onClick={() => handleFilterTabChange(tab.value)}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                        <span>{tab.label}</span>
-                        {badge && (
-                          <span
-                            className={cn(
-                              'rounded border px-1 py-0 text-2xs uppercase leading-4 tracking-wide',
-                              isActive
-                                ? 'border-primary/30 text-primary'
-                                : 'border-muted-foreground/20 text-muted-foreground'
-                            )}
-                          >
-                            {badge}
-                          </span>
-                        )}
-                        <span
-                          className={cn(
-                            'rounded-md px-1.5 py-0.5 text-2xs leading-none',
-                            isActive
-                              ? 'bg-primary/15 text-primary'
-                              : 'bg-muted text-muted-foreground'
-                          )}
-                        >
-                          {count} {count === 1 ? 'worktree' : 'worktrees'}
-                        </span>
-                      </button>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label={`Configure ${tab.label}`}
-                            className={cn(
-                              'mx-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors',
-                              isActive
-                                ? 'text-primary hover:bg-primary/15'
-                                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                            )}
-                            onClick={() =>
-                              useProjectsStore
-                                .getState()
-                                .openProjectSettings(projectId, settingsPane)
-                            }
-                          >
-                            <Settings className="h-3.5 w-3.5" />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent>{`Configure ${tab.label}`}</TooltipContent>
-                      </Tooltip>
-                    </div>
-                  )
-                }
                 return (
-                  <div key={tab.value} className="inline-flex shrink-0 gap-0.5">
+                  <div
+                    key={tab.value}
+                    className="inline-flex shrink-0 items-center gap-0.5"
+                  >
                     <button
                       type="button"
                       role="tab"
                       aria-selected={isActive}
                       className={cn(
-                        'inline-flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+                        'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-colors',
                         isActive
-                          ? 'border-primary/30 bg-primary/10 text-primary'
-                          : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                          ? 'bg-muted text-foreground'
+                          : 'text-muted-foreground hover:bg-accent hover:text-foreground'
                       )}
                       onClick={() => handleFilterTabChange(tab.value)}
                     >
-                      <Icon
-                        className="h-3.5 w-3.5"
-                        style={
-                          isPinnedLabelTab ? { color: tab.color } : undefined
-                        }
-                      />
+                      {isLabelFilterTabItem(tab) ? (
+                        <span
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: tab.color }}
+                        />
+                      ) : (
+                        <tab.icon className="size-3.5" />
+                      )}
                       <span>{tab.label}</span>
-                      <span
-                        className={cn(
-                          'rounded-md px-1.5 py-0.5 text-2xs leading-none',
-                          isActive
-                            ? 'bg-primary/15 text-primary'
-                            : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        {count}
+                      {badge && (
+                        <span className="rounded border border-border px-1 text-2xs uppercase leading-4 tracking-wide text-muted-foreground">
+                          {badge}
+                        </span>
+                      )}
+                      <span className="tabular-nums text-muted-foreground">
+                        {isLabelFilterTabItem(tab)
+                          ? tab.count
+                          : filterTabCounts[tab.value]}
                       </span>
                     </button>
                     {settingsPane && (
@@ -3986,14 +3463,14 @@ export function ProjectCanvasView({
                           <button
                             type="button"
                             aria-label={`Configure ${tab.label}`}
-                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                             onClick={() =>
                               useProjectsStore
                                 .getState()
                                 .openProjectSettings(projectId, settingsPane)
                             }
                           >
-                            <Settings className="h-3.5 w-3.5" />
+                            <Settings className="size-3.5" />
                           </button>
                         </TooltipTrigger>
                         <TooltipContent>{`Configure ${tab.label}`}</TooltipContent>
@@ -4012,7 +3489,7 @@ export function ProjectCanvasView({
 
         {/* Canvas View */}
         <div
-          className={`flex-1 pb-16 ${worktreeSections.length === 0 && !searchQuery ? '' : 'pt-5 px-4'}`}
+          className={`flex-1 pb-16 ${worktreeSections.length === 0 && !searchQuery ? '' : 'px-2 pt-2 md:px-4'}`}
         >
           {worktreeSections.length === 0 ? (
             searchQuery ? (
@@ -4033,199 +3510,183 @@ export function ProjectCanvasView({
             )
           ) : (
             <div
-              ref={canvasListRef}
-              data-testid="canvas-worktree-list"
-              className="group/canvas-list flex flex-col gap-1"
+              className={cn(
+                'group/canvas-list flex flex-col',
+                // Keep row columns aligned, but drop a column when no row uses it.
+                '[&:not(:has([data-row-slot=git]:not(:empty)))_[data-row-slot=git]]:hidden',
+                '[&:not(:has([data-row-slot=age]:not(:empty)))_[data-row-slot=age]]:hidden'
+              )}
               onDragOver={handleNativeCanvasDragOver}
               onDrop={handleNativeCanvasDrop}
               onDragEnd={handleNativeCanvasDragEnd}
             >
               {(() => {
-                const renderRow = (section: WorktreeSection) => {
+                let previousServerId: string | null = null
+                let previousStateGroup: string | null = null
+                return worktreeSections.map(section => {
                   const currentIndex = cardIndex++
+                  const rowState =
+                    canvasRowStateById.get(section.worktree.id) ?? 'idle'
+                  const serverId = groupByServer
+                    ? sectionServerId(section)
+                    : null
+                  const stateGroup = rowStateGroupKey(section, rowState)
+                  const serverHeader =
+                    serverId && serverId !== previousServerId ? (
+                      <CanvasServerGroupHeader
+                        key={`server-group-${serverId}`}
+                        serverId={serverId}
+                        label={serverTagName(
+                          projectsById.get(section.worktree.project_id) ??
+                            project
+                        )}
+                        count={serverGroupCounts.get(serverId) ?? 0}
+                        previousServerId={
+                          serverGroupIds[
+                            serverGroupIds.indexOf(serverId) - 1
+                          ] ?? null
+                        }
+                        nextServerId={
+                          serverGroupIds[
+                            serverGroupIds.indexOf(serverId) + 1
+                          ] ?? null
+                        }
+                        showMoveButtons={serverGroupIds.length > 1}
+                        onMove={moveCanvasServerGroup}
+                      />
+                    ) : null
+                  const groupHeader =
+                    stateGroup !== previousStateGroup ? (
+                      <>
+                        {serverHeader}
+                        <ListGroupHeader
+                          key={`group-${stateGroup}`}
+                          label={CANVAS_ROW_STATE_LABELS[rowState]}
+                          count={canvasRowStateCounts.get(stateGroup) ?? 0}
+                        />
+                      </>
+                    ) : null
+                  previousServerId = serverId
+                  previousStateGroup = stateGroup
                   const isReorderDisabled =
-                    canvasDragDisabled ||
+                    !canvasReorderEnabled ||
+                    reorderWorktrees.isPending ||
                     !canManuallyReorderWorktree(section.worktree)
-                  const isRowTarget =
-                    canvasDragState.kind !== 'header' &&
-                    canvasDragState.targetId === section.worktree.id
 
                   if (section.isPending) {
                     return (
+                      <Fragment key={section.worktree.id}>
+                        {groupHeader}
+                        <SortableCanvasWorktreeSection
+                          section={section}
+                          group={stateGroup}
+                          disabled={true}
+                          isDragging={
+                            canvasDragState.draggingId === section.worktree.id
+                          }
+                          closestEdge={
+                            canvasDragState.targetId === section.worktree.id
+                              ? canvasDragState.closestEdge
+                              : null
+                          }
+                          projectId={projectId}
+                        >
+                          <WorktreeSetupCard
+                            ref={el => {
+                              cardRefs.current[currentIndex] = el
+                            }}
+                            worktree={section.worktree}
+                            layout="list"
+                            isSelected={selectedIndex === currentIndex}
+                            onSelect={() =>
+                              handleSelectedIndexChange(currentIndex)
+                            }
+                          />
+                        </SortableCanvasWorktreeSection>
+                      </Fragment>
+                    )
+                  }
+                  return (
+                    <Fragment key={section.worktree.id}>
+                      {groupHeader}
                       <SortableCanvasWorktreeSection
-                        key={section.worktree.id}
                         section={section}
-                        disabled={true}
+                        group={stateGroup}
+                        disabled={isReorderDisabled}
                         isDragging={
                           canvasDragState.draggingId === section.worktree.id
                         }
                         closestEdge={
-                          isRowTarget ? canvasDragState.closestEdge : null
+                          canvasDragState.targetId === section.worktree.id
+                            ? canvasDragState.closestEdge
+                            : null
                         }
                         projectId={projectId}
                       >
-                        <WorktreeSetupCard
+                        <div
                           ref={el => {
                             cardRefs.current[currentIndex] = el
                           }}
-                          worktree={section.worktree}
-                          layout="list"
-                          isSelected={selectedIndex === currentIndex}
-                          onSelect={() =>
-                            handleSelectedIndexChange(currentIndex)
-                          }
-                        />
-                      </SortableCanvasWorktreeSection>
-                    )
-                  }
-                  const planQueue = planQueueByWorktreeId.get(
-                    section.worktree.id
-                  )
-                  return (
-                    <SortableCanvasWorktreeSection
-                      key={section.worktree.id}
-                      section={section}
-                      disabled={isReorderDisabled}
-                      isDragging={
-                        canvasDragState.draggingId === section.worktree.id
-                      }
-                      closestEdge={
-                        isRowTarget ? canvasDragState.closestEdge : null
-                      }
-                      projectId={projectId}
-                      canDropRow={canDropCanvasRow}
-                    >
-                      <div
-                        ref={el => {
-                          cardRefs.current[currentIndex] = el
-                        }}
-                      >
-                        <WorktreeSectionHeader
-                          worktree={section.worktree}
-                          projectId={projectId}
-                          defaultBranch={project.default_branch}
-                          openPRs={openPRs}
-                          cards={section.cards}
-                          showDetails={true}
-                          compact={isMobile}
-                          isSelected={selectedIndex === currentIndex}
-                          rowIndex={currentIndex}
-                          onRowClick={handleSectionRowClick}
-                          onDiffClick={setCanvasDiffRequest}
-                          onSetLabels={
-                            showWorktreeLabelContextMenu
-                              ? openWorktreeLabelModal
-                              : undefined
-                          }
-                          worktreeGroups={worktreeGroups}
-                          onMoveToGroup={
-                            showWorktreeLabelContextMenu
-                              ? handleMoveWorktreeToGroup
-                              : undefined
-                          }
-                          onResolveConflicts={handleCanvasResolveConflicts}
-                          disableTextSelection={disableWorktreeTextSelection}
-                          planQueue={planQueue}
-                          markDefinitions={markDefinitions}
-                        />
-                        {activeFilterTab === 'auto_fix' && (
-                          <MrRobotProgress
-                            row={
-                              robotRows.find(
-                                row => row.worktree.id === section.worktree.id
-                              ) ?? section
-                            }
-                            onOpen={(worktree, card) => {
-                              if (card)
-                                useChatStore
-                                  .getState()
-                                  .setActiveSession(
-                                    worktree.id,
-                                    card.session.id
-                                  )
-                              openWorktreeModal(worktree.id, worktree.path)
-                            }}
-                          />
-                        )}
-                        {planQueue && (
-                          <PlanQueueProgress
+                        >
+                          <CanvasWorktreeRow
                             worktree={section.worktree}
-                            summary={planQueue}
+                            projectId={section.worktree.project_id}
+                            defaultBranch={
+                              (
+                                projectsById.get(section.worktree.project_id) ??
+                                project
+                              ).default_branch
+                            }
+                            serverProject={
+                              showServerBadges && !groupByServer
+                                ? projectsById.get(section.worktree.project_id)
+                                : undefined
+                            }
+                            openPRs={openPRs}
+                            cards={section.cards}
+                            deletedSessionActivityAt={
+                              section.deletedSessionActivityAt
+                            }
                             compact={isMobile}
+                            isSelected={selectedIndex === currentIndex}
+                            rowIndex={currentIndex}
+                            onRowClick={handleSectionRowClick}
+                            onSelect={handleSelectedIndexChange}
+                            onDiffClick={setCanvasDiffRequest}
+                            onSetLabels={
+                              showWorktreeLabelContextMenu
+                                ? openWorktreeLabelModal
+                                : undefined
+                            }
+                            onNewWorktreeFromBranch={
+                              showWorktreeLabelContextMenu
+                                ? newWorktreeFromBranch
+                                : undefined
+                            }
+                            onResolveConflicts={handleCanvasResolveConflicts}
+                            disableTextSelection={disableWorktreeTextSelection}
                           />
-                        )}
-                      </div>
-                    </SortableCanvasWorktreeSection>
-                  )
-                }
-
-                // Grouped mode: user groups replace the row-state headers.
-                if (groupedList) {
-                  return groupedList.items.map(item => {
-                    if (item.kind === 'row') {
-                      return renderRow(item.section)
-                    }
-                    const memberStates = item.memberIds.map(id =>
-                      canvasRowStateById.get(id)
-                    )
-                    const headerDomId = item.group?.id ?? UNGROUPED_GROUP_ID
-                    const isHeaderTarget =
-                      canvasDragState.draggingId !== null &&
-                      canvasDragState.kind === 'header' &&
-                      canvasDragState.groupId === headerDomId
-                    return (
-                      <CanvasWorktreeGroupHeader
-                        key={`group-${item.collapseKey}`}
-                        projectId={projectId}
-                        groupId={item.group?.id ?? null}
-                        name={item.group?.name ?? 'Ungrouped'}
-                        collapseKey={item.collapseKey}
-                        isCollapsed={item.isCollapsed}
-                        count={item.memberIds.length}
-                        status={
-                          memberStates.includes('waiting')
-                            ? 'waiting'
-                            : memberStates.includes('running')
-                              ? 'running'
-                              : null
-                        }
-                        compact={isMobile}
-                        dragDisabled={canvasDragDisabled}
-                        canDropOnHeader={canDropOnCanvasHeader}
-                        highlight={
-                          isHeaderTarget
-                            ? canvasDragState.draggingKind === 'worktree'
-                              ? 'combine'
-                              : canvasDragState.closestEdge
-                            : null
-                        }
-                        isDragging={
-                          canvasDragState.draggingKind === 'group' &&
-                          canvasDragState.draggingId === headerDomId
-                        }
-                      />
-                    )
-                  })
-                }
-
-                let previousRowState: CanvasRowState | null = null
-                return worktreeSections.map(section => {
-                  const rowState =
-                    canvasRowStateById.get(section.worktree.id) ?? 'idle'
-                  const groupHeader =
-                    rowState !== previousRowState ? (
-                      <div
-                        key={`group-${rowState}`}
-                        className="px-3 pt-3 pb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground first:pt-0"
-                      >
-                        {CANVAS_ROW_STATE_LABELS[rowState]}
-                      </div>
-                    ) : null
-                  previousRowState = rowState
-                  return (
-                    <Fragment key={section.worktree.id}>
-                      {groupHeader}
-                      {renderRow(section)}
+                          {activeFilterTab === 'auto_fix' && (
+                            <MrRobotProgress
+                              row={
+                                robotRows.find(
+                                  row => row.worktree.id === section.worktree.id
+                                ) ?? section
+                              }
+                              onOpen={(worktree, card) => {
+                                if (card)
+                                  useChatStore
+                                    .getState()
+                                    .setActiveSession(
+                                      worktree.id,
+                                      card.session.id
+                                    )
+                                openWorktreeModal(worktree.id, worktree.path)
+                              }}
+                            />
+                          )}
+                        </div>
+                      </SortableCanvasWorktreeSection>
                     </Fragment>
                   )
                 })
@@ -4235,24 +3696,75 @@ export function ProjectCanvasView({
         </div>
       </div>
 
-      {/* Worktree mark picker */}
+      {/* Worktree Label Modal */}
       <LabelModal
-        key={worktreeLabelTargetId ?? 'wt-label'}
-        {...worktreeLabelModalProps}
+        key={worktreeLabelTarget?.worktreeId ?? 'wt-label'}
+        isOpen={worktreeLabelModalOpen}
+        onClose={() => {
+          setWorktreeLabelModalOpen(false)
+          setWorktreeLabelTarget(null)
+        }}
+        sessionId={null}
+        currentLabel={null}
+        currentLabels={worktreeLabelTarget?.currentLabels ?? []}
+        mode="multi"
+        onApplyLabels={handleWorktreeLabelApply}
+        onColorChange={handleLabelColorChange}
         onPinnedChange={handleLabelPinnedChange}
+        onDeleteLabel={handleDeleteLabelRequest}
         extraLabels={allWorktreeLabels}
       />
 
+      <AlertDialog
+        open={!!labelDeleteTarget}
+        onOpenChange={open => {
+          if (!open) setLabelDeleteTarget(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete label?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Deleting <strong>{labelDeleteTarget?.label.name}</strong> will
+              remove it from the label list
+              {labelDeleteTarget?.assignedCount
+                ? ` and from ${labelDeleteTarget.assignedCount} worktree${
+                    labelDeleteTarget.assignedCount === 1 ? '' : 's'
+                  }`
+                : ''}
+              . This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleConfirmDeleteLabel}
+            >
+              Delete label
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Session Chat Modal */}
-      <SessionChatModal
-        worktreeId={selectedWorktreeModal?.worktreeId ?? ''}
-        worktreePath={selectedWorktreeModal?.worktreePath ?? ''}
-        worktree={selectedModalWorktree}
-        project={project ?? null}
-        isOpen={!!selectedWorktreeModal && !!selectedModalWorktree && !!project}
-        onClose={handleCloseSessionModal}
-        onRequestCloseWorktree={handleRequestCloseModalWorktree}
-      />
+      {sessionModalMounted && (
+        <Suspense fallback={null}>
+          <SessionChatModal
+            worktreeId={selectedWorktreeModal?.worktreeId ?? ''}
+            worktreePath={selectedWorktreeModal?.worktreePath ?? ''}
+            worktree={selectedModalWorktree}
+            project={
+              (selectedModalWorktree &&
+                projectsById.get(selectedModalWorktree.project_id)) ??
+              project
+            }
+            isOpen={sessionModalOpen}
+            onClose={handleCloseSessionModal}
+            onRequestCloseWorktree={handleRequestCloseModalWorktree}
+          />
+        </Suspense>
+      )}
 
       {/* Git Diff Modal (CMD+G on canvas) */}
       <Suspense fallback={null}>
@@ -4314,7 +3826,7 @@ function EmptyDashboardTabs({
   projectPath: string | null
 }) {
   const shortcut = formatShortcutDisplay(DEFAULT_KEYBINDINGS.new_worktree)
-  const { data: jeanConfig } = useJeanConfig(projectPath)
+  const { data: jeanConfig } = useJeanConfig(projectPath, projectId)
   const { openProjectSettings } = useProjectsStore.getState()
 
   return (
@@ -4333,12 +3845,9 @@ function EmptyDashboardTabs({
         >
           <Plus className="h-4 w-4" />
           Start Building
-          <kbd
-            data-mod-hint
-            className="pointer-events-none ml-1 inline-flex h-5 items-center rounded border bg-muted px-1.5 font-mono text-2xs font-medium text-muted-foreground"
-          >
+          <Kbd modHint className="ml-1">
             {shortcut}
-          </kbd>
+          </Kbd>
         </Button>
         {!jeanConfig && (
           <button

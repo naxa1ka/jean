@@ -1,15 +1,22 @@
 import { useState, useCallback } from 'react'
-import { Wand2, Loader2, X } from '@/components/icons/reicon'
+import { Copy, Wand2, Loader2, X } from '@/components/icons/reicon'
 import { invokeForOptionalServer } from '@/lib/transport'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
+  PREVIEW_DIALOG_BODY_CLASS,
+  PREVIEW_DIALOG_CONTENT_CLASS,
+  PREVIEW_DIALOG_FOOTER_BUTTON_CLASS,
+  PREVIEW_DIALOG_FOOTER_CLASS,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Markdown } from '@/components/ui/markdown'
+import { MessageThreadContextMenu } from './message-thread-context-menu'
 import { cn } from '@/lib/utils'
+import { copyToClipboard } from '@/lib/clipboard'
+import { toast } from 'sonner'
 import type { PendingSkill } from '@/types/chat'
 import {
   Tooltip,
@@ -135,16 +142,27 @@ export function SkillBadge({
       </div>
 
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-fit sm:max-h-[85vh] sm:!rounded-lg sm:p-4 bg-background/95">
-          <DialogTitle className="text-sm font-medium flex items-center gap-2">
-            <Wand2 className="size-4 text-info" />
-            Skill: {skill.name}
-          </DialogTitle>
+        <DialogContent className={PREVIEW_DIALOG_CONTENT_CLASS}>
+          <div className="shrink-0 min-w-0 border-b px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-3 pr-14 sm:border-b-0 sm:p-0 sm:pr-10">
+            <DialogTitle className="flex min-w-0 items-center gap-2 text-sm font-medium">
+              <Wand2 className="size-4 shrink-0 text-info" />
+              <span className="truncate">Skill: {skill.name}</span>
+            </DialogTitle>
+            <p className="mt-1 text-xs text-muted-foreground truncate">
+              {skill.path}
+            </p>
+          </div>
           <DialogDescription className="sr-only">
             Preview of the skill definition for slash command {skill.name}.
           </DialogDescription>
-          <p className="text-xs text-muted-foreground truncate">{skill.path}</p>
-          <ScrollArea className="h-[calc(85vh-6rem)] mt-2">
+          <ScrollArea
+            className={cn(
+              PREVIEW_DIALOG_BODY_CLASS,
+              content
+                ? 'sm:h-[calc(85vh-10rem)]'
+                : 'pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:h-[calc(85vh-6rem)]'
+            )}
+          >
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -155,10 +173,32 @@ export function SkillBadge({
               </div>
             ) : (
               <div className="p-3">
-                <Markdown className="text-sm">{content ?? ''}</Markdown>
+                <MessageThreadContextMenu
+                  messageText={content ?? ''}
+                  copyMessageLabel="Copy file"
+                >
+                  <div>
+                    <Markdown className="text-sm">{content ?? ''}</Markdown>
+                  </div>
+                </MessageThreadContextMenu>
               </div>
             )}
           </ScrollArea>
+          {content && (
+            <div className={PREVIEW_DIALOG_FOOTER_CLASS}>
+              <button
+                type="button"
+                onClick={() => {
+                  copyToClipboard(content)
+                  toast.success('Copied to clipboard')
+                }}
+                className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </>

@@ -57,7 +57,7 @@ export function FeatureTourDialog() {
       onOpenChange={open => !open && handleClose()}
     >
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] w-[calc(100%-1.5rem)] gap-3 overflow-y-auto p-4 sm:max-w-md sm:gap-4 sm:p-5"
+        className="w-[calc(100%-1.5rem)] gap-3 overflow-y-auto p-4 sm:max-w-md sm:gap-4 sm:p-5"
         showCloseButton
       >
         <div className="flex justify-center gap-1.5" aria-label="Tour progress">
@@ -90,7 +90,7 @@ export function FeatureTourDialog() {
                   Use the Magic Menu often
                 </span>
                 {showShortcut && (
-                  <Kbd className="h-6 shrink-0 px-2 text-xs font-medium">
+                  <Kbd className="shrink-0">
                     {formatShortcutDisplay('mod+m')}
                   </Kbd>
                 )}
@@ -155,7 +155,7 @@ export function FeatureTourDialog() {
             onClick={() => (page === 0 ? setPage(1) : handleClose())}
           >
             {page === 0 ? 'Next' : 'Got it'}
-            {showShortcut && <Kbd className="ml-2 h-4 px-1 text-2xs">↵</Kbd>}
+            {showShortcut && <Kbd className="ml-2">↵</Kbd>}
           </Button>
         </div>
       </DialogContent>

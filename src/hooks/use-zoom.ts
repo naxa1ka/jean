@@ -5,8 +5,17 @@ import { ZOOM_LEVEL_DEFAULT, zoomLevelTicks } from '@/types/preferences'
 import { isClientMacOS } from '@/lib/platform'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useClientZoom } from '@/lib/client-zoom'
+import { onDisplayScaleChanged, setWindowZoom } from '@/lib/native-window'
 
 const tickValues = zoomLevelTicks.map(t => t.value)
+
+/** Gap from the window edge to the title bar actions at 100% zoom (CSS px). */
+const MAC_TITLEBAR_ACTION_LEFT_INSET = 68
+/**
+ * Center of the title bar icons from the window top (CSS px): the h-8 bar
+ * centers the actions, and their 4px top padding moves the icons down 2px.
+ */
+const MAC_TITLEBAR_ICON_CENTER = 18
 
 function findNearestTickIndex(zoom: number): number {
   let closest = 0
@@ -27,9 +36,10 @@ function findNearestTickIndex(zoom: number): number {
 async function applyZoom(scaleFactor: number) {
   const root = document.documentElement
   root.style.setProperty('--app-zoom', String(scaleFactor))
+  // Fallback when the traffic lights cannot move (they stay at 68pt).
   root.style.setProperty(
     '--mac-titlebar-action-left-inset',
-    `${68 / scaleFactor}px`
+    `${MAC_TITLEBAR_ACTION_LEFT_INSET / scaleFactor}px`
   )
   root.style.setProperty(
     '--mac-titlebar-action-top-inset',
@@ -46,10 +56,40 @@ async function applyZoom(scaleFactor: number) {
   }
 
   try {
-    const { getCurrentWebview } = await import('@tauri-apps/api/webview')
-    await getCurrentWebview().setZoom(scaleFactor)
+    await setWindowZoom(scaleFactor)
   } catch (error) {
     console.error('Failed to set zoom:', error)
+  }
+
+  if (isClientMacOS) await moveTrafficLights(scaleFactor)
+}
+
+/**
+ * Move the native macOS traffic lights with the zoom and center them on the
+ * title bar icons. AppKit buttons keep their size, so only their position
+ * scales; the action inset follows them.
+ */
+async function moveTrafficLights(scaleFactor: number) {
+  try {
+    const { nativeInvoke: invoke } = await import('@/lib/native-bridge')
+    const span = await invoke<number | null>('set_traffic_light_zoom', {
+      zoom: scaleFactor,
+      centerY: MAC_TITLEBAR_ICON_CENTER * scaleFactor,
+    })
+    const root = document.documentElement
+    // A newer zoom change already ran; do not write a stale inset.
+    if (
+      span == null ||
+      root.style.getPropertyValue('--app-zoom') !== String(scaleFactor)
+    ) {
+      return
+    }
+    const leftInset =
+      MAC_TITLEBAR_ACTION_LEFT_INSET + span * (1 / scaleFactor - 1)
+    root.style.setProperty('--mac-titlebar-action-left-inset', `${leftInset}px`)
+    root.style.setProperty('--mac-titlebar-action-top-inset', '4px')
+  } catch (error) {
+    console.error('Failed to move traffic lights:', error)
   }
 }
 
@@ -122,12 +162,7 @@ export function useZoom() {
 
     void (async () => {
       try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window')
-        if (cancelled) return
-
-        unlisten = await getCurrentWindow().onScaleChanged(event => {
-          const displayScale = event.payload.scaleFactor
-
+        const stop = await onDisplayScaleChanged(displayScale => {
           // 100% zoom does not need a bounce refresh; calling setZoom(1) on
           // every scale change is what made the UI jump continuously.
           if (cancelled || isDefaultZoom(scaleFactor)) {
@@ -154,14 +189,10 @@ export function useZoom() {
 
           void (async () => {
             try {
-              const { getCurrentWebview } =
-                await import('@tauri-apps/api/webview')
-              if (cancelled) return
-              const webview = getCurrentWebview()
               // Bounce through 1 so WKWebView rebuilds its layer at the new DPR.
-              await webview.setZoom(1)
+              await setWindowZoom(1)
               if (cancelled) return
-              await webview.setZoom(scaleFactor)
+              await setWindowZoom(scaleFactor)
             } catch (error) {
               console.error(
                 'Failed to re-apply zoom after display scale change:',
@@ -178,6 +209,8 @@ export function useZoom() {
             }
           })()
         })
+        if (cancelled) stop()
+        else unlisten = stop
       } catch (error) {
         console.error('Failed to listen for display scale changes:', error)
       }

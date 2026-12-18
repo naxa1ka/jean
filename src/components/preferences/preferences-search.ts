@@ -132,6 +132,31 @@ const paneEntries: PreferenceSearchEntry[] = [
     anchorId: 'pref-pane-muse',
   },
   {
+    id: 'pane-kiro',
+    pane: 'kiro',
+    paneTitle: 'Kiro',
+    type: 'pane',
+    title: 'Kiro Settings',
+    keywords: ['kiro', 'kiro cli', 'acp', 'kiro model', 'beta'],
+    anchorId: 'pref-pane-kiro',
+  },
+  {
+    id: 'pane-copilot',
+    pane: 'copilot',
+    paneTitle: 'Copilot',
+    type: 'pane',
+    title: 'Copilot Settings',
+    keywords: [
+      'copilot',
+      'github copilot',
+      'copilot cli',
+      'acp',
+      'copilot model',
+      'beta',
+    ],
+    anchorId: 'pref-pane-copilot',
+  },
+  {
     id: 'pane-github',
     pane: 'github',
     paneTitle: 'Git Provider',
@@ -147,6 +172,11 @@ const paneEntries: PreferenceSearchEntry[] = [
       'gitlab cli',
       'glab',
       'gitlab login',
+      'gitea',
+      'gitea cli',
+      'tea',
+      'forgejo',
+      'codeberg',
     ],
     anchorId: 'pref-pane-github',
   },
@@ -219,7 +249,7 @@ const paneEntries: PreferenceSearchEntry[] = [
     paneTitle: 'Integrations',
     type: 'pane',
     title: 'Integrations',
-    keywords: ['linear', 'api key'],
+    keywords: ['linear', 'plane', 'api key'],
     anchorId: 'pref-pane-integrations',
   },
   {
@@ -237,22 +267,6 @@ const paneEntries: PreferenceSearchEntry[] = [
       'tools',
     ],
     anchorId: 'pref-pane-opinionated',
-  },
-  {
-    id: 'pane-marks',
-    pane: 'marks',
-    paneTitle: 'Marks',
-    type: 'pane',
-    title: 'Marks',
-    keywords: [
-      'labels',
-      'tags',
-      'review later',
-      'needs testing',
-      'bell',
-      'tracked',
-    ],
-    anchorId: 'pref-pane-marks',
   },
   {
     id: 'pane-web-access',
@@ -492,8 +506,8 @@ const sectionEntries: PreferenceSearchEntry[] = [
     paneTitle: 'Command Code',
     type: 'section',
     title: 'Command Code Runs',
-    sectionTitle: 'Runs',
-    keywords: ['max agent turns', 'command code turns', 'cmd turns'],
+    sectionTitle: 'Command Code',
+    keywords: ['max agent turns', 'turn budget', 'cmd max turns'],
     anchorId: 'pref-commandcode-section-runs',
     fallbackAnchorId: 'pref-pane-commandcode',
   },
@@ -633,6 +647,24 @@ const sectionEntries: PreferenceSearchEntry[] = [
     fallbackAnchorId: 'pref-pane-github',
   },
   {
+    id: 'gitea-cli',
+    pane: 'github',
+    paneTitle: 'Git Provider',
+    type: 'section',
+    title: 'Gitea CLI',
+    sectionTitle: 'Gitea CLI',
+    keywords: [
+      'install tea',
+      'gitea login',
+      'tea version',
+      'tea source',
+      'forgejo',
+      'codeberg',
+    ],
+    anchorId: 'pref-gitea-section-cli',
+    fallbackAnchorId: 'pref-pane-github',
+  },
+  {
     id: 'general-defaults',
     pane: 'general',
     paneTitle: 'General',
@@ -682,11 +714,6 @@ const sectionEntries: PreferenceSearchEntry[] = [
       'mention badge',
       'spellcheck',
       'spell check',
-      'skip close confirmation',
-      'skip confirmation',
-      'bypass modifier',
-      'shift close',
-      'close session',
     ],
     anchorId: 'pref-general-section-chat',
     fallbackAnchorId: 'pref-pane-general',
@@ -714,13 +741,7 @@ const sectionEntries: PreferenceSearchEntry[] = [
     type: 'section',
     title: 'Worktrees',
     sectionTitle: 'General',
-    keywords: [
-      'auto-pull base branch',
-      'archived worktrees',
-      'auto-delete archived worktrees',
-      'archive retention',
-      'restore worktree',
-    ],
+    keywords: ['auto-pull base branch'],
     anchorId: 'pref-general-section-worktrees',
     fallbackAnchorId: 'pref-pane-general',
   },
@@ -783,17 +804,6 @@ const sectionEntries: PreferenceSearchEntry[] = [
       'wsl distribution',
     ],
     anchorId: 'pref-general-section-advanced',
-    fallbackAnchorId: 'pref-pane-general',
-  },
-  {
-    id: 'general-experimental',
-    pane: 'general',
-    paneTitle: 'General',
-    type: 'section',
-    title: 'Experimental',
-    sectionTitle: 'General',
-    keywords: ['experimental', 'beta', 'preview'],
-    anchorId: 'pref-general-section-experimental',
     fallbackAnchorId: 'pref-pane-general',
   },
   {
@@ -1035,6 +1045,17 @@ const sectionEntries: PreferenceSearchEntry[] = [
     fallbackAnchorId: 'pref-pane-integrations',
   },
   {
+    id: 'integrations-plane',
+    pane: 'integrations',
+    paneTitle: 'Integrations',
+    type: 'section',
+    title: 'Plane',
+    sectionTitle: 'Integrations',
+    keywords: ['plane api key', 'plane workspace', 'work items', 'self-hosted'],
+    anchorId: 'pref-integrations-section-plane',
+    fallbackAnchorId: 'pref-pane-integrations',
+  },
+  {
     id: 'integrations-sentry',
     pane: 'integrations',
     paneTitle: 'Integrations',
@@ -1158,8 +1179,12 @@ const getVisibleSectionEntries = (includeNativeOnlySections: boolean) =>
     return true
   })
 
-const keybindingEntries: PreferenceSearchEntry[] = KEYBINDING_DEFINITIONS.map(
-  def => ({
+const keybindingEntries = (
+  includeNativeOnly: boolean
+): PreferenceSearchEntry[] =>
+  KEYBINDING_DEFINITIONS.filter(
+    def => includeNativeOnly || !def.nativeOnly
+  ).map(def => ({
     id: `keybinding-${def.action}`,
     pane: 'keybindings',
     paneTitle: 'Keybindings',
@@ -1171,8 +1196,7 @@ const keybindingEntries: PreferenceSearchEntry[] = KEYBINDING_DEFINITIONS.map(
     anchorId: getKeybindingRowId(def.action),
     fallbackAnchorId: 'pref-pane-keybindings',
     keybindingAction: def.action,
-  })
-)
+  }))
 
 const magicPromptDefinitions: {
   key: keyof MagicPrompts
@@ -1341,7 +1365,7 @@ const fuseOptions = {
 const buildPreferenceSearchEntries = (includeNativeSections: boolean) => [
   ...paneEntries,
   ...getVisibleSectionEntries(includeNativeSections),
-  ...keybindingEntries,
+  ...keybindingEntries(includeNativeSections),
   ...magicPromptEntries,
 ]
 

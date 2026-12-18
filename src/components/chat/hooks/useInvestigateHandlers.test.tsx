@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { useChatStore } from '@/store/chat-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import { useUIStore } from '@/store/ui-store'
-import { invoke } from '@/lib/transport'
+import { invoke, invokeForServer } from '@/lib/transport'
 import { defaultPreferences, type AppPreferences } from '@/types/preferences'
 import type {
   EffortLevel,
@@ -19,6 +19,7 @@ import { useInvestigateHandlers } from './useInvestigateHandlers'
 
 vi.mock('@/lib/transport', () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
+  invokeForServer: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('sonner', () => ({
@@ -162,6 +163,74 @@ describe('useInvestigateHandlers', () => {
       )
     }
   )
+
+  it.each([
+    ['issue', 'list_loaded_issue_contexts'],
+    ['pr', 'list_loaded_pr_contexts'],
+  ] as const)(
+    'investigates each loaded %s in its own new session when separate',
+    async (type, command) => {
+      vi.mocked(invoke).mockImplementation(async name =>
+        name === command
+          ? ([{ number: 7 }, { number: 9 }] as never)
+          : (undefined as never)
+      )
+      const { result, sendMessage } = renderHandlers()
+
+      await act(async () => {
+        await result.current.handleInvestigate(type, undefined, {
+          separate: true,
+        })
+      })
+
+      expect(invoke).toHaveBeenCalledWith('attach_loaded_context_to_session', {
+        sessionId: 'comment-session-1',
+        kind: type,
+        number: 7,
+        projectPath: '/tmp/worktree',
+      })
+      expect(invoke).toHaveBeenCalledWith('attach_loaded_context_to_session', {
+        sessionId: 'comment-session-2',
+        kind: type,
+        number: 9,
+        projectPath: '/tmp/worktree',
+      })
+      const sent = vi
+        .mocked(sendMessage.mutate)
+        .mock.calls.map(
+          ([args]) => args as { sessionId: string; message: string }
+        )
+      expect(sent.map(args => args.sessionId)).toEqual([
+        'comment-session-1',
+        'comment-session-2',
+      ])
+      expect(sent[0]?.message).toContain('#7')
+      expect(sent[0]?.message).not.toContain('#9')
+      expect(sent[1]?.message).toContain('#9')
+      expect(sent[1]?.message).not.toContain('#7')
+    }
+  )
+
+  it('keeps one combined investigation in the active session for a single loaded issue', async () => {
+    vi.mocked(invoke).mockImplementation(async name =>
+      name === 'list_loaded_issue_contexts'
+        ? ([{ number: 7 }] as never)
+        : (undefined as never)
+    )
+    const { result, sendMessage, createSession } = renderHandlers()
+
+    await act(async () => {
+      await result.current.handleInvestigate('issue', undefined, {
+        separate: true,
+      })
+    })
+
+    expect(createSession.mutateAsync).not.toHaveBeenCalled()
+    expect(sendMessage.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'base-session' }),
+      expect.any(Object)
+    )
+  })
 
   it('writes the rendered investigate prompt into a running native CLI pty', async () => {
     useUIStore.getState().setSessionPrimarySurface('base-session', 'terminal')
@@ -399,6 +468,86 @@ describe('useInvestigateHandlers', () => {
       expect.any(Object)
     )
     expect(useChatStore.getState().effortLevels['wf-session-1']).toBe('medium')
+  })
+
+  it('finds a workflow run project on the active worktree server', async () => {
+    vi.mocked(invokeForServer).mockImplementation(async (serverId, command) =>
+      serverId === 'srv' && command === 'list_projects'
+        ? ([{ id: 'project-1', name: 'demo', path: '/tmp/demo' }] as never)
+        : (undefined as never)
+    )
+    vi.mocked(invoke).mockImplementation(async (command, args) =>
+      command === 'list_worktrees' && args?.projectId === 'srv:project-1'
+        ? ([
+            {
+              id: 'srv:worktree-2',
+              path: '/tmp/worktree-2',
+              branch: 'main',
+              status: 'ready',
+              project_id: 'srv:project-1',
+            },
+          ] as never)
+        : (undefined as never)
+    )
+    const createSession = {
+      mutate: vi.fn(),
+      mutateAsync: vi.fn(async () => makeSession('wf-session-1')),
+    }
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+
+    const { result } = renderHook(
+      () =>
+        useInvestigateHandlers({
+          activeSessionId: 'base-session',
+          activeWorktreeId: 'srv:worktree-1',
+          activeWorktreePath: '/tmp/worktree',
+          inputRef: ref({ focus: vi.fn() } as unknown as HTMLTextAreaElement),
+          preferences: defaultPreferences,
+          defaultBackend: 'claude',
+          selectedModelRef: ref('sonnet'),
+          selectedThinkingLevelRef: ref('think' as ThinkingLevel),
+          selectedEffortLevelRef: ref('high' as EffortLevel),
+          executionModeRef: ref('plan' as ExecutionMode),
+          mcpServersDataRef: ref([] as McpServerInfo[]),
+          enabledMcpServersRef: ref([]),
+          activeWorktreeIdRef: ref('srv:worktree-1'),
+          activeWorktreePathRef: ref('/tmp/worktree'),
+          sendMessage: { mutate: vi.fn() },
+          setSessionProvider: { mutate: vi.fn() },
+          setSessionBackend: { mutate: vi.fn() },
+          setSessionModel: { mutate: vi.fn() },
+          createSession,
+          resolveCustomProfile: () => ({
+            model: 'sonnet',
+            customProfileName: undefined,
+          }),
+          cliVersion: null,
+          worktreeProjectId: 'srv:project-1',
+        }),
+      { wrapper }
+    )
+
+    await act(async () => {
+      await result.current.handleInvestigateWorkflowRun({
+        workflowName: 'CI',
+        runUrl: 'https://github.com/org/repo/actions/runs/123',
+        runId: '123',
+        branch: 'main',
+        displayTitle: 'CI failed',
+        projectPath: '/tmp/demo',
+      })
+    })
+
+    expect(invoke).not.toHaveBeenCalledWith('list_projects')
+    expect(createSession.mutate).toHaveBeenCalledWith(
+      { worktreeId: 'srv:worktree-2', worktreePath: '/tmp/worktree-2' },
+      expect.any(Object)
+    )
   })
 
   it('uses magic prompt effort for Antigravity Sentry investigation and drops thinking levels', async () => {

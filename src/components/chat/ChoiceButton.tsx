@@ -40,7 +40,7 @@ export function ChoiceButton({
         <span className="flex items-center gap-2 text-sm font-medium leading-none">
           {title}
           {badge && (
-            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-2xs font-medium text-primary">
+            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-2xs font-medium text-foreground">
               {badge}
             </span>
           )}
@@ -49,7 +49,7 @@ export function ChoiceButton({
           {subtitle}
         </span>
       </span>
-      {shortcut && <Kbd className="shrink-0 text-2xs">{shortcut}</Kbd>}
+      {shortcut && <Kbd className="shrink-0">{shortcut}</Kbd>}
     </button>
   )
 }

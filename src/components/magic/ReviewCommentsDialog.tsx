@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from 'react'
 import { invoke } from '@/lib/transport'
+import { toast } from 'sonner'
+import { openMagicPromptInTerminal } from '@/lib/magic-prompt-session'
 import {
   Loader2,
   MessageSquare,
@@ -26,6 +28,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  MOBILE_FULLSCREEN_SAFE_AREA_CLASS,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -34,12 +37,15 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
-import { useProjects, useWorktrees } from '@/services/projects'
-import { usePreferences } from '@/services/preferences'
+import { useProjects, useWorktree } from '@/services/projects'
+import { useMagicPreferences } from '@/services/magic'
+import { useCreateSession, useSendMessage } from '@/services/chat'
+import { resolveMcpConfigForSend } from '@/services/mcp'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import {
   DEFAULT_MAGIC_PROMPT_MODELS,
   DEFAULT_MAGIC_PROMPT_MODES,
+  DEFAULT_PARALLEL_EXECUTION_PROMPT,
   DEFAULT_REVIEW_COMMENTS_PROMPT,
   resolveMagicPromptBackend,
   resolveMagicPromptProvider,
@@ -48,6 +54,7 @@ import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import { DesktopBackendModelPicker } from '@/components/chat/toolbar/DesktopBackendModelPicker'
 import type { InvestigateOverride } from '@/components/chat/hooks/useMagicCommands'
 import { Markdown } from '@/components/ui/markdown'
+import { MessageThreadContextMenu } from '@/components/chat/message-thread-context-menu'
 import { cn } from '@/lib/utils'
 import type {
   GitHubReviewComment,
@@ -258,18 +265,85 @@ function ReviewStateBadge({ state }: { state: string }) {
   )
 }
 
+function TabButton({
+  active,
+  icon,
+  label,
+  count,
+  onClick,
+}: {
+  active: boolean
+  icon: ReactNode
+  label: string
+  count: number
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        'flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer',
+        active
+          ? 'bg-background text-foreground shadow-sm'
+          : 'text-muted-foreground hover:text-foreground'
+      )}
+    >
+      {icon}
+      <span className="truncate">{label}</span>
+      <span
+        className={cn(
+          'rounded-full px-1.5 text-2xs tabular-nums',
+          active ? 'bg-muted text-foreground' : 'bg-background/60'
+        )}
+      >
+        {count}
+      </span>
+    </button>
+  )
+}
+
+function EmptyState({
+  icon,
+  title,
+  description,
+  children,
+}: {
+  icon: ReactNode
+  title: string
+  description: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 rounded-md border border-dashed px-6 py-12 text-center">
+      <div className="mb-2 flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        {icon}
+      </div>
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="max-w-xs text-xs text-muted-foreground">{description}</p>
+      {children}
+    </div>
+  )
+}
+
 export function ReviewCommentsDialog() {
   const { reviewCommentsModalOpen, setReviewCommentsModalOpen } = useUIStore()
-  const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
-  const { data: worktrees } = useWorktrees(selectedProjectId)
   const selectedWorktreeId = useProjectsStore(state => state.selectedWorktreeId)
   const serverId = selectedWorktreeId
     ? parseServerResourceKey(selectedWorktreeId)?.serverId
     : undefined
-  const { data: preferences } = usePreferences(serverId)
+  const preferences = useMagicPreferences(
+    { worktreeId: selectedWorktreeId },
+    serverId
+  )
   const { data: projects } = useProjects()
   const { installedBackends } = useInstalledBackends({ serverId })
-  const worktree = worktrees?.find(w => w.id === selectedWorktreeId) ?? null
+  const createSession = useCreateSession()
+  const sendMessage = useSendMessage()
+  // The worktree's own query: the canvas can list worktrees of other servers.
+  const { data: worktree = null } = useWorktree(selectedWorktreeId)
   const project = projects?.find(p => p.id === worktree?.project_id)
 
   const prNumber = worktree?.pr_number
@@ -328,10 +402,12 @@ export function ReviewCommentsDialog() {
     try {
       const [inlineResult, prDetail] = await Promise.all([
         invoke<GitHubReviewComment[]>('get_pr_review_comments', {
+          worktreeId: worktree?.id,
           projectPath: worktreePath,
           prNumber,
         }),
         invoke<GitHubPullRequestDetail>('get_github_pr', {
+          worktreeId: worktree?.id,
           projectPath: worktreePath,
           prNumber,
         }),
@@ -382,7 +458,7 @@ export function ReviewCommentsDialog() {
       setError(String(err))
       setPhase('select')
     }
-  }, [worktreePath, prNumber, resetTransientState])
+  }, [worktree?.id, worktreePath, prNumber, resetTransientState])
 
   // Fetch when modal opens
   useEffect(() => {
@@ -593,6 +669,110 @@ export function ReviewCommentsDialog() {
       ? settingsProvider
       : null
 
+  const startSessionsInBackground = useCallback(
+    async (
+      worktreeId: string,
+      worktreePath: string,
+      prompts: string[],
+      executionMode: 'plan' | 'build' | 'yolo'
+    ) => {
+      const backend = pickerBackend
+      const model = pickerModel
+      const provider = pickerProvider
+      let started = 0
+
+      // Sequential on purpose: parallel createSession calls race (see
+      // sendPromptsInNewSessions in useInvestigateHandlers).
+      for (const prompt of prompts.filter(p => p.trim().length > 0)) {
+        try {
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop -- sessions must be created in order
+          const terminalSession = await openMagicPromptInTerminal({
+            newSessionKind: preferences?.default_new_session_kind,
+            worktreeId,
+            worktreePath,
+            name: 'Investigate',
+            prompt,
+            promptBackend: backend,
+            executionMode,
+          })
+          if (terminalSession) {
+            started++
+            continue
+          }
+
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop -- sessions must be created in order
+          const session = await createSession.mutateAsync({
+            worktreeId,
+            worktreePath,
+          })
+          const store = useChatStore.getState()
+          store.registerWorktreePath(worktreeId, worktreePath)
+          store.setSelectedBackend(session.id, backend)
+          store.setSelectedModel(session.id, model)
+          store.setSelectedProvider(session.id, provider)
+          store.setExecutionMode(session.id, executionMode)
+          store.setExecutingMode(session.id, executionMode)
+          store.setLastSentMessage(session.id, prompt)
+          store.setError(session.id, null)
+
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop -- sessions must be created in order
+          const { mcpConfig, enabledServers } = await resolveMcpConfigForSend({
+            worktreeId,
+            worktreePath,
+            backend,
+            projectEnabled: project?.enabled_mcp_servers,
+            globalEnabled: preferences?.default_enabled_mcp_servers,
+            knownServers:
+              project?.known_mcp_servers ?? preferences?.known_mcp_servers,
+          })
+          store.setEnabledMcpServers(session.id, enabledServers)
+
+          sendMessage.mutate({
+            sessionId: session.id,
+            worktreeId,
+            worktreePath,
+            message: prompt,
+            executionMode,
+            backend,
+            model,
+            customProfileName: provider ?? undefined,
+            effortLevel:
+              preferences?.magic_prompt_efforts?.review_comments_effort ??
+              undefined,
+            mcpConfig,
+            parallelExecutionPrompt:
+              preferences?.magic_prompts?.parallel_execution ??
+              DEFAULT_PARALLEL_EXECUTION_PROMPT,
+            chromeEnabled: preferences?.chrome_enabled ?? false,
+            aiLanguage: preferences?.ai_language,
+          })
+          started++
+        } catch (cause) {
+          console.error('[REVIEW-COMMENTS] Failed to start session:', cause)
+          toast.error(`Failed to start review comments session: ${cause}`)
+        }
+      }
+
+      if (started > 0) {
+        toast.success(
+          started === 1
+            ? 'Started 1 review comments session'
+            : `Started ${started} review comments sessions`
+        )
+      }
+    },
+    [
+      pickerBackend,
+      pickerModel,
+      pickerProvider,
+      preferences,
+      project?.enabled_mcp_servers,
+      project?.known_mcp_servers,
+      createSession,
+      sendMessage,
+    ]
+  )
+
   const dispatchReviewCommentsPrompts = useCallback(
     (detail: {
       prompt?: string
@@ -613,19 +793,14 @@ export function ReviewCommentsDialog() {
         return
       }
 
-      const worktreeId = selectedWorktreeId
-      if (worktreeId && worktree?.path) {
-        useChatStore
-          .getState()
-          .setPendingMagicCommand({ command: 'review-comments', ...fullDetail })
-        window.dispatchEvent(
-          new CustomEvent('open-session-modal', {
-            detail: {
-              worktreeId,
-              worktreePath: worktree.path,
-              sessionId: '',
-            },
-          })
+      // Worktree list (no chat open): start the sessions in the background
+      // instead of opening the worktree.
+      if (selectedWorktreeId && worktree?.path) {
+        void startSessionsInBackground(
+          selectedWorktreeId,
+          worktree.path,
+          detail.prompts ?? (detail.prompt ? [detail.prompt] : []),
+          detail.executionMode ?? reviewCommentsExecutionMode
         )
       }
     },
@@ -634,6 +809,8 @@ export function ReviewCommentsDialog() {
       setReviewCommentsModalOpen,
       worktree?.path,
       modelOverride,
+      startSessionsInBackground,
+      reviewCommentsExecutionMode,
     ]
   )
 
@@ -753,11 +930,16 @@ export function ReviewCommentsDialog() {
     <Dialog open={reviewCommentsModalOpen} onOpenChange={handleOpenChange}>
       <DialogContent
         onKeyDown={handleDialogKeyDown}
-        className="!fixed !inset-0 !w-screen !h-dvh !max-w-screen !max-h-none !rounded-none flex flex-col overflow-hidden sm:!w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!max-w-none sm:!rounded-lg"
+        className={`!fixed !inset-0 !w-screen !h-dvh !max-w-screen !max-h-none !rounded-none flex flex-col overflow-hidden sm:!w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!max-w-none sm:!rounded-lg ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
       >
-        <DialogHeader className="pr-10 sm:pr-0">
-          <DialogTitle>
-            PR Comments {prNumber ? `#${prNumber}` : ''}
+        <DialogHeader className="pr-10 text-left sm:pr-0">
+          <DialogTitle className="flex items-baseline gap-2">
+            PR Comments
+            {prNumber ? (
+              <span className="font-mono text-sm font-normal text-muted-foreground">
+                #{prNumber}
+              </span>
+            ) : null}
           </DialogTitle>
         </DialogHeader>
 
@@ -792,77 +974,71 @@ export function ReviewCommentsDialog() {
         {phase === 'select' && !error && hasAnyComments && (
           <>
             {/* Tab toggle */}
-            <div className="flex flex-wrap gap-1 px-1">
-              <Button
-                variant={tab === 'inline' ? 'default' : 'outline'}
-                size="sm"
-                className="h-7 text-xs gap-1.5"
+            <div
+              role="tablist"
+              className="grid shrink-0 grid-cols-2 gap-1 rounded-lg bg-muted p-1 sm:inline-grid sm:w-fit"
+            >
+              <TabButton
+                active={tab === 'inline'}
+                icon={<Code className="size-3.5" />}
+                label="Code comments"
+                count={
+                  inlineFilter === 'open' ? openInlineCount : comments.length
+                }
                 onClick={() => {
                   setTab('inline')
                   setActiveIndex(0)
                 }}
-              >
-                <Code className="size-3" />
-                Code Comments (
-                {inlineFilter === 'open' ? openInlineCount : comments.length}
-                {inlineFilter === 'open' && openInlineCount !== comments.length
-                  ? ` open`
-                  : ''}
-                )
-              </Button>
-              <Button
-                variant={tab === 'conversation' ? 'default' : 'outline'}
-                size="sm"
-                className="h-7 text-xs gap-1.5"
+              />
+              <TabButton
+                active={tab === 'conversation'}
+                icon={<MessagesSquare className="size-3.5" />}
+                label="Conversation"
+                count={conversationItems.length}
                 onClick={() => {
                   setTab('conversation')
                   setActiveIndex(0)
                 }}
-              >
-                <MessagesSquare className="size-3" />
-                Conversation ({conversationItems.length})
-              </Button>
+              />
             </div>
 
             {/* Selection controls */}
-            <div className="flex items-center justify-between gap-3 px-1 pb-2">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>
-                  {activeSelectedCount} of {activeItemsLength} selected
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {tab === 'inline' && comments.length > 0 && (
-                  <div className="flex items-center gap-0.5 rounded-md border p-0.5">
-                    <Button
-                      variant={inlineFilter === 'open' ? 'secondary' : 'ghost'}
-                      size="sm"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => setInlineFilter('open')}
-                      data-testid="review-filter-open"
-                    >
-                      Open ({openInlineCount})
-                    </Button>
-                    <Button
-                      variant={inlineFilter === 'all' ? 'secondary' : 'ghost'}
-                      size="sm"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => setInlineFilter('all')}
-                      data-testid="review-filter-all"
-                    >
-                      All ({comments.length})
-                    </Button>
-                  </div>
-                )}
+            <div className="flex min-h-8 shrink-0 items-center gap-2">
+              {tab === 'inline' && comments.length > 0 && (
+                <div className="flex items-center gap-0.5 rounded-md border p-0.5">
+                  <Button
+                    variant={inlineFilter === 'open' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setInlineFilter('open')}
+                    data-testid="review-filter-open"
+                  >
+                    Open ({openInlineCount})
+                  </Button>
+                  <Button
+                    variant={inlineFilter === 'all' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setInlineFilter('all')}
+                    data-testid="review-filter-all"
+                  >
+                    All ({comments.length})
+                  </Button>
+                </div>
+              )}
+              <span className="ml-auto truncate text-xs text-muted-foreground">
+                {activeSelectedCount} of {activeItemsLength} selected
+              </span>
+              {activeItemsLength > 0 && (
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-6 shrink-0 text-xs"
+                  className="h-7 shrink-0 px-2.5 text-xs"
                   onClick={toggleAll}
                 >
                   {allSelected ? 'Deselect All' : 'Select All'}
                 </Button>
-              </div>
+              )}
             </div>
 
             {/* Inline code comments tab */}
@@ -943,7 +1119,7 @@ export function ReviewCommentsDialog() {
                                 <span className="text-muted-foreground/70 shrink-0">
                                   @{comment.author.login}
                                 </span>
-                                <span className="inline-flex items-center gap-1 text-muted-foreground/60 shrink-0">
+                                <span className="inline-flex items-center gap-1 text-muted-foreground shrink-0">
                                   <CalendarClock className="size-3" />
                                   {date}
                                 </span>
@@ -951,7 +1127,14 @@ export function ReviewCommentsDialog() {
                             </button>
                             {isExpanded && (
                               <div className="mt-2 pl-5">
-                                <Markdown compact>{comment.body}</Markdown>
+                                <MessageThreadContextMenu
+                                  messageText={comment.body}
+                                  copyMessageLabel="Copy comment"
+                                >
+                                  <div>
+                                    <Markdown compact>{comment.body}</Markdown>
+                                  </div>
+                                </MessageThreadContextMenu>
                                 <button
                                   type="button"
                                   className="mt-2 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
@@ -982,24 +1165,30 @@ export function ReviewCommentsDialog() {
 
             {/* Inline tab empty state */}
             {tab === 'inline' && filteredInlineEntries.length === 0 && (
-              <div className="flex flex-col items-center justify-center gap-2 py-12 flex-1">
-                <Code className="size-8 text-muted-foreground/40" />
-                <p className="text-sm text-muted-foreground">
-                  {comments.length === 0
-                    ? 'No inline code comments on this PR'
-                    : 'No open review comments — switch to All to see resolved or outdated ones'}
-                </p>
+              <EmptyState
+                icon={<Code className="size-5" />}
+                title={
+                  comments.length === 0
+                    ? 'No inline code comments'
+                    : 'No open review comments'
+                }
+                description={
+                  comments.length === 0
+                    ? 'This PR has no comments on code lines.'
+                    : 'Resolved and outdated comments are hidden.'
+                }
+              >
                 {comments.length > 0 && inlineFilter === 'open' && (
                   <Button
                     variant="outline"
                     size="sm"
-                    className="mt-1"
+                    className="mt-2"
                     onClick={() => setInlineFilter('all')}
                   >
                     Show all ({comments.length})
                   </Button>
                 )}
-              </div>
+              </EmptyState>
             )}
 
             {/* Conversation tab */}
@@ -1076,7 +1265,7 @@ export function ReviewCommentsDialog() {
                                 {item.kind === 'review' && (
                                   <ReviewStateBadge state={item.data.state} />
                                 )}
-                                <span className="inline-flex items-center gap-1 text-muted-foreground/60 text-2xs">
+                                <span className="inline-flex items-center gap-1 text-muted-foreground text-2xs">
                                   <CalendarClock className="size-3" />
                                   {date}
                                 </span>
@@ -1084,7 +1273,14 @@ export function ReviewCommentsDialog() {
                             </button>
                             {isExpanded && (
                               <div className="mt-2 pl-5">
-                                <Markdown compact>{body}</Markdown>
+                                <MessageThreadContextMenu
+                                  messageText={body}
+                                  copyMessageLabel="Copy comment"
+                                >
+                                  <div>
+                                    <Markdown compact>{body}</Markdown>
+                                  </div>
+                                </MessageThreadContextMenu>
                               </div>
                             )}
                           </div>
@@ -1098,18 +1294,17 @@ export function ReviewCommentsDialog() {
 
             {/* Conversation tab empty state */}
             {tab === 'conversation' && conversationItems.length === 0 && (
-              <div className="flex flex-col items-center justify-center gap-2 py-12 flex-1">
-                <MessagesSquare className="size-8 text-muted-foreground/40" />
-                <p className="text-sm text-muted-foreground">
-                  No conversation comments on this PR
-                </p>
-              </div>
+              <EmptyState
+                icon={<MessagesSquare className="size-5" />}
+                title="No conversation comments"
+                description="This PR has no general comments or reviews."
+              />
             )}
 
             {/* Footer actions */}
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-2 pb-[env(safe-area-inset-bottom)]">
+            <div className="-mx-6 flex shrink-0 flex-col gap-2 border-t px-6 pt-3 pb-[env(safe-area-inset-bottom)] sm:flex-row sm:items-center">
               <div
-                className="mr-auto min-w-0"
+                className="min-w-0 sm:mr-auto"
                 onKeyDown={event => event.stopPropagation()}
               >
                 <DesktopBackendModelPicker
@@ -1128,39 +1323,43 @@ export function ReviewCommentsDialog() {
                   }
                 />
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={activeSelectedCount === 0 || isSending}
-                onClick={handleSendToChat}
-              >
-                {isSending ? (
-                  <Loader2 className="size-3.5 mr-1.5 animate-spin" />
-                ) : (
-                  <MessageSquare className="size-3.5 mr-1.5" />
-                )}
-                Send to Chat ({activeSelectedCount})
-                <KbdGroup modHint className="ml-1.5">
-                  <Kbd>⇧</Kbd>
-                  <Kbd>⌘↵</Kbd>
-                </KbdGroup>
-              </Button>
-              <Button
-                size="sm"
-                disabled={activeSelectedCount === 0 || isSending}
-                onClick={handleSendSeparately}
-              >
-                {isSending ? (
-                  <Loader2 className="size-3.5 mr-1.5 animate-spin" />
-                ) : (
-                  <MessagesSquare className="size-3.5 mr-1.5" />
-                )}
-                Send Separately ({activeSelectedCount})
-                <KbdGroup modHint className="ml-1.5">
-                  <Kbd>⌘</Kbd>
-                  <Kbd>↵</Kbd>
-                </KbdGroup>
-              </Button>
+              <div className="grid grid-cols-2 gap-2 sm:flex">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-9 sm:h-8"
+                  disabled={activeSelectedCount === 0 || isSending}
+                  onClick={handleSendToChat}
+                >
+                  {isSending ? (
+                    <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <MessageSquare className="size-3.5 mr-1.5" />
+                  )}
+                  Send to Chat ({activeSelectedCount})
+                  <KbdGroup modHint className="ml-1.5">
+                    <Kbd>⇧</Kbd>
+                    <Kbd>⌘↵</Kbd>
+                  </KbdGroup>
+                </Button>
+                <Button
+                  size="sm"
+                  className="h-9 sm:h-8"
+                  disabled={activeSelectedCount === 0 || isSending}
+                  onClick={handleSendSeparately}
+                >
+                  {isSending ? (
+                    <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <MessagesSquare className="size-3.5 mr-1.5" />
+                  )}
+                  Send Separately ({activeSelectedCount})
+                  <KbdGroup modHint className="ml-1.5">
+                    <Kbd>⌘</Kbd>
+                    <Kbd>↵</Kbd>
+                  </KbdGroup>
+                </Button>
+              </div>
             </div>
           </>
         )}

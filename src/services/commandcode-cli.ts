@@ -17,8 +17,6 @@ import type {
 } from '@/types/commandcode-cli'
 import { hasBackendTransport } from '@/lib/environment'
 
-const isTauri = hasBackendTransport
-
 export const commandcodeCliQueryKeys = {
   all: ['commandcode-cli'] as const,
   status: () => [...commandcodeCliQueryKeys.all, 'status'] as const,
@@ -38,7 +36,7 @@ export function useCommandCodePathDetection(options?: { enabled?: boolean }) {
       serverId ?? 'local',
     ],
     queryFn: async (): Promise<CommandCodePathDetection> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -76,7 +74,8 @@ export function useCommandCodeCliStatus(options?: {
   return useQuery({
     queryKey: [...commandcodeCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<CommandCodeCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
         return await invokeForOptionalServer<CommandCodeCliStatus>(
           serverId,
@@ -84,7 +83,8 @@ export function useCommandCodeCliStatus(options?: {
         )
       } catch (error) {
         logger.error('Failed to check Command Code CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -94,15 +94,19 @@ export function useCommandCodeCliStatus(options?: {
   })
 }
 
-export function useCommandCodeCliAuth(options?: { enabled?: boolean }) {
-  const serverId = useOptionalSettingsTargetServerId()
+export function useCommandCodeCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
     queryKey: [...commandcodeCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<CommandCodeAuthStatus> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           authenticated: false,
-          error: 'Not in Tauri context',
+          error: 'No backend connection',
           timedOut: false,
         }
       }
@@ -113,11 +117,8 @@ export function useCommandCodeCliAuth(options?: { enabled?: boolean }) {
         )
       } catch (error) {
         logger.error('Failed to check Command Code CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-          timedOut: false,
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -131,7 +132,7 @@ export function useAvailableCommandCodeModels(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...commandcodeCliQueryKeys.models(), serverId ?? 'local'],
     queryFn: async (): Promise<CommandCodeModelInfo[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       try {
         return await invokeForOptionalServer<CommandCodeModelInfo[]>(
           serverId,
@@ -155,7 +156,7 @@ export function useAvailableCommandCodeVersions(options?: {
   return useQuery({
     queryKey: [...commandcodeCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<CommandCodeReleaseInfo[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       try {
         const versions = await invokeForOptionalServer<
           {

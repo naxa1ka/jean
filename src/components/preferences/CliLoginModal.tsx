@@ -15,6 +15,8 @@ import { updateTargetLabel } from '@/lib/environment'
 import { claudeCliQueryKeys } from '@/services/claude-cli'
 import { ghCliQueryKeys } from '@/services/gh-cli'
 import { glabCliQueryKeys } from '@/services/glab-cli'
+import { teaCliQueryKeys } from '@/services/tea-cli'
+import { FORGE_CLIS } from '@/services/forge-cli'
 import { codexCliQueryKeys } from '@/services/codex-cli'
 import { opencodeCliQueryKeys } from '@/services/opencode-cli'
 import { cursorCliQueryKeys } from '@/services/cursor-cli'
@@ -25,6 +27,8 @@ import { kimiCliQueryKeys } from '@/services/kimi-cli'
 import { devinCliQueryKeys } from '@/services/devin-cli'
 import { antigravityCliQueryKeys } from '@/services/antigravity-cli'
 import { museCliQueryKeys } from '@/services/muse-cli'
+import { kiroCliQueryKeys } from '@/services/kiro-cli'
+import { copilotCliQueryKeys } from '@/services/copilot-cli'
 import { coderabbitCliQueryKeys } from '@/services/coderabbit-cli'
 import { githubQueryKeys } from '@/services/github'
 import {
@@ -32,6 +36,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  MOBILE_FULLSCREEN_SAFE_AREA_CLASS,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import {
@@ -152,14 +157,17 @@ function CliLoginModalContent({
                           ? 'Antigravity CLI'
                           : cliType === 'muse'
                             ? 'Muse CLI'
-                            : cliType === 'glab'
-                              ? 'GitLab CLI'
-                              : 'GitHub CLI'
+                            : cliType === 'kiro'
+                              ? 'Kiro CLI'
+                              : cliType === 'copilot'
+                                ? 'Copilot CLI'
+                                : FORGE_CLIS[cliType ?? 'gh'].name
   const cliTitle =
     cliType === 'cursor' ||
     cliType === 'pi' ||
     cliType === 'commandcode' ||
-    cliType === 'grok' ? (
+    cliType === 'grok' ||
+    cliType === 'copilot' ? (
       <span className="inline-flex items-center gap-2">
         <BackendLabel backend={cliType} />
         <span>CLI</span>
@@ -167,7 +175,8 @@ function CliLoginModalContent({
     ) : cliType === 'kimi' ||
       cliType === 'devin' ||
       cliType === 'antigravity' ||
-      cliType === 'muse' ? (
+      cliType === 'muse' ||
+      cliType === 'kiro' ? (
       <BackendLabel backend={cliType} />
     ) : (
       cliName
@@ -186,25 +195,6 @@ function CliLoginModalContent({
   // Buffer last N lines of terminal output for debug logging on error
   const outputBufferRef = useRef<string[]>([])
   const MAX_OUTPUT_LINES = 50
-
-  useEffect(() => {
-    const unlisten = listen<{ terminal_id: string; data: string }>(
-      'terminal:output',
-      event => {
-        if (event.payload.terminal_id !== terminalId) return
-        if (mcpContext) return // OAuth URLs/callbacks must not enter debug logs.
-        const lines = event.payload.data.split('\n')
-        outputBufferRef.current.push(...lines)
-        if (outputBufferRef.current.length > MAX_OUTPUT_LINES) {
-          outputBufferRef.current =
-            outputBufferRef.current.slice(-MAX_OUTPUT_LINES)
-        }
-      }
-    )
-    return () => {
-      unlisten.then(fn => fn())
-    }
-  }, [terminalId, mcpContext])
 
   // Cleanup terminal on unmount (needed for retry remount)
   useEffect(() => {
@@ -244,6 +234,9 @@ function CliLoginModalContent({
         } else if (cliType === 'glab') {
           queryClient.invalidateQueries({ queryKey: glabCliQueryKeys.all })
           queryClient.invalidateQueries({ queryKey: githubQueryKeys.all })
+        } else if (cliType === 'tea') {
+          queryClient.invalidateQueries({ queryKey: teaCliQueryKeys.all })
+          queryClient.invalidateQueries({ queryKey: githubQueryKeys.all })
         } else if (cliType === 'codex') {
           queryClient.invalidateQueries({ queryKey: codexCliQueryKeys.all })
         } else if (cliType === 'opencode') {
@@ -268,6 +261,10 @@ function CliLoginModalContent({
           })
         } else if (cliType === 'muse') {
           queryClient.invalidateQueries({ queryKey: museCliQueryKeys.all })
+        } else if (cliType === 'kiro') {
+          queryClient.invalidateQueries({ queryKey: kiroCliQueryKeys.all })
+        } else if (cliType === 'copilot') {
+          queryClient.invalidateQueries({ queryKey: copilotCliQueryKeys.all })
         } else if (cliType === 'coderabbit') {
           queryClient.invalidateQueries({
             queryKey: coderabbitCliQueryKeys.all,
@@ -287,6 +284,25 @@ function CliLoginModalContent({
   const onLoginSuccessClose = useEffectEvent(() => {
     handleOpenChange(false)
   })
+
+  useEffect(() => {
+    const unlisten = listen<{ terminal_id: string; data: string }>(
+      'terminal:output',
+      event => {
+        if (event.payload.terminal_id !== terminalId) return
+        if (mcpContext) return // OAuth URLs/callbacks must not enter debug logs.
+        const lines = event.payload.data.split('\n')
+        outputBufferRef.current.push(...lines)
+        if (outputBufferRef.current.length > MAX_OUTPUT_LINES) {
+          outputBufferRef.current =
+            outputBufferRef.current.slice(-MAX_OUTPUT_LINES)
+        }
+      }
+    )
+    return () => {
+      unlisten.then(fn => fn())
+    }
+  }, [terminalId, mcpContext])
 
   useEffect(() => {
     let closeTimeout: ReturnType<typeof setTimeout> | undefined
@@ -346,8 +362,8 @@ function CliLoginModalContent({
   return (
     <Dialog open={!minimized} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="!w-screen !h-dvh !max-w-screen !rounded-none sm:!w-[calc(100vw-64px)] sm:!max-w-[calc(100vw-64px)] sm:!h-[calc(100vh-64px)] sm:!rounded-lg flex flex-col"
-        showCloseButton={action === 'login'}
+        className={`!w-screen !h-dvh !max-w-screen !rounded-none sm:!w-[calc(100vw-64px)] sm:!max-w-[calc(100vw-64px)] sm:!h-[calc(100vh-64px)] sm:!rounded-lg flex flex-col ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
+        showCloseButton
       >
         {action !== 'login' && (
           <Button
@@ -356,7 +372,7 @@ function CliLoginModalContent({
             size="icon-sm"
             onClick={handleMinimize}
             aria-label={`Minimize ${cliName} update`}
-            className="absolute right-5 top-4"
+            className="absolute right-14 top-4"
           >
             <Minus className="size-4" />
           </Button>

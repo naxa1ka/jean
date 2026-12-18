@@ -8,9 +8,9 @@ import {
 } from '@/components/ui/sheet'
 import { useUIStore } from '@/store/ui-store'
 
-const FileBrowserSidebar = lazy(() =>
-  import('./FileBrowserSidebar').then(mod => ({
-    default: mod.FileBrowserSidebar,
+const RightPanel = lazy(() =>
+  import('@/components/layout/RightPanel').then(mod => ({
+    default: mod.RightPanel,
   }))
 )
 
@@ -20,7 +20,8 @@ interface MobileFileBrowserProps {
 }
 
 /**
- * Mobile file browser as a right overlay drawer.
+ * Mobile right panel (files, terminal, browser, scripts) as a right overlay
+ * drawer.
  */
 export function MobileFileBrowser({
   open,
@@ -44,6 +45,13 @@ export function MobileFileBrowser({
         side="right"
         showCloseButton={false}
         onOpenAutoFocus={e => e.preventDefault()}
+        onEscapeKeyDown={e => {
+          // Escape belongs to the terminal program, not the drawer
+          const target = e.target as HTMLElement | null
+          if (target?.closest?.('[data-terminal-root="true"]')) {
+            e.preventDefault()
+          }
+        }}
         onInteractOutside={e => {
           // File viewer dialog sits above this sheet; never treat it as "outside"
           // dismiss for the browser (would race-close both layers on mobile).
@@ -56,18 +64,18 @@ export function MobileFileBrowser({
             e.preventDefault()
           }
         }}
-        // Almost full width; the thin dimmed strip on the left still dismisses.
-        className="bg-sidebar text-sidebar-foreground w-[calc(100vw-3rem)] gap-0 border-l border-border/20 p-0 sm:max-w-[calc(100vw-3rem)]"
+        // Full screen; the panel's X button closes it.
+        className="bg-sidebar text-sidebar-foreground h-dvh w-screen max-w-none gap-0 border-0 p-0 pt-[env(safe-area-inset-top)] sm:max-w-none"
         data-testid="mobile-file-browser"
       >
         <SheetHeader className="sr-only">
-          <SheetTitle>File browser</SheetTitle>
+          <SheetTitle>Right panel</SheetTitle>
           <SheetDescription>
-            Browse and open files in the current worktree
+            Files, terminal, browser and scripts for the current worktree
           </SheetDescription>
         </SheetHeader>
         <Suspense fallback={null}>
-          <FileBrowserSidebar />
+          <RightPanel />
         </Suspense>
       </SheetContent>
     </Sheet>

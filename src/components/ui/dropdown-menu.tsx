@@ -8,7 +8,72 @@ import {
   CircleIcon,
 } from '@/components/icons/reicon'
 
+import {
+  BOTTOM_SHEET_SAFE_PADDING_CLASS,
+  BOTTOM_SHEET_SURFACE_CLASS,
+} from '@/components/ui/bottom-sheet'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
+
+const POPOVER_CLASS =
+  'bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-[80] max-h-(--radix-dropdown-menu-content-available-height) min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border p-1'
+
+// On mobile every menu opens as a bottom sheet, with the same look and
+// motion as `BottomSheet`.
+// App.css pins the Radix popper wrapper of `[data-mobile-sheet]` content to
+// the bottom edge. These classes come after the caller's className so they
+// win over desktop sizing such as `w-56` or `max-h-[300px]`.
+const MOBILE_SHEET_CLASS = cn(
+  BOTTOM_SHEET_SURFACE_CLASS,
+  'text-foreground z-[80] w-full min-w-0 max-w-none overflow-x-hidden overflow-y-auto overscroll-contain rounded-b-none border-x-0 border-b-0 px-2 pt-2',
+  BOTTOM_SHEET_SAFE_PADDING_CLASS
+)
+
+// Radix menus close on `pointerdown` outside. On a touch screen the browser
+// then sends the compat mouse events and the `click` of the same tap to the
+// element under the closed sheet, so one tap closes the sheet AND activates
+// that element. Swallow the rest of the dismissing gesture. The next
+// `pointerdown` starts a new gesture and removes the guard.
+const DISMISS_GESTURE_EVENTS = ['pointerup', 'mousedown', 'mouseup', 'click']
+
+function swallowRestOfGesture() {
+  const swallow = (e: Event) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.type === 'click') cleanup()
+  }
+  const cleanup = () => {
+    for (const type of DISMISS_GESTURE_EVENTS) {
+      document.removeEventListener(type, swallow, true)
+    }
+    document.removeEventListener('pointerdown', cleanup, true)
+  }
+  for (const type of DISMISS_GESTURE_EVENTS) {
+    document.addEventListener(type, swallow, true)
+  }
+  document.addEventListener('pointerdown', cleanup, true)
+}
+
+function useMobileSheetPointerDownOutside(
+  isMobile: boolean,
+  onPointerDownOutside?: (event: PointerDownOutsideEvent) => void
+) {
+  return React.useCallback(
+    (e: PointerDownOutsideEvent) => {
+      onPointerDownOutside?.(e)
+      if (isMobile && !e.defaultPrevented) swallowRestOfGesture()
+    },
+    [isMobile, onPointerDownOutside]
+  )
+}
+
+type PointerDownOutsideEvent = Parameters<
+  NonNullable<
+    React.ComponentProps<
+      typeof DropdownMenuPrimitive.Content
+    >['onPointerDownOutside']
+  >
+>[0]
 
 function DropdownMenu({
   ...props
@@ -41,10 +106,16 @@ function DropdownMenuContent({
   enableNumberSelection = true,
   onKeyDown,
   onEscapeKeyDown,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
   enableNumberSelection?: boolean
 }) {
+  const isMobile = useIsMobile()
+  const handlePointerDownOutside = useMobileSheetPointerDownOutside(
+    isMobile,
+    onPointerDownOutside
+  )
   const handleKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       // Number keys 1-9 select the nth selectable item
@@ -77,16 +148,19 @@ function DropdownMenuContent({
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         data-slot="dropdown-menu-content"
+        data-mobile-sheet={isMobile ? '' : undefined}
         sideOffset={sideOffset}
         onKeyDown={handleKeyDown}
+        onPointerDownOutside={handlePointerDownOutside}
         onEscapeKeyDown={e => {
           // Keep ESC from reaching window-level handlers (e.g. SessionChatModal)
           e.stopPropagation()
           onEscapeKeyDown?.(e)
         }}
         className={cn(
-          'bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-[80] max-h-(--radix-dropdown-menu-content-available-height) min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border p-1 shadow-md',
-          className
+          !isMobile && cn(POPOVER_CLASS, 'shadow-md'),
+          className,
+          isMobile && MOBILE_SHEET_CLASS
         )}
         {...props}
       />
@@ -213,7 +287,11 @@ function DropdownMenuSeparator({
   return (
     <DropdownMenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn('bg-border -mx-1 my-1 h-px', className)}
+      className={cn(
+        // Sections that render nothing must not leave leading, stacked or trailing lines
+        'bg-border -mx-1 my-1 h-px first:hidden last:hidden [[data-slot=dropdown-menu-separator]+&]:hidden',
+        className
+      )}
       {...props}
     />
   )
@@ -268,22 +346,38 @@ function DropdownMenuSubTrigger({
 function DropdownMenuSubContent({
   className,
   onEscapeKeyDown,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
-  return (
+  const isMobile = useIsMobile()
+  const handlePointerDownOutside = useMobileSheetPointerDownOutside(
+    isMobile,
+    onPointerDownOutside
+  )
+  const content = (
     <DropdownMenuPrimitive.SubContent
       data-slot="dropdown-menu-sub-content"
+      data-mobile-sheet={isMobile ? '' : undefined}
+      onPointerDownOutside={handlePointerDownOutside}
       onEscapeKeyDown={e => {
         // Keep ESC from reaching window-level handlers (e.g. SessionChatModal)
         e.stopPropagation()
         onEscapeKeyDown?.(e)
       }}
       className={cn(
-        'bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-[80] max-h-(--radix-dropdown-menu-content-available-height) min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border p-1 shadow-lg',
-        className
+        !isMobile && cn(POPOVER_CLASS, 'shadow-lg'),
+        className,
+        isMobile && cn(MOBILE_SHEET_CLASS, 'z-[81]')
       )}
       {...props}
     />
+  )
+  // Portal on mobile so the sheet is fixed to the viewport, not to the
+  // parent sheet.
+  return isMobile ? (
+    <DropdownMenuPrimitive.Portal>{content}</DropdownMenuPrimitive.Portal>
+  ) : (
+    content
   )
 }
 

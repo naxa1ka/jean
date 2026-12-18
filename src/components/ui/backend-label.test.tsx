@@ -20,6 +20,8 @@ describe('backend labels', () => {
     expect(getBackendPlainLabel('muse')).toBe('Muse (Beta)')
     expect(getBackendPlainLabel('antigravity')).toBe('Antigravity CLI (Beta)')
     expect(getBackendPlainLabel('devin')).toBe('Devin (Beta)')
+    expect(getBackendPlainLabel('kiro')).toBe('Kiro (Beta)')
+    expect(getBackendPlainLabel('copilot')).toBe('Copilot (Beta)')
   })
 
   it('renders the beta badge on Antigravity, Muse, and Devin', () => {

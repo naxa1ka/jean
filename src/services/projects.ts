@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from 'react'
+import type { PlaneWorkItemDetail } from '@/types/plane'
 import {
   useQuery,
+  useQueries,
   useMutation,
   useQueryClient,
   type QueryClient,
@@ -8,6 +10,7 @@ import {
 import {
   invoke,
   invokeForServer,
+  invokeForOptionalServer,
   useWsConnectionStatus,
   setAppDataDir,
 } from '@/lib/transport'
@@ -15,6 +18,7 @@ import { registerServerResourcePath } from '@/lib/server-command-routing'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { useLocalDashboardEnabled } from '@/lib/remote-connections'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 import { listen, type UnlistenFn } from '@/lib/transport'
 import { toast } from 'sonner'
 import { logger } from '@/lib/logger'
@@ -22,21 +26,20 @@ import { fileToBase64 } from '@/lib/file-base64'
 import { disposeAllWorktreeTerminals } from '@/lib/terminal-instances'
 import { toastActionLabel } from '@/lib/toast-action-label'
 import { parseUnmanagedWorktreeListing } from '@/lib/import-existing-worktree'
+import { mergeMemberWorktrees } from '@/lib/canvas-server-members'
+import type { GitRepoOwner } from '@/services/git-status'
 import type {
   AutoFixStatus,
   AutoFixIssuePreview,
   Project,
   ProjectServer,
   Worktree,
-  WorktreeGroup,
   UnmanagedWorktreeListing,
   DetectPrResponse,
   LinkWorktreePrResponse,
   WorktreeCreatingEvent,
   WorktreeCreatedEvent,
   WorktreeCreateErrorEvent,
-  WorktreeArchivedEvent,
-  WorktreeUnarchivedEvent,
   WorktreeDeletingEvent,
   WorktreeDeletedEvent,
   WorktreeDeleteErrorEvent,
@@ -45,6 +48,7 @@ import type {
   WorktreeSetupCompleteEvent,
   RecentWorktreeItem,
   RecentWorktreesResponse,
+  JeanMagic,
 } from '@/types/projects'
 import { isFolder } from '@/types/projects'
 import type {
@@ -80,8 +84,8 @@ import {
 import { projectServerId } from '@/components/projects/server-filter'
 import { removeWorktreeFromRecentCaches } from '@/lib/recent-worktree-cache'
 
-// Check if a backend is available (Tauri IPC or WebSocket)
-// Kept as `isTauri` for backward compatibility across the codebase
+// Check if a backend is available (native bridge or WebSocket).
+// Kept as `isTauri` because many modules and test mocks import that name.
 export const isTauri = hasBackend
 
 /**
@@ -268,9 +272,11 @@ export function useProjects() {
     queryKey: projectsQueryKeys.list(),
     queryFn: async (): Promise<Project[]> => {
       if (!hasBackendTransport()) {
-        logger.debug('Not in Tauri context, returning empty projects')
+        logger.debug('No backend connection, returning empty projects')
         return []
       }
+      // The phone app has no local machine: all its projects are remote.
+      if (!hasLocalMachine()) return []
 
       try {
         logger.debug('Loading projects from backend')
@@ -318,6 +324,33 @@ export interface ProjectBootstrap {
 }
 
 /**
+ * Seed a project's worktree list and per-worktree entries from a server list,
+ * keeping in-flight optimistic worktrees. Returns the merged list, which is
+ * also the data of the project's bootstrap query.
+ */
+export function seedProjectWorktrees(
+  queryClient: QueryClient,
+  projectId: string,
+  worktrees: Worktree[]
+): Worktree[] {
+  const previous = queryClient.getQueryData<Worktree[]>(
+    projectsQueryKeys.worktrees(projectId)
+  )
+  const merged = mergeWorktreesPreservingOptimistic(worktrees, previous)
+  queryClient.setQueryData(projectsQueryKeys.worktrees(projectId), merged)
+  for (const worktree of merged) {
+    queryClient.setQueryData(
+      [...projectsQueryKeys.all, 'worktree', worktree.id],
+      {
+        ...worktree,
+        status: worktree.status ?? 'ready',
+      }
+    )
+  }
+  return merged
+}
+
+/**
  * Fetch worktrees + all session lists in one backend round-trip and seed
  * TanStack caches so ProjectCanvasView does not waterfall N get_sessions.
  */
@@ -332,25 +365,11 @@ export async function fetchAndSeedProjectBootstrap(
     projectId,
   })
 
-  const previous = queryClient.getQueryData<Worktree[]>(
-    projectsQueryKeys.worktrees(projectId)
+  const merged = seedProjectWorktrees(
+    queryClient,
+    projectId,
+    bootstrap.worktrees ?? []
   )
-  const merged = mergeWorktreesPreservingOptimistic(
-    bootstrap.worktrees ?? [],
-    previous
-  )
-  queryClient.setQueryData(projectsQueryKeys.worktrees(projectId), merged)
-  for (const worktree of merged) {
-    const worktreeKey = [
-      ...projectsQueryKeys.all,
-      'worktree',
-      worktree.id,
-    ] as const
-    queryClient.setQueryData(worktreeKey, {
-      ...worktree,
-      status: worktree.status ?? 'ready',
-    })
-  }
 
   const sessionsByWorktree = bootstrap.sessionsByWorktree ?? {}
   const projectSessionIds = new Set<string>()
@@ -379,17 +398,30 @@ export async function fetchAndSeedProjectBootstrap(
 }
 
 /**
- * Load the selected project's canvas data, including session lists.
- *
- * This is deliberately separate from useWorktrees: sidebar rows need only
- * worktree metadata, while the canvas is the one view that needs all session
- * cards for a project.
+ * Cache time of the project canvas data (worktrees and session lists). It is
+ * long so a project you opened before shows at once when you go back to it.
  */
-export function useProjectBootstrap(projectId: string | null) {
-  const queryClient = useQueryClient()
+export const CANVAS_GC_TIME = 1000 * 60 * 30
 
-  const bootstrapQuery = useQuery({
-    queryKey: projectsQueryKeys.bootstrap(projectId ?? ''),
+/**
+ * Warm a project's canvas data (worktrees and session lists, no messages), so
+ * switching to the project shows its canvas at once. Errors are ignored.
+ */
+export function prefetchProjectCanvas(
+  queryClient: QueryClient,
+  projectId: string
+): Promise<void> {
+  return queryClient.prefetchQuery(
+    projectBootstrapQueryOptions(projectId, queryClient)
+  )
+}
+
+function projectBootstrapQueryOptions(
+  projectId: string,
+  queryClient: QueryClient
+) {
+  return {
+    queryKey: projectsQueryKeys.bootstrap(projectId),
     queryFn: async (): Promise<Worktree[]> => {
       if (!hasBackendTransport() || !projectId) {
         return []
@@ -431,34 +463,17 @@ export function useProjectBootstrap(projectId: string | null) {
     },
     enabled: !!projectId,
     staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 2,
-  })
-
-  // The normal worktree key is the live source after bootstrap. Worktree
-  // lifecycle events update this key, so the open canvas must observe it
-  // instead of keeping the bootstrap response as a separate stale snapshot.
-  const worktreesQuery = useWorktrees(projectId, {
-    enabled: !!projectId && bootstrapQuery.isSuccess,
-  })
-
-  return {
-    ...worktreesQuery,
-    data: worktreesQuery.data ?? bootstrapQuery.data,
-    isLoading: bootstrapQuery.isLoading || worktreesQuery.isLoading,
+    gcTime: CANVAS_GC_TIME,
   }
 }
 
-/**
- * Hook to list worktrees for a specific project without loading sessions.
- */
-export function useWorktrees(
-  projectId: string | null,
-  options?: { enabled?: boolean }
+function worktreesQueryOptions(
+  projectId: string,
+  queryClient: QueryClient,
+  enabled = true
 ) {
-  const queryClient = useQueryClient()
-
-  return useQuery({
-    queryKey: projectsQueryKeys.worktrees(projectId ?? ''),
+  return {
+    queryKey: projectsQueryKeys.worktrees(projectId),
     queryFn: async (): Promise<Worktree[]> => {
       if (!hasBackendTransport() || !projectId) {
         return []
@@ -488,10 +503,88 @@ export function useWorktrees(
         return preserveQueryCacheOnError(error)
       }
     },
-    enabled: (options?.enabled ?? true) && !!projectId,
+    enabled: enabled && !!projectId,
     staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 2,
+    gcTime: CANVAS_GC_TIME,
+  }
+}
+
+/**
+ * Load the canvas data of one or more projects, including session lists.
+ * The canvas lists several projects when the same repo is on several Jean
+ * servers. Each project keeps its own query keys.
+ *
+ * This is deliberately separate from useWorktrees: sidebar rows need only
+ * worktree metadata, while the canvas is the one view that needs all session
+ * cards for a project.
+ */
+export function useProjectsBootstrap(projectIds: readonly string[]): {
+  data: Worktree[]
+  isLoading: boolean
+} {
+  const queryClient = useQueryClient()
+
+  const bootstrapQueries = useQueries({
+    queries: projectIds.map(projectId =>
+      projectBootstrapQueryOptions(projectId, queryClient)
+    ),
   })
+
+  // The normal worktree key is the live source after bootstrap. Worktree
+  // lifecycle events update this key, so the open canvas must observe it
+  // instead of keeping the bootstrap response as a separate stale snapshot.
+  const worktreeQueries = useQueries({
+    queries: projectIds.map((projectId, index) =>
+      worktreesQueryOptions(
+        projectId,
+        queryClient,
+        bootstrapQueries[index]?.isSuccess ?? false
+      )
+    ),
+  })
+
+  const isLoading = projectIds.some(
+    (_, index) =>
+      !!bootstrapQueries[index]?.isLoading ||
+      !!worktreeQueries[index]?.isLoading
+  )
+  // useQueries returns new arrays each render; the data timestamps change
+  // only when a list changes.
+  const dataKey = [
+    projectIds.join(','),
+    ...bootstrapQueries.map(query => query.dataUpdatedAt),
+    ...worktreeQueries.map(query => query.dataUpdatedAt),
+  ].join('|')
+  const data = useMemo(
+    () =>
+      mergeMemberWorktrees(
+        projectIds.map(
+          (_, index) =>
+            worktreeQueries[index]?.data ?? bootstrapQueries[index]?.data
+        )
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dataKey]
+  )
+  return { data, isLoading }
+}
+
+/**
+ * Hook to list worktrees for a specific project without loading sessions.
+ */
+export function useWorktrees(
+  projectId: string | null,
+  options?: { enabled?: boolean }
+) {
+  const queryClient = useQueryClient()
+
+  return useQuery(
+    worktreesQueryOptions(
+      projectId ?? '',
+      queryClient,
+      options?.enabled ?? true
+    )
+  )
 }
 
 /**
@@ -611,7 +704,7 @@ export function useAddProject() {
       serverId?: string
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Adding project', { path, parentId })
@@ -644,7 +737,7 @@ export function useAddProject() {
       openBaseSessionForProject(project.id, queryClient)
     },
     onError: error => {
-      // Tauri invoke errors are thrown as strings, not Error objects
+      // invoke errors are thrown as strings, not Error objects
       const message =
         typeof error === 'string'
           ? error
@@ -674,7 +767,7 @@ export function useInitProject() {
       serverId?: string
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Initializing new project', { path, parentId })
@@ -726,13 +819,24 @@ export function useInitProject() {
 export function useInitGitInFolder() {
   // react-doctor-disable-next-line react-doctor/query-mutation-missing-invalidation -- git init before project exists; caller owns cache updates
   return useMutation({
-    mutationFn: async (path: string): Promise<string> => {
+    mutationFn: async ({
+      path,
+      serverId,
+    }: {
+      path: string
+      /** Server that owns path (undefined = this Jean) */
+      serverId?: string
+    }): Promise<string> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
-      logger.debug('Initializing git in folder', { path })
-      const result = await invoke<string>('init_git_in_folder', { path })
+      logger.debug('Initializing git in folder', { path, serverId })
+      const result = await invokeForOptionalServer<string>(
+        serverId,
+        'init_git_in_folder',
+        { path }
+      )
       logger.info('Git initialized successfully', { path: result })
       return result
     },
@@ -770,7 +874,7 @@ export function useCloneProject() {
       serverId?: string
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Cloning project', { url, path, parentId })
@@ -825,7 +929,7 @@ export function useRemoveProject() {
   return useMutation({
     mutationFn: async (projectId: string): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Removing project', { projectId })
@@ -852,7 +956,7 @@ export function useRemoveProject() {
       toast.success('Project removed')
     },
     onError: error => {
-      // Tauri invoke errors are thrown as strings, not Error objects
+      // invoke errors are thrown as strings, not Error objects
       const message =
         typeof error === 'string'
           ? error
@@ -870,6 +974,20 @@ export function useRemoveProject() {
 // ============================================================================
 
 /**
+ * Select a worktree the user created or switched to, together with its
+ * project. The project can differ from the selected one (another server's
+ * copy chosen in "Run on"), and the canvas only opens worktrees of the
+ * selected project.
+ */
+export function selectProjectWorktree(projectId: string, worktreeId: string) {
+  const { selectedProjectId, selectProject, expandProject, selectWorktree } =
+    useProjectsStore.getState()
+  if (selectedProjectId !== projectId) selectProject(projectId)
+  expandProject(projectId)
+  selectWorktree(worktreeId)
+}
+
+/**
  * Hook to create a new worktree (background creation with events)
  *
  * The backend returns immediately with a pending worktree, then emits events
@@ -885,6 +1003,7 @@ export function useCreateWorktree() {
     mutationFn: async ({
       projectId,
       baseBranch,
+      fromLocalBase,
       issueContext,
       prContext,
       securityContext,
@@ -892,12 +1011,15 @@ export function useCreateWorktree() {
       linearContext,
       sentryContext,
       discussionContext,
+      planeContext,
       customName,
       origin,
       background: _background,
     }: {
       projectId: string
       baseBranch?: string
+      /** Start at the local base branch (stack on another worktree's branch) */
+      fromLocalBase?: boolean
       issueContext?: {
         number: number
         title: string
@@ -966,6 +1088,8 @@ export function useCreateWorktree() {
       }
       /** GitHub discussion context to attach to the new worktree */
       discussionContext?: DiscussionContext
+      /** Plane work item (with comments) to attach to the new worktree */
+      planeContext?: PlaneWorkItemDetail
       /** Custom worktree name (used when retrying after path conflict) */
       customName?: string
       /** Origin/category for the worktree */
@@ -974,7 +1098,7 @@ export function useCreateWorktree() {
       background?: boolean
     }): Promise<Worktree> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Creating worktree (background)', {
@@ -991,6 +1115,7 @@ export function useCreateWorktree() {
       const worktree = await invoke<Worktree>('create_worktree', {
         projectId,
         baseBranch,
+        fromLocalBase,
         issueContext,
         prContext,
         securityContext,
@@ -998,6 +1123,7 @@ export function useCreateWorktree() {
         linearContext,
         sentryContext,
         discussionContext,
+        planeContext,
         customName,
         origin,
         autoOpenInJean: !_background,
@@ -1017,9 +1143,8 @@ export function useCreateWorktree() {
           id: worktree.id,
           name: worktree.name,
         })
-        const { expandProject, selectWorktree } = useProjectsStore.getState()
-        expandProject(projectId)
-        if (!isBackground) selectWorktree(worktree.id)
+        if (isBackground) useProjectsStore.getState().expandProject(projectId)
+        else selectProjectWorktree(projectId, worktree.id)
         return
       }
 
@@ -1048,13 +1173,13 @@ export function useCreateWorktree() {
       )
 
       // Auto-expand the project and select the new worktree
-      const { expandProject, selectWorktree } = useProjectsStore.getState()
-      expandProject(projectId)
       if (shouldAutoOpen) {
-        selectWorktree(pendingWorktree.id)
+        selectProjectWorktree(projectId, pendingWorktree.id)
         toast.loading('Setting up worktree...', {
           id: `worktree-creating-${pendingWorktree.id}`,
         })
+      } else {
+        useProjectsStore.getState().expandProject(projectId)
       }
     },
     onError: error => {
@@ -1151,7 +1276,7 @@ export function useCreateWorktreeFromExistingBranch() {
       advisoryContext?: AdvisoryContext
     }): Promise<Worktree> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Creating worktree from existing branch', {
@@ -1174,14 +1299,16 @@ export function useCreateWorktreeFromExistingBranch() {
     },
     onSuccess: (pendingWorktree, { projectId, background: isBackground }) => {
       if (failedWorktreeCreations.delete(pendingWorktree.id)) return
-      const { expandProject, selectWorktree } = useProjectsStore.getState()
+      const revealWorktree = () => {
+        if (isBackground) useProjectsStore.getState().expandProject(projectId)
+        else selectProjectWorktree(projectId, pendingWorktree.id)
+      }
       // worktree:created can arrive before the command response
       const existingEntry = queryClient
         .getQueryData<Worktree[]>(projectsQueryKeys.worktrees(projectId))
         ?.find(w => w.id === pendingWorktree.id)
       if (existingEntry?.status === 'ready') {
-        expandProject(projectId)
-        if (!isBackground) selectWorktree(pendingWorktree.id)
+        revealWorktree()
         return
       }
 
@@ -1206,9 +1333,8 @@ export function useCreateWorktreeFromExistingBranch() {
       )
 
       // Auto-expand the project and select the new worktree
-      expandProject(projectId)
+      revealWorktree()
       if (!isBackground) {
-        selectWorktree(pendingWorktree.id)
         toast.loading('Setting up worktree...', {
           id: `worktree-creating-${pendingWorktree.id}`,
         })
@@ -1333,10 +1459,13 @@ function handleWorktreeReady(
   if (shouldAutoOpen) {
     const uiStore = useUIStore.getState()
 
-    // If a session modal is already open on the project canvas (for example the
-    // base session), switch that modal directly to the new worktree instead of
+    // If a session modal is already open on this project's canvas (for example
+    // the base session), switch that modal directly to the new worktree instead of
     // waiting for ProjectCanvasView's auto-open effect to run later.
-    if (uiStore.sessionChatModalOpen) {
+    if (
+      uiStore.sessionChatModalOpen &&
+      worktree.project_id === useProjectsStore.getState().selectedProjectId
+    ) {
       window.dispatchEvent(
         new CustomEvent('open-worktree-modal', {
           detail: { worktreeId: worktree.id, worktreePath: worktree.path },
@@ -1679,7 +1808,6 @@ export function useWorktreeEvents() {
         )
         removeWorktreeFromRecentCaches(queryClient, id)
         queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
-        queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
         invalidateProjectLists(queryClient)
 
         // Clear chat/selection if this worktree was active
@@ -1694,49 +1822,6 @@ export function useWorktreeEvents() {
         if (selectedWorktreeId === id) {
           selectWorktree(null)
         }
-      })
-    )
-
-    // Listen for archive (worktree leaves the lists but stays on disk)
-    unlistenPromises.push(
-      listen<WorktreeArchivedEvent>('worktree:archived', event => {
-        const { id, project_id } = event.payload
-        logger.info('Worktree archived', { id })
-        clearLocalWorktreeState(id, queryClient)
-
-        queryClient.setQueryData<Worktree[]>(
-          projectsQueryKeys.worktrees(project_id),
-          old => (old ? old.filter(w => w.id !== id) : [])
-        )
-        removeWorktreeFromRecentCaches(queryClient, id)
-        queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
-        queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
-        invalidateProjectLists(queryClient)
-
-        const { activeWorktreeId, clearActiveWorktree } =
-          useChatStore.getState()
-        if (activeWorktreeId === id) {
-          clearActiveWorktree()
-        }
-        const { selectedWorktreeId, selectWorktree } =
-          useProjectsStore.getState()
-        if (selectedWorktreeId === id) {
-          selectWorktree(null)
-        }
-      })
-    )
-
-    // Listen for restore from the archive
-    unlistenPromises.push(
-      listen<WorktreeUnarchivedEvent>('worktree:unarchived', event => {
-        const { worktree } = event.payload
-        logger.info('Worktree unarchived', { id: worktree.id })
-        queryClient.invalidateQueries({
-          queryKey: projectsQueryKeys.worktrees(worktree.project_id),
-        })
-        queryClient.invalidateQueries({ queryKey: ['recent-worktrees'] })
-        queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
-        invalidateProjectLists(queryClient)
       })
     )
 
@@ -1889,7 +1974,7 @@ export function useRenameWorktree() {
       newName: string
     }): Promise<Worktree> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Renaming worktree', { worktreeId, newName })
@@ -1931,7 +2016,7 @@ export async function startWorktreeDeletion(
   }: { worktreeId: string; projectId: string; skipTeardown?: boolean }
 ): Promise<void> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   logger.debug('Deleting worktree (background)', { worktreeId })
@@ -1952,7 +2037,6 @@ export async function startWorktreeDeletion(
     }
   )
   removeWorktreeFromRecentCaches(queryClient, worktreeId)
-  queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
   invalidateProjectLists(queryClient)
 
   // Drop the worktree's sessions from the finished-session bell, which
@@ -2009,86 +2093,6 @@ export function useDeleteWorktree() {
   })
 }
 
-// ============================================================================
-// Archive Operations
-// ============================================================================
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/** Restore an archived worktree. UI updates through `worktree:unarchived`. */
-async function unarchiveWorktree(worktreeId: string): Promise<Worktree> {
-  logger.debug('Unarchiving worktree', { worktreeId })
-  return invoke<Worktree>('unarchive_worktree', { worktreeId })
-}
-
-/**
- * Hook to archive a worktree: hidden from the UI, folder and branch kept until
- * the auto-delete period (Settings → General → Worktrees) passes.
- * UI updates through the `worktree:archived` event listener.
- */
-export function useArchiveWorktree() {
-  return useMutation({
-    mutationFn: async ({
-      worktreeId,
-    }: {
-      worktreeId: string
-      projectId: string
-    }) => {
-      logger.debug('Archiving worktree', { worktreeId })
-      await invoke('archive_worktree', { worktreeId })
-      return worktreeId
-    },
-    onSuccess: worktreeId => {
-      toast.success('Worktree archived', {
-        action: {
-          label: toastActionLabel('Undo'),
-          onClick: () => {
-            unarchiveWorktree(worktreeId).catch(error => {
-              logger.error('Failed to undo archive', { error })
-              toast.error('Failed to restore worktree', {
-                description: errorMessage(error),
-              })
-            })
-          },
-        },
-      })
-    },
-    onError: error => {
-      logger.error('Failed to archive worktree', { error })
-      toast.error('Failed to archive worktree', {
-        description: errorMessage(error),
-      })
-    },
-  })
-}
-
-/** Hook to restore an archived worktree. */
-export function useUnarchiveWorktree() {
-  return useMutation({
-    mutationFn: unarchiveWorktree,
-    onSuccess: () => {
-      toast.success('Worktree restored')
-    },
-    onError: error => {
-      logger.error('Failed to unarchive worktree', { error })
-      toast.error('Failed to restore worktree', {
-        description: errorMessage(error),
-      })
-    },
-  })
-}
-
-/** Archived worktrees across all projects (Settings → General → Worktrees). */
-export function useArchivedWorktrees() {
-  return useQuery({
-    queryKey: ['archived-worktrees'],
-    queryFn: () => invoke<Worktree[]>('list_archived_worktrees'),
-    enabled: isTauri(),
-  })
-}
-
 /**
  * Hook to import an existing worktree directory
  * Used when a directory exists but isn't tracked by Jean
@@ -2105,7 +2109,7 @@ export function useImportWorktree() {
       path: string
     }): Promise<Worktree> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Importing worktree', { projectId, path })
@@ -2177,7 +2181,7 @@ export function useCreateBaseSession() {
   return useMutation({
     mutationFn: async (projectId: string): Promise<Worktree> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Creating base session', { projectId })
@@ -2192,10 +2196,8 @@ export function useCreateBaseSession() {
         queryKey: projectsQueryKeys.worktrees(projectId),
       })
 
-      // Auto-expand the project and select the session
-      const { expandProject, selectWorktree } = useProjectsStore.getState()
-      expandProject(projectId)
-      selectWorktree(session.id)
+      // Select the project and the session
+      selectProjectWorktree(projectId, session.id)
 
       // Register path and only switch to worktree view if already in one.
       // If on project canvas (activeWorktreePath is null), keep them there.
@@ -2226,16 +2228,18 @@ export function useCreateBaseSession() {
 
 /**
  * Hook to open a branch on GitHub
- * Works in both native (uses tauri-plugin-opener) and web (uses window.open)
+ * Works in both native (opens through the backend) and web (uses window.open)
  */
 export function useOpenBranchOnGitHub() {
   // react-doctor-disable-next-line react-doctor/query-mutation-missing-invalidation -- opens a browser URL; no cached data changes
   return useMutation({
     mutationFn: async ({
       repoPath,
+      worktreeId,
       branch,
     }: {
       repoPath: string
+      worktreeId: string
       branch: string
     }): Promise<void> => {
       if (!isTauri()) {
@@ -2250,6 +2254,7 @@ export function useOpenBranchOnGitHub() {
       try {
         const url = await invoke<string>('get_github_branch_url', {
           repoPath,
+          worktreeId,
           branch,
         })
 
@@ -2283,12 +2288,21 @@ export interface GitHubRemote {
 /**
  * Hook to fetch all GitHub remotes for a repository
  */
-export function useGitHubRemotes(repoPath: string | null, enabled: boolean) {
+export function useGitHubRemotes(
+  repoPath: string | null,
+  owner: GitRepoOwner,
+  enabled: boolean
+) {
+  const { worktreeId, projectId } = owner
   return useQuery({
-    queryKey: ['github-remotes', repoPath],
+    queryKey: ['github-remotes', worktreeId ?? projectId ?? null, repoPath],
     queryFn: async () => {
       if (!repoPath) return []
-      return invoke<GitHubRemote[]>('get_github_remotes', { repoPath })
+      return invoke<GitHubRemote[]>('get_github_remotes', {
+        repoPath,
+        worktreeId,
+        projectId,
+      })
     },
     enabled: enabled && repoPath !== null,
     staleTime: 30_000,
@@ -2302,7 +2316,7 @@ export interface ProjectRemote {
 }
 
 /** Extract `owner/repo` from a normalized GitHub remote URL. */
-function githubRepoFromUrl(url: string): string | undefined {
+export function githubRepoFromUrl(url: string): string | undefined {
   const match = url.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/)
   return match?.[1]
 }
@@ -2316,18 +2330,29 @@ function githubRepoFromUrl(url: string): string | undefined {
  */
 export function useProjectRemotes(
   repoPath: string | null | undefined,
+  projectId: string | null | undefined,
   branch: string | null | undefined
 ) {
   return useQuery({
-    queryKey: ['project-remotes', repoPath ?? null, branch ?? null] as const,
+    queryKey: [
+      'project-remotes',
+      projectId ?? null,
+      repoPath ?? null,
+      branch ?? null,
+    ] as const,
     queryFn: async (): Promise<ProjectRemote[]> => {
       if (!repoPath || !branch) return []
 
       const [names, githubRemotes] = await Promise.all([
-        invoke<string[]>('list_remotes_with_branch', { repoPath, branch }),
-        invoke<GitHubRemote[]>('get_github_remotes', { repoPath }).catch(
-          () => [] as GitHubRemote[]
-        ),
+        invoke<string[]>('list_remotes_with_branch', {
+          repoPath,
+          projectId,
+          branch,
+        }),
+        invoke<GitHubRemote[]>('get_github_remotes', {
+          repoPath,
+          projectId,
+        }).catch(() => [] as GitHubRemote[]),
       ])
 
       const repoByRemote = new Map(
@@ -2358,15 +2383,23 @@ export function useProjectRemotes(
 export function useOpenWorktreeInFinder() {
   // react-doctor-disable-next-line react-doctor/query-mutation-missing-invalidation -- opens the OS file manager; no cached data changes
   return useMutation({
-    mutationFn: async (worktreePath: string): Promise<void> => {
+    mutationFn: async ({
+      worktreePath,
+      worktreeId,
+      projectId,
+    }: { worktreePath: string } & GitRepoOwner): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug(`Opening worktree in ${getFileManagerName()}`, {
         worktreePath,
       })
-      await invoke('open_worktree_in_finder', { worktreePath })
+      await invoke('open_worktree_in_finder', {
+        worktreePath,
+        worktreeId,
+        projectId,
+      })
       logger.info(`Opened worktree in ${getFileManagerName()}`)
     },
     // No query invalidation: OS file manager side effect only
@@ -2393,7 +2426,7 @@ export function useOpenProjectWorktreesFolder() {
   return useMutation({
     mutationFn: async (projectId: string): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Opening project worktrees folder', { projectId })
@@ -2422,17 +2455,24 @@ export function useOpenWorktreeInTerminal() {
   return useMutation({
     mutationFn: async ({
       worktreePath,
+      worktreeId,
+      projectId,
       terminal,
     }: {
       worktreePath: string
       terminal?: string
-    }): Promise<void> => {
+    } & GitRepoOwner): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Opening worktree in Terminal', { worktreePath, terminal })
-      await invoke('open_worktree_in_terminal', { worktreePath, terminal })
+      await invoke('open_worktree_in_terminal', {
+        worktreePath,
+        worktreeId,
+        projectId,
+        terminal,
+      })
       logger.info('Opened worktree in Terminal')
     },
     // No query invalidation: OS terminal side effect only
@@ -2457,17 +2497,24 @@ export function useOpenWorktreeInEditor() {
   return useMutation({
     mutationFn: async ({
       worktreePath,
+      worktreeId,
+      projectId,
       editor,
     }: {
       worktreePath: string
       editor?: string
-    }): Promise<void> => {
+    } & GitRepoOwner): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Opening worktree in Editor', { worktreePath, editor })
-      await invoke('open_worktree_in_editor', { worktreePath, editor })
+      await invoke('open_worktree_in_editor', {
+        worktreePath,
+        worktreeId,
+        projectId,
+        editor,
+      })
       logger.info('Opened worktree in Editor')
     },
     // No query invalidation: OS editor side effect only
@@ -2500,12 +2547,11 @@ export interface JeanConfig {
   scripts: {
     setup: string | null
     teardown: string | null
-    /** Runs when a pooled worktree is taken */
-    claim?: string | null
     run: string | string[] | null
   }
   ports?: PortEntry[] | null
   provider?: ProviderConfig | null
+  magic?: JeanMagic | null
 }
 
 /**
@@ -2522,13 +2568,17 @@ export function normalizeRunScripts(
 /**
  * Hook to get full jean.json config for a project
  */
-export function useJeanConfig(projectPath: string | null) {
+export function useJeanConfig(
+  projectPath: string | null,
+  projectId: string | null | undefined
+) {
   return useQuery<JeanConfig | null>({
-    queryKey: ['jean-config', projectPath],
+    queryKey: ['jean-config', projectId ?? null, projectPath],
     queryFn: async () => {
       if (!isTauri() || !projectPath) return null
       const config = await invoke<JeanConfig | null>('get_jean_config', {
         projectPath,
+        projectId,
       })
       return config ?? null
     },
@@ -2546,15 +2596,19 @@ export function useSaveJeanConfig() {
   return useMutation({
     mutationFn: async ({
       projectPath,
+      projectId,
       config,
     }: {
       projectPath: string
+      projectId: string
       config: JeanConfig
     }) => {
-      await invoke('save_jean_config', { projectPath, config })
+      await invoke('save_jean_config', { projectPath, projectId, config })
     },
-    onSuccess: (_, { projectPath }) => {
-      queryClient.invalidateQueries({ queryKey: ['jean-config', projectPath] })
+    onSuccess: (_, { projectPath, projectId }) => {
+      queryClient.invalidateQueries({
+        queryKey: ['jean-config', projectId, projectPath],
+      })
       queryClient.invalidateQueries({ queryKey: ['run-scripts'] })
       queryClient.invalidateQueries({ queryKey: ['ports'] })
       // A saved `provider` block changes git-host resolution; refresh it so
@@ -2573,15 +2627,19 @@ export function useSaveJeanConfig() {
  * Hook to get the run script(s) from jean.json for a worktree.
  * Returns string[] (empty = none configured).
  */
-export function useRunScripts(worktreePath: string | null) {
+export function useRunScripts(
+  worktreePath: string | null,
+  worktreeId: string | null | undefined
+) {
   return useQuery<string[]>({
-    queryKey: ['run-scripts', worktreePath],
+    queryKey: ['run-scripts', worktreeId ?? null, worktreePath],
     queryFn: async () => {
       if (!isTauri() || !worktreePath) return []
 
       logger.debug('Fetching run scripts', { worktreePath })
       const scripts = await invoke<string[]>('get_run_scripts', {
         worktreePath,
+        worktreeId,
       })
       logger.debug('Run scripts result', { scripts })
       return scripts
@@ -2601,12 +2659,25 @@ export interface PackageScript {
 }
 
 /** Get scripts from package.json with the detected package-manager command. */
-export function usePackageScripts(worktreePath: string | null) {
+export function usePackageScripts(
+  worktreePath: string | null,
+  owner: GitRepoOwner | null
+) {
+  const worktreeId = owner?.worktreeId
+  const projectId = owner?.projectId
   return useQuery<PackageScript[]>({
-    queryKey: ['package-scripts', worktreePath],
+    queryKey: [
+      'package-scripts',
+      worktreeId ?? projectId ?? null,
+      worktreePath,
+    ],
     queryFn: () =>
       worktreePath
-        ? invoke<PackageScript[]>('get_package_scripts', { worktreePath })
+        ? invoke<PackageScript[]>('get_package_scripts', {
+            worktreePath,
+            worktreeId,
+            projectId,
+          })
         : Promise.resolve([]),
     enabled: !!worktreePath && hasBackendTransport(),
     staleTime: 0,
@@ -2616,14 +2687,23 @@ export function usePackageScripts(worktreePath: string | null) {
 /**
  * Hook to get configured ports from jean.json for a worktree.
  * Returns PortEntry[] (empty = none configured).
- * Works on native Tauri and web access (via backend transport).
+ * Works in the native app and web access (via backend transport).
  */
-export function usePorts(worktreePath: string | null) {
+export function usePorts(
+  worktreePath: string | null,
+  owner: GitRepoOwner | null
+) {
+  const worktreeId = owner?.worktreeId
+  const projectId = owner?.projectId
   return useQuery<PortEntry[]>({
-    queryKey: ['ports', worktreePath],
+    queryKey: ['ports', worktreeId ?? projectId ?? null, worktreePath],
     queryFn: async () => {
       if (!worktreePath || !hasBackendTransport()) return []
-      const ports = await invoke<PortEntry[]>('get_ports', { worktreePath })
+      const ports = await invoke<PortEntry[]>('get_ports', {
+        worktreePath,
+        worktreeId,
+        projectId,
+      })
       return ports
     },
     enabled: !!worktreePath && hasBackendTransport(),
@@ -2664,8 +2744,6 @@ export function useTerminalListeningPorts(enabled: boolean) {
  * Hook to commit changes in a worktree
  */
 export function useCommitChanges() {
-  const queryClient = useQueryClient()
-
   return useMutation({
     mutationFn: async ({
       worktreeId,
@@ -2677,7 +2755,7 @@ export function useCommitChanges() {
       stageAll?: boolean
     }): Promise<string> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Committing changes', { worktreeId, stageAll })
@@ -2693,18 +2771,17 @@ export function useCommitChanges() {
       const shortHash = commitHash.slice(0, 7)
       toast.success(`Changes committed`, { description: shortHash })
       // Refresh git status after commit (dynamic import avoids circular dep
-      // with git-status → projects)
+      // with git-status → projects). Do not invalidate the git-status query:
+      // its queryFn returns null, which shows the stale cached values until
+      // the next status event.
       void import('@/services/git-status').then(
-        ({ gitStatusQueryKeys, triggerImmediateGitPoll }) => {
-          queryClient.invalidateQueries({
-            queryKey: gitStatusQueryKeys.worktree(worktreeId),
-          })
-          void triggerImmediateGitPoll()
+        ({ triggerImmediateGitPoll }) => {
+          void triggerImmediateGitPoll(worktreeId)
         }
       )
     },
     onError: error => {
-      // Tauri invoke errors come as strings directly
+      // invoke errors come as strings directly
       const message = error instanceof Error ? error.message : String(error)
       logger.error('Failed to commit', { error })
       toast.error(message)
@@ -2714,7 +2791,7 @@ export function useCommitChanges() {
 
 /**
  * Hook to open a project on GitHub
- * Works in both native (uses tauri-plugin-opener) and web (uses window.open)
+ * Works in both native (opens through the backend) and web (uses window.open)
  */
 export function useOpenProjectOnGitHub() {
   const queryClient = useQueryClient()
@@ -2747,6 +2824,7 @@ export function useOpenProjectOnGitHub() {
       try {
         const url = await invoke<string>('get_github_repo_url', {
           repoPath: project.path,
+          projectId: project.id,
         })
 
         await openExternal(url, win)
@@ -2775,13 +2853,19 @@ export function useOpenProjectOnGitHub() {
  * Get a dynamically generated PR prompt with git context
  * Includes uncommitted changes count, branch info, and PR template if available
  */
-export async function getPrPrompt(worktreePath: string): Promise<string> {
+export async function getPrPrompt(
+  worktreePath: string,
+  worktreeId: string
+): Promise<string> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   logger.debug('Getting PR prompt', { worktreePath })
-  const prompt = await invoke<string>('get_pr_prompt', { worktreePath })
+  const prompt = await invoke<string>('get_pr_prompt', {
+    worktreePath,
+    worktreeId,
+  })
   logger.info('PR prompt generated successfully')
   return prompt
 }
@@ -2797,16 +2881,17 @@ export interface ReviewPromptResponse {
  * Returns the full prompt inline (no file is saved)
  */
 export async function getReviewPrompt(
-  worktreePath: string
+  worktreePath: string,
+  worktreeId: string
 ): Promise<ReviewPromptResponse> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   logger.debug('Generating review prompt', { worktreePath })
   const response = await invoke<{
     prompt: string
-  }>('get_review_prompt', { worktreePath })
+  }>('get_review_prompt', { worktreePath, worktreeId })
   logger.info('Review prompt generated successfully')
   return {
     prompt: response.prompt,
@@ -2823,7 +2908,7 @@ export async function saveWorktreePr(
   prUrl: string
 ): Promise<void> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   logger.debug('Saving PR info', { worktreeId, prNumber, prUrl })
@@ -2841,7 +2926,7 @@ export async function linkWorktreePr(
   prNumber: number
 ): Promise<LinkWorktreePrResponse> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   logger.debug('Linking PR to worktree', { worktreeId, worktreePath, prNumber })
@@ -2861,7 +2946,7 @@ export async function linkWorktreePr(
  */
 export async function clearWorktreePr(worktreeId: string): Promise<void> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   logger.debug('Clearing PR info', { worktreeId })
@@ -3010,8 +3095,6 @@ export function useUpdateProjectSettings() {
       sentryProjectSlug,
       sentryProjects,
       autoFixSettings,
-      planQueueSettings,
-      worktreePoolSettings,
     }: {
       projectId: string
       name?: string
@@ -3029,12 +3112,10 @@ export function useUpdateProjectSettings() {
       sentryProjectSlug?: string
       sentryProjects?: Project['sentry_projects']
       autoFixSettings?: Project['auto_fix_settings']
-      planQueueSettings?: Project['plan_queue_settings']
-      worktreePoolSettings?: Project['worktree_pool_settings']
       linkedProjectIds?: string[]
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Updating project settings', {
@@ -3073,8 +3154,6 @@ export function useUpdateProjectSettings() {
           sentryProjectSlug,
           sentryProjects,
           autoFixSettings,
-          planQueueSettings,
-          worktreePoolSettings,
           linkedProjectIds: resourceLinkedProjectIds,
         }
       )
@@ -3122,21 +3201,6 @@ export function useAutoFixStatus(projectId: string, enabled: boolean) {
     enabled: enabled && Boolean(projectId),
     refetchInterval: enabled ? 10_000 : false,
     staleTime: 5_000,
-  })
-}
-
-/** Ready and preparing worktrees in a project's pool. Polls every 5s while enabled. */
-export function useWorktreePoolStatus(projectId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: [...projectsQueryKeys.all, 'worktree-pool-status', projectId],
-    queryFn: async (): Promise<{ idle: number; filling: number }> => {
-      const { serverId, resourceId } = resolveProjectServer(projectId)
-      return invokeForServer(serverId, 'get_worktree_pool_status', {
-        projectId: resourceId,
-      })
-    },
-    enabled: enabled && Boolean(projectId),
-    refetchInterval: enabled ? 5000 : false,
   })
 }
 
@@ -3233,7 +3297,7 @@ export function useReorderProjects() {
       projectIds: string[]
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Reordering projects', { projectIds })
@@ -3290,35 +3354,6 @@ export function useReorderProjects() {
 }
 
 /**
- * Worktrees with `order` 1..n in `worktreeIds` order, like the backend's
- * `reorder_worktrees`. Base sessions stay 0; unlisted worktrees keep theirs.
- */
-function withWorktreeOrder(
-  worktrees: Worktree[],
-  worktreeIds: readonly string[]
-): Worktree[] {
-  const worktreeById = new Map(worktrees.map(w => [w.id, w]))
-  const orderById = new Map<string, number>()
-  let nextOrder = 1
-  for (const worktreeId of worktreeIds) {
-    const worktree = worktreeById.get(worktreeId)
-    if (worktree && worktree.session_type !== 'base') {
-      orderById.set(worktreeId, nextOrder)
-      nextOrder += 1
-    }
-  }
-
-  return worktrees.map(worktree => {
-    if (worktree.session_type === 'base') {
-      return { ...worktree, order: 0 }
-    }
-
-    const order = orderById.get(worktree.id) ?? worktree.order
-    return { ...worktree, order }
-  })
-}
-
-/**
  * Hook to reorder worktrees within a project
  */
 interface ReorderWorktreesInput {
@@ -3336,7 +3371,7 @@ export function useReorderWorktrees() {
       worktreeIds,
     }: ReorderWorktreesInput): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Reordering worktrees', { projectId, worktreeIds })
@@ -3356,9 +3391,29 @@ export function useReorderWorktrees() {
 
       // Optimistically update the cache
       if (previousWorktrees) {
+        const worktreeById = new Map(previousWorktrees.map(w => [w.id, w]))
+        const orderById = new Map<string, number>()
+        let nextOrder = 1
+        for (const worktreeId of worktreeIds) {
+          const worktree = worktreeById.get(worktreeId)
+          if (worktree && worktree.session_type !== 'base') {
+            orderById.set(worktreeId, nextOrder)
+            nextOrder += 1
+          }
+        }
+
+        const reorderedWorktrees = previousWorktrees.map(worktree => {
+          if (worktree.session_type === 'base') {
+            return { ...worktree, order: 0 }
+          }
+
+          const order = orderById.get(worktree.id) ?? worktree.order
+          return { ...worktree, order }
+        })
+
         queryClient.setQueryData<Worktree[]>(
           projectsQueryKeys.worktrees(projectId),
-          withWorktreeOrder(previousWorktrees, worktreeIds)
+          reorderedWorktrees
         )
       }
 
@@ -3411,355 +3466,6 @@ export function useReorderWorktrees() {
 }
 
 // ============================================================================
-// Worktree Groups
-// ============================================================================
-
-/** Shared by every worktree group mutation, for `useIsMutating`. */
-export const WORKTREE_GROUP_MUTATION_KEY = ['worktree-group-mutation'] as const
-
-const MULTI_SERVER_PROJECTS_KEY = ['multi-server', 'projects'] as const
-
-type WorktreeGroupsUpdate = (groups: WorktreeGroup[]) => WorktreeGroup[]
-
-/**
- * Apply `update` to one project's groups in both project list caches: the
- * local list (raw ids) and the native multi-server list (client `key`).
- */
-function updateProjectGroupsInCaches(
-  queryClient: QueryClient,
-  projectId: string,
-  update: WorktreeGroupsUpdate
-): void {
-  const apply = <T extends Project>(project: T): T => ({
-    ...project,
-    worktree_groups: update(project.worktree_groups ?? []),
-  })
-  queryClient.setQueryData<Project[]>(projectsQueryKeys.list(), old =>
-    old?.map(p => (p.id === projectId ? apply(p) : p))
-  )
-  queryClient.setQueriesData<MultiServerProject[]>(
-    { queryKey: MULTI_SERVER_PROJECTS_KEY },
-    old => old?.map(p => (p.key === projectId ? apply(p) : p))
-  )
-}
-
-interface ProjectListSnapshot {
-  list: Project[] | undefined
-  multiServer: [readonly unknown[], MultiServerProject[] | undefined][]
-}
-
-async function snapshotProjectLists(
-  queryClient: QueryClient
-): Promise<ProjectListSnapshot> {
-  await Promise.all([
-    queryClient.cancelQueries({ queryKey: projectsQueryKeys.list() }),
-    queryClient.cancelQueries({ queryKey: MULTI_SERVER_PROJECTS_KEY }),
-  ])
-  return {
-    list: queryClient.getQueryData<Project[]>(projectsQueryKeys.list()),
-    multiServer: queryClient.getQueriesData<MultiServerProject[]>({
-      queryKey: MULTI_SERVER_PROJECTS_KEY,
-    }),
-  }
-}
-
-function restoreProjectLists(
-  queryClient: QueryClient,
-  snapshot: ProjectListSnapshot
-): void {
-  queryClient.setQueryData(projectsQueryKeys.list(), snapshot.list)
-  for (const [queryKey, data] of snapshot.multiServer) {
-    queryClient.setQueryData(queryKey, data)
-  }
-}
-
-function upsertGroup(group: WorktreeGroup): WorktreeGroupsUpdate {
-  return groups =>
-    groups.some(g => g.id === group.id)
-      ? groups.map(g => (g.id === group.id ? group : g))
-      : [...groups, group]
-}
-
-function invalidateWorktreeGroupCaches(
-  queryClient: QueryClient,
-  projectId: string
-): void {
-  invalidateProjectLists(queryClient)
-  queryClient.invalidateQueries({
-    queryKey: projectsQueryKeys.worktrees(projectId),
-  })
-}
-
-function worktreeGroupError(action: string, error: unknown): void {
-  logger.error(`Failed to ${action}`, { error })
-  toast.error(`Failed to ${action}`, { description: errorMessage(error) })
-}
-
-/** Create a group. Not optimistic: the backend picks the id and final name. */
-export function useCreateWorktreeGroup() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationKey: WORKTREE_GROUP_MUTATION_KEY,
-    mutationFn: async ({
-      projectId,
-      name,
-    }: {
-      projectId: string
-      name: string
-    }): Promise<WorktreeGroup> => {
-      if (!isTauri()) {
-        throw new Error('Not in Tauri context')
-      }
-      return invoke<WorktreeGroup>('create_worktree_group', {
-        projectId,
-        name,
-      })
-    },
-    onSuccess: (group, { projectId }) => {
-      updateProjectGroupsInCaches(queryClient, projectId, upsertGroup(group))
-    },
-    onError: error => worktreeGroupError('create group', error),
-    onSettled: () => {
-      invalidateProjectLists(queryClient)
-    },
-  })
-}
-
-/** Rename a group. Not optimistic: the backend may add a " (n)" suffix. */
-export function useRenameWorktreeGroup() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationKey: WORKTREE_GROUP_MUTATION_KEY,
-    mutationFn: async ({
-      projectId,
-      groupId,
-      name,
-    }: {
-      projectId: string
-      groupId: string
-      name: string
-    }): Promise<WorktreeGroup> => {
-      if (!isTauri()) {
-        throw new Error('Not in Tauri context')
-      }
-      return invoke<WorktreeGroup>('rename_worktree_group', {
-        projectId,
-        groupId,
-        name,
-      })
-    },
-    onSuccess: (group, { projectId }) => {
-      updateProjectGroupsInCaches(queryClient, projectId, upsertGroup(group))
-    },
-    onError: error => worktreeGroupError('rename group', error),
-    onSettled: () => {
-      invalidateProjectLists(queryClient)
-    },
-  })
-}
-
-/** Delete a group. Its worktrees become ungrouped. */
-export function useDeleteWorktreeGroup() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationKey: WORKTREE_GROUP_MUTATION_KEY,
-    mutationFn: async ({
-      projectId,
-      groupId,
-    }: {
-      projectId: string
-      groupId: string
-    }): Promise<void> => {
-      if (!isTauri()) {
-        throw new Error('Not in Tauri context')
-      }
-      await invoke('delete_worktree_group', { projectId, groupId })
-    },
-    onMutate: async ({ projectId, groupId }) => {
-      const worktreesKey = projectsQueryKeys.worktrees(projectId)
-      const [projectLists] = await Promise.all([
-        snapshotProjectLists(queryClient),
-        queryClient.cancelQueries({ queryKey: worktreesKey }),
-      ])
-      const previousWorktrees =
-        queryClient.getQueryData<Worktree[]>(worktreesKey)
-
-      updateProjectGroupsInCaches(queryClient, projectId, groups =>
-        groups.filter(g => g.id !== groupId)
-      )
-      if (previousWorktrees) {
-        queryClient.setQueryData<Worktree[]>(
-          worktreesKey,
-          previousWorktrees.map(w =>
-            w.group_id === groupId ? { ...w, group_id: null } : w
-          )
-        )
-      }
-      return { projectLists, previousWorktrees }
-    },
-    onError: (error, { projectId }, context) => {
-      if (context) {
-        restoreProjectLists(queryClient, context.projectLists)
-        if (context.previousWorktrees) {
-          queryClient.setQueryData(
-            projectsQueryKeys.worktrees(projectId),
-            context.previousWorktrees
-          )
-        }
-      }
-      worktreeGroupError('delete group', error)
-    },
-    onSettled: (_, __, { projectId }) => {
-      invalidateWorktreeGroupCaches(queryClient, projectId)
-    },
-  })
-}
-
-/**
- * Groups ordered by `groupIds` (order = index, duplicates ignored), unlisted
- * groups after them in their current order, like `reorder_worktree_groups`.
- */
-function withGroupOrder(
-  groups: WorktreeGroup[],
-  groupIds: readonly string[]
-): WorktreeGroup[] {
-  const listed = [...new Set(groupIds)]
-  const orderById = new Map(listed.map((id, index) => [id, index]))
-  const unlisted = groups
-    .filter(g => !orderById.has(g.id))
-    .sort((a, b) => a.order - b.order)
-  unlisted.forEach((g, index) => orderById.set(g.id, listed.length + index))
-  return groups.map(g => ({ ...g, order: orderById.get(g.id) ?? g.order }))
-}
-
-/** Reorder a project's groups. */
-export function useReorderWorktreeGroups() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationKey: WORKTREE_GROUP_MUTATION_KEY,
-    mutationFn: async ({
-      projectId,
-      groupIds,
-    }: {
-      projectId: string
-      groupIds: string[]
-    }): Promise<void> => {
-      if (!isTauri()) {
-        throw new Error('Not in Tauri context')
-      }
-      await invoke('reorder_worktree_groups', { projectId, groupIds })
-    },
-    onMutate: async ({ projectId, groupIds }) => {
-      const projectLists = await snapshotProjectLists(queryClient)
-      updateProjectGroupsInCaches(queryClient, projectId, groups =>
-        withGroupOrder(groups, groupIds)
-      )
-      return { projectLists }
-    },
-    onError: (error, _, context) => {
-      if (context) restoreProjectLists(queryClient, context.projectLists)
-      worktreeGroupError('reorder groups', error)
-    },
-    onSettled: (_, __, { projectId }) => {
-      invalidateWorktreeGroupCaches(queryClient, projectId)
-    },
-  })
-}
-
-interface MoveWorktreeToGroupInput {
-  projectId: string
-  worktreeId: string
-  /** Target group, or null for ungrouped */
-  groupId: string | null
-  /** Full new manual order of the project's worktrees (optional) */
-  worktreeIds?: string[]
-  switchToManualSort?: boolean
-}
-
-/** Move a worktree to a group (or out of groups), optionally with a new order. */
-export function useMoveWorktreeToGroup() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationKey: WORKTREE_GROUP_MUTATION_KEY,
-    mutationFn: async ({
-      projectId,
-      worktreeId,
-      groupId,
-      worktreeIds,
-    }: MoveWorktreeToGroupInput): Promise<void> => {
-      if (!isTauri()) {
-        throw new Error('Not in Tauri context')
-      }
-      await invoke('move_worktree_to_group', {
-        projectId,
-        worktreeId,
-        groupId,
-        ...(worktreeIds ? { worktreeIds } : {}),
-      })
-    },
-    onMutate: async ({
-      projectId,
-      worktreeId,
-      groupId,
-      worktreeIds,
-      switchToManualSort,
-    }) => {
-      const worktreesKey = projectsQueryKeys.worktrees(projectId)
-      await queryClient.cancelQueries({ queryKey: worktreesKey })
-      const previousWorktrees =
-        queryClient.getQueryData<Worktree[]>(worktreesKey)
-
-      if (previousWorktrees) {
-        const moved = previousWorktrees.map(w =>
-          w.id === worktreeId ? { ...w, group_id: groupId } : w
-        )
-        queryClient.setQueryData<Worktree[]>(
-          worktreesKey,
-          worktreeIds ? withWorktreeOrder(moved, worktreeIds) : moved
-        )
-      }
-
-      const previousSortMode =
-        useProjectsStore.getState().projectCanvasSettings[projectId]
-          ?.worktreeSortMode
-      if (switchToManualSort && previousSortMode !== 'manual') {
-        useProjectsStore
-          .getState()
-          .setProjectCanvasWorktreeSortMode(projectId, 'manual')
-      }
-
-      return { previousWorktrees, previousSortMode }
-    },
-    onError: (error, { projectId }, context) => {
-      if (context?.previousWorktrees) {
-        queryClient.setQueryData(
-          projectsQueryKeys.worktrees(projectId),
-          context.previousWorktrees
-        )
-      }
-      if (
-        context?.previousSortMode != null &&
-        useProjectsStore.getState().projectCanvasSettings[projectId]
-          ?.worktreeSortMode === 'manual'
-      ) {
-        useProjectsStore
-          .getState()
-          .setProjectCanvasWorktreeSortMode(projectId, context.previousSortMode)
-      }
-      worktreeGroupError('move worktree', error)
-    },
-    onSettled: (_, __, { projectId }) => {
-      invalidateWorktreeGroupCaches(queryClient, projectId)
-    },
-  })
-}
-
-// ============================================================================
 // Folder Operations
 // ============================================================================
 
@@ -3778,7 +3484,7 @@ export function useCreateFolder() {
       parentId?: string
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Creating folder', { name, parentId })
@@ -3961,7 +3667,7 @@ export function useRenameFolder() {
       name: string
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Renaming folder', { folderId, name })
@@ -3994,7 +3700,7 @@ export function useDeleteFolder() {
   return useMutation({
     mutationFn: async (folderId: string): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Deleting folder', { folderId })
@@ -4035,7 +3741,7 @@ export function useMoveItem() {
       targetIndex?: number
     }): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Moving item', { itemId, newParentId, targetIndex })
@@ -4078,7 +3784,7 @@ export function useReorderItems() {
       parentId?: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Reordering items', { itemIds, parentId })
@@ -4159,6 +3865,8 @@ export function useAppDataDir() {
       if (dir) setAppDataDir(dir)
       return dir
     },
+    // The phone app has no local core to ask.
+    enabled: hasLocalMachine(),
     staleTime: Infinity, // Path doesn't change during session
     gcTime: Infinity,
   })
@@ -4215,7 +3923,7 @@ export function useRemoveProjectAvatar() {
   return useMutation({
     mutationFn: async (projectId: string): Promise<Project> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Removing project avatar', { projectId })

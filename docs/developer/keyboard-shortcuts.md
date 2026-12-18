@@ -224,22 +224,22 @@ that list is rewritten on every load.
 
 ## Persistence
 
-Keybindings are stored in `preferences.json` via the Rust backend:
+Keybindings are stored in `preferences.json` by the Go preferences module:
 
-```rust
-// src-tauri/src/lib.rs
-pub struct AppPreferences {
+```go
+// internal/preferences/types_gen.go
+type AppPreferences struct {
     // ... other fields
-    #[serde(default = "default_keybindings")]
-    pub keybindings: std::collections::HashMap<String, String>,
+    Keybindings map[string]string `json:"keybindings"`
 }
 
-fn default_keybindings() -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
-    map.insert("focus_chat_input".to_string(), "mod+l".to_string());
-    map.insert("toggle_left_sidebar".to_string(), "mod+1".to_string());
-    // ... etc
-    map
+// internal/preferences/defaults.go
+func defaultKeybindings() map[string]string {
+    return map[string]string{
+        "focus_chat_input":    "mod+l",
+        "toggle_left_sidebar": "mod+1",
+        // ... etc
+    }
 }
 ```
 
@@ -306,9 +306,9 @@ export function formatShortcutDisplay(shortcut: ShortcutString): string {
 
 ## Why Native DOM Events Instead of react-hotkeys-hook
 
-We initially tried `react-hotkeys-hook` but encountered issues in the Tauri environment where shortcuts wouldn't fire consistently. Native DOM event listeners provide:
+We initially tried `react-hotkeys-hook` but encountered issues in the desktop web view where shortcuts wouldn't fire consistently. Native DOM event listeners provide:
 
-- **Reliable execution** in Tauri environment
+- **Reliable execution** in the desktop web view
 - **Full control** over event handling
 - **Better performance** with direct DOM access
 - **Consistent behavior** across platforms
@@ -376,14 +376,15 @@ function executeKeybindingAction(action: KeybindingAction, ...) {
 }
 ```
 
-### Step 5: Update Rust Defaults (optional)
+### Step 5: Update Go Defaults (optional)
 
-```rust
-// src-tauri/src/lib.rs
-fn default_keybindings() -> std::collections::HashMap<String, String> {
-    // ... existing bindings
-    map.insert("my_new_action".to_string(), "mod+shift+m".to_string());
-    map
+```go
+// internal/preferences/defaults.go
+func defaultKeybindings() map[string]string {
+    return map[string]string{
+        // ... existing bindings
+        "my_new_action": "mod+shift+m",
+    }
 }
 ```
 
@@ -401,36 +402,10 @@ fn default_keybindings() -> std::collections::HashMap<String, String> {
 
 Closing a worktree, or a session that has messages or an unsent draft, always
 shows `CloseWorktreeDialog` first. This applies to Cmd/Ctrl+W, the tab X button,
-middle-clicks, and the session menu. Empty sessions close at once. Every
-surface asks `decideSessionClose` in `src/components/chat/session-lifecycle.ts`,
-which also owns active-session selection and the neighbor picked after a tab
-closes.
-
-### Bypass modifier
-
-The client-only preference `close_confirm_bypass_modifier` (`shift`, `alt`,
-`ctrl`, or `none`, default `none`; Settings → General → Chat) skips the
-**session** confirmation when held:
-
-- Surfaces: tab X button, tab middle-click, sidebar session-row middle-click,
-  and the close shortcut (Cmd/Ctrl+W).
-- `decideSessionClose({ bypassConfirm })` turns `confirm-session` into
-  `close-session`. A lead session closes alone; its finished sub-sessions stay
-  open. `confirm-worktree` never bypasses, because worktree delete is permanent.
-- Worktree rows: the modifier + middle-click **archives** the worktree at once
-  (`handleArchive` in `WorktreeItem.tsx`). Archive is reversible; a plain
-  middle-click still opens the delete dialog. The delete dialog shows this hint
-  on native desktop only.
-- `ctrl` never skips the dialog for Cmd/Ctrl+W: off macOS Ctrl is the `mod`
-  key in that shortcut, so `stripShortcutModifier` finds no separate `ctrl`
-  token.
-- The held modifier changes the shortcut string (`mod+shift+w`).
-  `resolveShortcutWithBypass()` in `useMainWindowEventListeners.ts` retries with
-  the modifier stripped, and accepts the retry only for
-  `close_session_or_worktree`. A direct binding always wins. The shortcut
-  dispatches `close-session-or-worktree` with `detail.bypassConfirm`.
-- Helpers live in `src/lib/confirm-bypass.ts`. The dialog hint is shown on
-  native desktop only.
+middle-clicks, and the session menu. No preference or held modifier skips the
+dialog. Empty sessions close at once. Every surface asks `decideSessionClose`
+in `src/components/chat/session-lifecycle.ts`, which also owns active-session
+selection and the neighbor picked after a tab closes.
 
 ## Shift+Enter in the embedded terminal
 

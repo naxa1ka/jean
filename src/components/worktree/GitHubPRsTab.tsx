@@ -1,32 +1,20 @@
-import { useCallback, useMemo } from 'react'
-import {
-  Loader2,
-  Search,
-  RefreshCw,
-  AlertCircle,
-} from '@/components/icons/reicon'
-import { githubItemKey, isGhAuthError } from '@/services/github'
+import { Fragment, useCallback, useMemo, type ReactNode } from 'react'
+import { Loader2, AlertCircle } from '@/components/icons/reicon'
+import { githubItemKey } from '@/services/github'
 import {
   isSameGitHubCreateTarget,
   reusesPrimaryGitHubSource,
 } from '@/lib/remote-worktree-sources'
-import { GhAuthError } from '@/components/shared/GhAuthError'
-import { isGlabAuthError } from '@/services/glab-cli'
-import { GlabAuthError } from '@/components/shared/GlabAuthError'
+import { isForgeCliAuthError } from '@/services/forge-cli'
+import { ForgeCliAuthError } from '@/components/shared/ForgeCliAuthError'
 import { providerLabels } from '@/services/git-provider'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Input } from '@/components/ui/input'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Tooltip,
-  TooltipTrigger,
-  TooltipContent,
-} from '@/components/ui/tooltip'
-import { cn } from '@/lib/utils'
 import { PRItem } from './NewWorktreeItems'
 import { BulkInvestigateBar } from './BulkInvestigateBar'
 import { SelectAllControl } from './ItemSelectCheckbox'
 import { useMultiSelect } from './hooks/useMultiSelect'
+import { ListGroupHeader, ListToolbar, OpenAllToggle } from './compact-list'
+import type { ListGroup } from './group-by-order'
 import type { GitHubPullRequest } from '@/types/github'
 import type { GetContextLinkMatches } from './ContextLinkBadge'
 import type { GitProvider } from '@/types/provider'
@@ -64,13 +52,19 @@ export interface GitHubPRsTabProps {
   /**
    * Whether the git-host provider has been resolved. While false the provider
    * still defaults to `github`, so we defer the auth-error branch to avoid a
-   * transient "Sign in to GitHub" flash on GitLab projects.
+   * transient "Sign in to GitHub" flash on GitLab or Gitea projects.
    */
   providerResolved?: boolean
   getContextMatches?: GetContextLinkMatches
+  /** State groups to head the list with; empty while searching */
+  groups?: ListGroup[]
+  /** Extra right-aligned toolbar controls (investigate model picker) */
+  toolbarEnd?: ReactNode
 }
 
 const getPRKey = (pr: GitHubPullRequest) => githubItemKey(pr)
+
+const NO_GROUPS: ListGroup[] = []
 
 export function GitHubPRsTab({
   searchQuery,
@@ -104,10 +98,12 @@ export function GitHubPRsTab({
   provider = 'github',
   providerResolved = true,
   getContextMatches,
+  groups = NO_GROUPS,
+  toolbarEnd,
 }: GitHubPRsTabProps) {
   const labels = providerLabels(provider)
   const prPluralLower = `${labels.pullRequest.toLowerCase()}s`
-  const multi = useMultiSelect(prs, getPRKey)
+  const multi = useMultiSelect(prs, getPRKey, selectedIndex)
   const matchesByNumber = useMemo(
     () =>
       new Map(
@@ -124,6 +120,11 @@ export function GitHubPRsTab({
     [prs, getContextMatches]
   )
 
+  const groupAt = useMemo(
+    () => new Map(groups.map(group => [group.start, group])),
+    [groups]
+  )
+
   const handleBulkInvestigate = useCallback(async () => {
     if (!onBulkInvestigatePRs || multi.selectedItems.length < 1) return
     await onBulkInvestigatePRs(multi.selectedItems)
@@ -138,68 +139,34 @@ export function GitHubPRsTab({
   }
 
   return (
-    <div className="flex flex-col flex-1 min-h-0">
-      <div className="p-3 space-y-2 border-b border-border">
-        <div className="flex gap-2">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              ref={searchInputRef}
-              type="text"
-              placeholder='Search by #number, title, branch, label… or label:"bug"'
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="pl-9 h-8 text-base md:text-sm"
-            />
-          </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={isRefetching}
-                aria-label="Refresh pull requests"
-                className={cn(
-                  'flex items-center justify-center h-8 w-8 rounded-md border border-border',
-                  'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
-                  'transition-colors',
-                  isRefetching && 'opacity-50 cursor-not-allowed'
-                )}
-              >
-                <RefreshCw
-                  className={cn(
-                    'h-4 w-4 text-muted-foreground',
-                    isRefetching && 'animate-spin'
-                  )}
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Refresh {prPluralLower}</TooltipContent>
-          </Tooltip>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Checkbox
-            id="include-closed-prs"
-            checked={includeClosed}
-            onCheckedChange={checked => setIncludeClosed(checked === true)}
+    <div className="flex flex-col flex-1 min-h-0" onKeyDown={multi.onKeyDown}>
+      <ListToolbar
+        searchInputRef={searchInputRef}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        placeholder='Search by #number, title, branch, label… or label:"bug"'
+        onRefresh={onRefresh}
+        isRefreshing={isRefetching}
+        refreshLabel={`Refresh ${prPluralLower}`}
+      >
+        <OpenAllToggle
+          includeClosed={includeClosed}
+          setIncludeClosed={setIncludeClosed}
+          ariaLabel={`${labels.pullRequest} state`}
+          allTitle={`Include closed/merged ${labels.pullRequestsShort}`}
+        />
+        {!isLoading && !error && prs.length > 0 && (
+          <SelectAllControl
+            id="select-all-prs"
+            allChecked={multi.allVisibleChecked}
+            someChecked={multi.someVisibleChecked}
+            onToggleAll={multi.toggleAllVisible}
+            ariaLabel="Select all visible pull requests"
+            showSeparator={false}
           />
-          <label
-            htmlFor="include-closed-prs"
-            className="text-xs text-muted-foreground cursor-pointer"
-          >
-            Include closed/merged {labels.pullRequestsShort}
-          </label>
-          {!isLoading && !error && prs.length > 0 && (
-            <SelectAllControl
-              id="select-all-prs"
-              allChecked={multi.allVisibleChecked}
-              someChecked={multi.someVisibleChecked}
-              onToggleAll={multi.toggleAllVisible}
-              ariaLabel="Select all visible pull requests"
-            />
-          )}
-        </div>
-      </div>
+        )}
+        {toolbarEnd}
+      </ListToolbar>
 
       <ScrollArea className="flex-1">
         {isLoading && (
@@ -219,12 +186,12 @@ export function GitHubPRsTab({
 
         {error &&
           providerResolved &&
-          ((provider === 'gitlab' ? isGlabAuthError(error) : isGhAuthError(error)) ? (
-            provider === 'gitlab' ? (
-              <GlabAuthError onLogin={onLogin} isGlabInstalled={isCliInstalled} />
-            ) : (
-              <GhAuthError onLogin={onLogin} isGhInstalled={isCliInstalled} />
-            )
+          (isForgeCliAuthError(provider, error) ? (
+            <ForgeCliAuthError
+              provider={provider}
+              onLogin={onLogin}
+              isCliInstalled={isCliInstalled}
+            />
           ) : (
             <div className="flex flex-col items-center justify-center py-8 px-4 text-center">
               <AlertCircle className="h-5 w-5 text-destructive mb-2" />
@@ -254,8 +221,9 @@ export function GitHubPRsTab({
         )}
 
         {!isLoading && !error && prs.length > 0 && (
-          <div>
+          <div className="px-2 py-1">
             {prs.map((pr, index) => {
+              const group = groupAt.get(index)
               const key = githubItemKey(pr)
               const showExisting = reusesPrimaryGitHubSource(
                 pr,
@@ -263,34 +231,39 @@ export function GitHubPRsTab({
                 primaryGitHubRemote
               )
               return (
-                <PRItem
-                  key={key}
-                  pr={pr}
-                  index={index}
-                  isSelected={index === selectedIndex}
-                  isCreating={isSameGitHubCreateTarget(
-                    pr,
-                    creatingFromNumber,
-                    creatingFromRepo
+                <Fragment key={key}>
+                  {group && (
+                    <ListGroupHeader label={group.label} count={group.count} />
                   )}
-                  contextMatches={
-                    showExisting ? matchesByNumber.get(pr.number) : undefined
-                  }
-                  isStacking={isSameGitHubCreateTarget(
-                    pr,
-                    stackingFromPR,
-                    stackingFromRepo
-                  )}
-                  isChecked={multi.isChecked(key)}
-                  onCheckedChange={checked => multi.toggle(key, checked)}
-                  onMouseEnter={() => setSelectedIndex(index)}
-                  onClick={bg => onSelectPR(pr, bg)}
-                  onInvestigate={bg => onInvestigatePR(pr, bg)}
-                  onStack={bg => onStackPR(pr, bg)}
-                  onPreview={() => onPreviewPR(pr)}
-                  onLabelClick={handleLabelClick}
-                  showSource={showSource}
-                />
+                  <PRItem
+                    pr={pr}
+                    index={index}
+                    isSelected={index === selectedIndex}
+                    isCreating={isSameGitHubCreateTarget(
+                      pr,
+                      creatingFromNumber,
+                      creatingFromRepo
+                    )}
+                    contextMatches={
+                      showExisting ? matchesByNumber.get(pr.number) : undefined
+                    }
+                    isStacking={isSameGitHubCreateTarget(
+                      pr,
+                      stackingFromPR,
+                      stackingFromRepo
+                    )}
+                    isChecked={multi.isChecked(key)}
+                    onCheckedChange={checked => multi.toggle(key, checked)}
+                    onMouseEnter={() => setSelectedIndex(index)}
+                    onClick={bg => onSelectPR(pr, bg)}
+                    onInvestigate={bg => onInvestigatePR(pr, bg)}
+                    onStack={bg => onStackPR(pr, bg)}
+                    onPreview={() => onPreviewPR(pr)}
+                    onLabelClick={handleLabelClick}
+                    showSource={showSource}
+                    githubAvatars={provider === 'github'}
+                  />
+                </Fragment>
               )
             })}
             {isSearching && (

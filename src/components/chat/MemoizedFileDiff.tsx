@@ -13,6 +13,7 @@ import type {
 } from '@pierre/diffs'
 import type { EditorOptions } from '@pierre/diffs/edit'
 import { getFileLineStats } from '@/lib/diff-stats'
+import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import { convertProjectFileSrc } from '@/lib/transport'
 import { parseServerResourceKey } from '@/lib/server-resource'
@@ -42,6 +43,8 @@ export interface MemoizedFileDiffProps {
   /** Composite worktree id used to select the server that owns rootPath. */
   resourceOwnerId?: string
   isBinary?: boolean
+  /** The backend left out this file's hunks because the diff is too large */
+  tooLarge?: boolean
   annotations: DiffLineAnnotation<DiffComment>[]
   selectedLines: SelectedLineRange | null
   themeType: 'dark' | 'light'
@@ -55,6 +58,9 @@ export interface MemoizedFileDiffProps {
   editorOptions?: EditorOptions<DiffComment>
   onLineSelected: (range: SelectedLineRange | null) => void
   onRemoveComment: (id: string) => void
+  /** Shows a "Viewed" checkbox in the header when provided. */
+  onViewedChange?: (fileName: string, viewed: boolean) => void
+  viewed?: boolean
 }
 
 /** Get file status badge color */
@@ -80,6 +86,7 @@ export const MemoizedFileDiff = memo(
     rootPath,
     resourceOwnerId,
     isBinary = false,
+    tooLarge = false,
     annotations,
     selectedLines,
     themeType,
@@ -91,6 +98,8 @@ export const MemoizedFileDiff = memo(
     editorOptions,
     onLineSelected,
     onRemoveComment,
+    onViewedChange,
+    viewed = false,
   }: MemoizedFileDiffProps) {
     const [forceShow, setForceShow] = useState(false)
     const [isLoadingDiff, startLoadingDiff] = useTransition()
@@ -167,11 +176,29 @@ export const MemoizedFileDiff = memo(
             </span>
           )}
           <div className="ml-auto flex items-center gap-2 shrink-0">
+            {enableLineSelectionProp && !isBinary && (
+              <span className="hidden items-center gap-1 text-xs text-muted-foreground/70 lg:flex">
+                <MessageSquarePlus className="h-3 w-3" />
+                Click line numbers to comment
+              </span>
+            )}
             {stats.additions > 0 && (
               <span className="text-success">+{stats.additions}</span>
             )}
             {stats.deletions > 0 && (
               <span className="text-destructive">-{stats.deletions}</span>
+            )}
+            {onViewedChange && (
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                <Checkbox
+                  checked={viewed}
+                  onCheckedChange={checked =>
+                    onViewedChange(fileName, checked === true)
+                  }
+                  aria-label={`Mark ${fileName} as viewed`}
+                />
+                Viewed
+              </label>
             )}
           </div>
         </div>
@@ -195,6 +222,10 @@ export const MemoizedFileDiff = memo(
             {fileDiff.type === 'deleted'
               ? 'Binary file deleted'
               : 'Binary file'}
+          </div>
+        ) : tooLarge ? (
+          <div className="px-4 py-8 text-center text-muted-foreground text-sm">
+            Diff too large to display
           </div>
         ) : fileDiff.hunks.length === 0 ||
           fileDiff.hunks.every(h => h.hunkContent.length === 0) ? (
@@ -274,6 +305,7 @@ export const MemoizedFileDiff = memo(
       prevProps.rootPath === nextProps.rootPath &&
       prevProps.resourceOwnerId === nextProps.resourceOwnerId &&
       prevProps.isBinary === nextProps.isBinary &&
+      prevProps.tooLarge === nextProps.tooLarge &&
       prevProps.annotations === nextProps.annotations &&
       prevProps.themeType === nextProps.themeType &&
       prevProps.syntaxThemeDark === nextProps.syntaxThemeDark &&
@@ -282,7 +314,9 @@ export const MemoizedFileDiff = memo(
       prevProps.edit === nextProps.edit &&
       prevProps.editorOptions === nextProps.editorOptions &&
       prevProps.onLineSelected === nextProps.onLineSelected &&
-      prevProps.onRemoveComment === nextProps.onRemoveComment
+      prevProps.onRemoveComment === nextProps.onRemoveComment &&
+      prevProps.onViewedChange === nextProps.onViewedChange &&
+      prevProps.viewed === nextProps.viewed
     )
   }
 )

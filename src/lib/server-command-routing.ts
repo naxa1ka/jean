@@ -20,8 +20,6 @@ export const ROUTED_ARGUMENT_KEYS: ReadonlySet<string> = new Set([
   'folder_id',
   'itemIds',
   'item_ids',
-  'worktreeIds',
-  'worktree_ids',
   'newParentId',
   'new_parent_id',
   'parentId',
@@ -34,9 +32,6 @@ export const ROUTED_ARGUMENT_KEYS: ReadonlySet<string> = new Set([
   'target_session_id',
   'sourceWorktreeId',
   'source_worktree_id',
-  // Agents: each Jean server has its own agents
-  'agentId',
-  'agent_id',
 ])
 
 export const PATH_ARGUMENT_KEYS: ReadonlySet<string> = new Set([
@@ -64,6 +59,14 @@ export function registerServerResourcePath(
 
 export function clearServerResourcePaths(): void {
   pathOwners.clear()
+}
+
+/** A removed or disabled server must not keep making its paths ambiguous. */
+export function forgetServerResourcePaths(serverId: ServerId): void {
+  for (const [path, owners] of pathOwners) {
+    owners.delete(serverId)
+    if (owners.size === 0) pathOwners.delete(path)
+  }
 }
 
 export interface ResolvedServerCommand {
@@ -211,7 +214,7 @@ export function resolveServerCommand(
  * - `routeBy`: only these keys name the owning server. Other ids are data;
  *   their scope is stripped only when they belong to that same server.
  *
- * `server-command-routing.test.ts` fails when a dispatch command reads an
+ * `server-command-routing.commands.test.ts` fails when a command reads an
  * owner-looking key that neither the key scan nor this table covers.
  */
 export const COMMAND_OWNERS: Record<
@@ -239,9 +242,7 @@ export const COMMAND_OWNERS: Record<
   get_review_job: { owner: ['worktreeId', 'worktreePath'] },
   cancel_review_job: { owner: ['worktreeId', 'worktreePath'] },
   cancel_review_with_ai: { owner: ['worktreeId', 'worktreePath'] },
-  decide_agent_approval: { owner: ['agentId'] },
-  install_agent_template: { owner: ['agentId'] },
-  revert_agent_change: { owner: ['agentId'] },
+  start_prompt_on_models: { owner: ['projectId'] },
   attach_session_reference: { routeBy: ['targetSessionId'] },
   reorder_projects: { fanOut: 'projectIds' },
   set_sessions_last_opened_bulk: { fanOut: 'sessionIds' },
@@ -554,6 +555,41 @@ export function decorateServerResult<T>(
     } as T
   }
   if (
+    command === 'start_prompt_on_models' &&
+    value &&
+    typeof value === 'object'
+  ) {
+    const result = value as Record<string, unknown>
+    return {
+      ...result,
+      worktreeIds: Array.isArray(result.worktreeIds)
+        ? result.worktreeIds.map(id => scopedId(serverId, id))
+        : result.worktreeIds,
+    } as T
+  }
+  if (
+    command === 'search_session_messages' &&
+    value &&
+    typeof value === 'object'
+  ) {
+    const response = value as Record<string, unknown>
+    return {
+      ...response,
+      hits: Array.isArray(response.hits)
+        ? response.hits.map(hit => {
+            if (!hit || typeof hit !== 'object') return hit
+            const record = hit as Record<string, unknown>
+            return {
+              ...record,
+              session_id: scopedId(serverId, record.session_id),
+              project_id: scopedId(serverId, record.project_id),
+              worktree_id: scopedId(serverId, record.worktree_id),
+            }
+          })
+        : response.hits,
+    } as T
+  }
+  if (
     (command === 'list_all_sessions' || command === 'list_unread_sessions') &&
     value &&
     typeof value === 'object'
@@ -579,26 +615,6 @@ export function decorateServerResult<T>(
         : response.entries,
     } as T
   }
-  if (command === 'list_tracked_items' && value && typeof value === 'object') {
-    const response = value as Record<string, unknown>
-    return {
-      ...response,
-      entries: Array.isArray(response.entries)
-        ? response.entries.map(entry => {
-            if (!entry || typeof entry !== 'object') return entry
-            const record = entry as Record<string, unknown>
-            return {
-              ...record,
-              project_id: scopedId(serverId, record.project_id),
-              worktree_id: scopedId(serverId, record.worktree_id),
-              session: record.session
-                ? decorateSession(serverId, record.session)
-                : record.session,
-            }
-          })
-        : response.entries,
-    } as T
-  }
   if (
     [
       'add_project',
@@ -610,6 +626,10 @@ export function decorateServerResult<T>(
       'rename_folder',
       'move_item',
       'update_project_settings',
+      'set_project_magic_value',
+      'set_project_magic_review_configs',
+      'upsert_project_magic_command',
+      'delete_project_magic_command',
     ].includes(command)
   ) {
     return decorateProject(serverId, value) as T

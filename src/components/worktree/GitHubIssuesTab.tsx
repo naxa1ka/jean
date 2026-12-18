@@ -1,32 +1,20 @@
-import { useCallback, useMemo } from 'react'
-import {
-  Loader2,
-  Search,
-  RefreshCw,
-  AlertCircle,
-} from '@/components/icons/reicon'
-import { githubItemKey, isGhAuthError } from '@/services/github'
+import { Fragment, useCallback, useMemo, type ReactNode } from 'react'
+import { Loader2, AlertCircle } from '@/components/icons/reicon'
+import { githubItemKey } from '@/services/github'
 import {
   isSameGitHubCreateTarget,
   reusesPrimaryGitHubSource,
 } from '@/lib/remote-worktree-sources'
-import { GhAuthError } from '@/components/shared/GhAuthError'
-import { isGlabAuthError } from '@/services/glab-cli'
-import { GlabAuthError } from '@/components/shared/GlabAuthError'
+import { isForgeCliAuthError } from '@/services/forge-cli'
+import { ForgeCliAuthError } from '@/components/shared/ForgeCliAuthError'
 import { providerLabels } from '@/services/git-provider'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Input } from '@/components/ui/input'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Tooltip,
-  TooltipTrigger,
-  TooltipContent,
-} from '@/components/ui/tooltip'
-import { cn } from '@/lib/utils'
 import { IssueItem } from './NewWorktreeItems'
 import { BulkInvestigateBar } from './BulkInvestigateBar'
 import { SelectAllControl } from './ItemSelectCheckbox'
 import { useMultiSelect } from './hooks/useMultiSelect'
+import { ListGroupHeader, ListToolbar, OpenAllToggle } from './compact-list'
+import type { ListGroup } from './group-by-order'
 import type { GitHubIssue } from '@/types/github'
 import type { GetContextLinkMatches } from './ContextLinkBadge'
 import type { GitProvider } from '@/types/provider'
@@ -61,13 +49,19 @@ export interface GitHubIssuesTabProps {
   /**
    * Whether the git-host provider has been resolved. While false the provider
    * still defaults to `github`, so we defer the auth-error branch to avoid a
-   * transient "Sign in to GitHub" flash on GitLab projects.
+   * transient "Sign in to GitHub" flash on GitLab or Gitea projects.
    */
   providerResolved?: boolean
   getContextMatches?: GetContextLinkMatches
+  /** State groups to head the list with; empty while searching */
+  groups?: ListGroup[]
+  /** Extra right-aligned toolbar controls (investigate model picker) */
+  toolbarEnd?: ReactNode
 }
 
 const getIssueKey = (issue: GitHubIssue) => githubItemKey(issue)
+
+const NO_GROUPS: ListGroup[] = []
 
 export function GitHubIssuesTab({
   searchQuery,
@@ -98,9 +92,11 @@ export function GitHubIssuesTab({
   provider = 'github',
   providerResolved = true,
   getContextMatches,
+  groups = NO_GROUPS,
+  toolbarEnd,
 }: GitHubIssuesTabProps) {
   const labels = providerLabels(provider)
-  const multi = useMultiSelect(issues, getIssueKey)
+  const multi = useMultiSelect(issues, getIssueKey, selectedIndex)
   const matchesByNumber = useMemo(
     () =>
       new Map(
@@ -117,6 +113,11 @@ export function GitHubIssuesTab({
     [issues, getContextMatches]
   )
 
+  const groupAt = useMemo(
+    () => new Map(groups.map(group => [group.start, group])),
+    [groups]
+  )
+
   const handleBulkInvestigate = useCallback(async () => {
     if (!onBulkInvestigateIssues || multi.selectedItems.length < 1) return
     await onBulkInvestigateIssues(multi.selectedItems)
@@ -131,68 +132,34 @@ export function GitHubIssuesTab({
   }
 
   return (
-    <div className="flex flex-col flex-1 min-h-0">
-      <div className="p-3 space-y-2 border-b border-border">
-        <div className="flex gap-2">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              ref={searchInputRef}
-              type="text"
-              placeholder='Search by #number, title, label… or label:"bug"'
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="pl-9 h-8 text-base md:text-sm"
-            />
-          </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={isRefetching}
-                aria-label="Refresh issues"
-                className={cn(
-                  'flex items-center justify-center h-8 w-8 rounded-md border border-border',
-                  'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
-                  'transition-colors',
-                  isRefetching && 'opacity-50 cursor-not-allowed'
-                )}
-              >
-                <RefreshCw
-                  className={cn(
-                    'h-4 w-4 text-muted-foreground',
-                    isRefetching && 'animate-spin'
-                  )}
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Refresh issues</TooltipContent>
-          </Tooltip>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Checkbox
-            id="include-closed"
-            checked={includeClosed}
-            onCheckedChange={checked => setIncludeClosed(checked === true)}
+    <div className="flex flex-col flex-1 min-h-0" onKeyDown={multi.onKeyDown}>
+      <ListToolbar
+        searchInputRef={searchInputRef}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        placeholder='Search by #number, title, label… or label:"bug"'
+        onRefresh={onRefresh}
+        isRefreshing={isRefetching}
+        refreshLabel="Refresh issues"
+      >
+        <OpenAllToggle
+          includeClosed={includeClosed}
+          setIncludeClosed={setIncludeClosed}
+          ariaLabel="Issue state"
+          allTitle="Include closed issues"
+        />
+        {!isLoading && !error && issues.length > 0 && (
+          <SelectAllControl
+            id="select-all-issues"
+            allChecked={multi.allVisibleChecked}
+            someChecked={multi.someVisibleChecked}
+            onToggleAll={multi.toggleAllVisible}
+            ariaLabel="Select all visible issues"
+            showSeparator={false}
           />
-          <label
-            htmlFor="include-closed"
-            className="text-xs text-muted-foreground cursor-pointer"
-          >
-            Include closed issues
-          </label>
-          {!isLoading && !error && issues.length > 0 && (
-            <SelectAllControl
-              id="select-all-issues"
-              allChecked={multi.allVisibleChecked}
-              someChecked={multi.someVisibleChecked}
-              onToggleAll={multi.toggleAllVisible}
-              ariaLabel="Select all visible issues"
-            />
-          )}
-        </div>
-      </div>
+        )}
+        {toolbarEnd}
+      </ListToolbar>
 
       <ScrollArea className="flex-1">
         {isLoading && (
@@ -212,12 +179,12 @@ export function GitHubIssuesTab({
 
         {error &&
           providerResolved &&
-          ((provider === 'gitlab' ? isGlabAuthError(error) : isGhAuthError(error)) ? (
-            provider === 'gitlab' ? (
-              <GlabAuthError onLogin={onLogin} isGlabInstalled={isCliInstalled} />
-            ) : (
-              <GhAuthError onLogin={onLogin} isGhInstalled={isCliInstalled} />
-            )
+          (isForgeCliAuthError(provider, error) ? (
+            <ForgeCliAuthError
+              provider={provider}
+              onLogin={onLogin}
+              isCliInstalled={isCliInstalled}
+            />
           ) : (
             <div className="flex flex-col items-center justify-center py-8 px-4 text-center">
               <AlertCircle className="h-5 w-5 text-destructive mb-2" />
@@ -247,8 +214,9 @@ export function GitHubIssuesTab({
         )}
 
         {!isLoading && !error && issues.length > 0 && (
-          <div>
+          <div className="px-2 py-1">
             {issues.map((issue, index) => {
+              const group = groupAt.get(index)
               const key = githubItemKey(issue)
               const showExisting = reusesPrimaryGitHubSource(
                 issue,
@@ -256,28 +224,35 @@ export function GitHubIssuesTab({
                 primaryGitHubRemote
               )
               return (
-                <IssueItem
-                  key={key}
-                  issue={issue}
-                  index={index}
-                  isSelected={index === selectedIndex}
-                  isCreating={isSameGitHubCreateTarget(
-                    issue,
-                    creatingFromNumber,
-                    creatingFromRepo
+                <Fragment key={key}>
+                  {group && (
+                    <ListGroupHeader label={group.label} count={group.count} />
                   )}
-                  contextMatches={
-                    showExisting ? matchesByNumber.get(issue.number) : undefined
-                  }
-                  isChecked={multi.isChecked(key)}
-                  onCheckedChange={checked => multi.toggle(key, checked)}
-                  onMouseEnter={() => setSelectedIndex(index)}
-                  onClick={bg => onSelectIssue(issue, bg)}
-                  onInvestigate={bg => onInvestigateIssue(issue, bg)}
-                  onPreview={() => onPreviewIssue(issue)}
-                  onLabelClick={handleLabelClick}
-                  showSource={showSource}
-                />
+                  <IssueItem
+                    issue={issue}
+                    index={index}
+                    isSelected={index === selectedIndex}
+                    isCreating={isSameGitHubCreateTarget(
+                      issue,
+                      creatingFromNumber,
+                      creatingFromRepo
+                    )}
+                    contextMatches={
+                      showExisting
+                        ? matchesByNumber.get(issue.number)
+                        : undefined
+                    }
+                    isChecked={multi.isChecked(key)}
+                    onCheckedChange={checked => multi.toggle(key, checked)}
+                    onMouseEnter={() => setSelectedIndex(index)}
+                    onClick={bg => onSelectIssue(issue, bg)}
+                    onInvestigate={bg => onInvestigateIssue(issue, bg)}
+                    onPreview={() => onPreviewIssue(issue)}
+                    onLabelClick={handleLabelClick}
+                    showSource={showSource}
+                    githubAvatars={provider === 'github'}
+                  />
+                </Fragment>
               )
             })}
             {isSearching && (

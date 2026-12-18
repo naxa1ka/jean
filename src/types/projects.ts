@@ -1,5 +1,36 @@
 import type { LabelData, Session } from '@/types/chat'
 import type { AdvisoryContext, SecurityAlertContext } from '@/types/github'
+import type { MagicCodeReviewConfig, MagicCommand } from '@/types/preferences'
+
+/**
+ * Per-project magic overrides (projects.json `magic`, local machine only).
+ * Map keys are the json keys of the matching global `magic_*` struct; an
+ * absent key inherits the global value.
+ */
+export interface MagicOverrides {
+  prompts?: Record<string, string>
+  models?: Record<string, string>
+  backends?: Record<string, string>
+  providers?: Record<string, string>
+  efforts?: Record<string, string>
+  modes?: Record<string, string>
+  review_configs?: MagicCodeReviewConfig[]
+  commands?: MagicCommand[]
+}
+
+/** A custom command shared in a repo's jean.json (prompt text only). */
+export interface JeanMagicCommand {
+  id: string
+  name: string
+  prompt: string
+  target: MagicCommand['target']
+}
+
+/** jean.json `magic` block. Untrusted: prompt text only. */
+export interface JeanMagic {
+  prompts?: Record<string, string>
+  commands?: JeanMagicCommand[]
+}
 
 /**
  * Type of session (base branch or worktree)
@@ -8,27 +39,13 @@ export type SessionType = 'worktree' | 'base'
 
 export type WorktreeSortMode = 'created' | 'last_activity' | 'manual'
 
+/**
+ * How the project canvas groups its rows. 'state' groups by Needs input,
+ * Running and Idle; 'server' groups by the Jean server a worktree lives on.
+ */
+export type WorktreeGroupMode = 'state' | 'server'
+
 export type WorktreeOrigin = 'manual' | 'auto_fix'
-
-/** Per-project native plan queue settings (`.jean/plans/` runner). */
-export interface ProjectPlanQueueSettings {
-  /** The runner starts plans for this project only when true. Default false. */
-  enabled: boolean
-  /** Model for plans with no `<!-- model: <id> -->` pin. null = Jean's default. */
-  default_model?: string | null
-  /** After a plan, triage its reported findings and apply one fix round. Default false. */
-  fix_findings?: boolean
-}
-
-/** Per-project pool of ready worktrees. `1 <= min_idle <= max_idle <= 10`. */
-export interface ProjectWorktreePoolSettings {
-  /** The maintainer keeps idle worktrees only when true. Default false. */
-  enabled: boolean
-  /** Refill starts when fewer idle worktrees are ready. Default 1. */
-  min_idle: number
-  /** Refill fills up to this count; extra idle worktrees are removed. Default 2. */
-  max_idle: number
-}
 
 export interface ProjectAutoFixSettings {
   enabled: boolean
@@ -174,6 +191,8 @@ export interface Project {
   linear_api_key?: string | null
   /** Linear team ID to filter issues (undefined/null = show all teams) */
   linear_team_id?: string | null
+  /** Plane settings for this project; empty values fall back to global settings */
+  plane?: PlaneProjectSettings | null
   /** Sentry auth token override for this project */
   sentry_auth_token?: string | null
   /** Sentry organization slug */
@@ -188,25 +207,14 @@ export interface Project {
   linked_project_ids?: string[]
   /** Per-project automated issue fixing settings */
   auto_fix_settings?: ProjectAutoFixSettings | null
-  /** Per-project native plan queue settings */
-  plan_queue_settings?: ProjectPlanQueueSettings | null
-  worktree_pool_settings?: ProjectWorktreePoolSettings | null
   /** Number of active worktrees, included in the lightweight project list response */
   worktree_count?: number
   /** Whether an active base-branch session exists */
   has_base_session?: boolean
   /** SSH target when this project is a managed server */
   server?: ProjectServer | null
-  /** Named groups of this project's worktrees (empty/undefined = no groups) */
-  worktree_groups?: WorktreeGroup[]
-}
-
-/** A named group of worktrees inside one project. Ids are raw UUIDs, never server-scoped. */
-export interface WorktreeGroup {
-  id: string
-  name: string
-  /** Display order among the project's groups (lower = higher) */
-  order: number
+  /** Per-project magic prompt/setting overrides (absent = inherit global) */
+  magic?: MagicOverrides
 }
 
 export function isServerProject(project: Project): boolean {
@@ -323,6 +331,10 @@ export interface Worktree {
   issue_number?: number
   /** Linear issue identifier (e.g. "ENG-123", if created from a Linear issue) */
   linear_issue_identifier?: string
+  /** Sentry issue short ID (e.g. "JEAN-42", if created from a Sentry issue) */
+  sentry_issue_short_id?: string
+  /** Plane work item identifier (e.g. "PROJ-123", if created from a Plane work item) */
+  plane_work_item_identifier?: string
   /** Dependabot security alert number (if created from a security alert) */
   security_alert_number?: number
   /** Dependabot security alert URL on GitHub */
@@ -369,8 +381,6 @@ export interface Worktree {
   order: number
   /** Origin/category for this worktree */
   origin?: WorktreeOrigin
-  /** Worktree group this worktree belongs to (unknown id = ungrouped) */
-  group_id?: string | null
   /** Unix timestamp when the worktree was deleted (undefined = live) */
   archived_at?: number
   /** Unix timestamp when worktree was last opened/viewed by the user */
@@ -437,17 +447,6 @@ export interface WorktreeCreateErrorEvent {
 // =============================================================================
 // Worktree Deletion Events (from Rust backend)
 // =============================================================================
-
-/** Event payload when a worktree is archived */
-export interface WorktreeArchivedEvent {
-  id: string
-  project_id: string
-}
-
-/** Event payload when a worktree is restored from the archive */
-export interface WorktreeUnarchivedEvent {
-  worktree: Worktree
-}
 
 /** Event payload when worktree deletion starts */
 export interface WorktreeDeletingEvent {
@@ -806,4 +805,14 @@ export interface MergeConflictsResponse {
   conflicts: string[]
   /** Diff showing conflict markers */
   conflict_diff: string
+}
+
+/** Per-project Plane settings (snake_case, persisted) */
+export interface PlaneProjectSettings {
+  api_key?: string | null
+  workspace_slug?: string | null
+  /** API base URL; empty = Plane Cloud (https://api.plane.so) */
+  base_url?: string | null
+  /** Plane project UUID to filter work items; empty = all projects */
+  project_id?: string | null
 }

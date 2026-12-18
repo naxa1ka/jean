@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { FALLBACK_APP_VERSION } from './app-version'
+import type * as TransportNamespace from './transport'
+import { installNativeBridge } from '@/test/native-bridge'
 
 const setWsConnectedMock = vi.fn()
 
@@ -10,6 +12,8 @@ class MockWebSocket {
   static CLOSING = 2
   static CLOSED = 3
   static instances: MockWebSocket[] = []
+  /** False: new sockets stay CONNECTING, as on a dead network path. */
+  static autoOpen = true
 
   readyState = MockWebSocket.CONNECTING
   onopen: ((event: Event) => void) | null = null
@@ -24,6 +28,7 @@ class MockWebSocket {
 
   constructor(public url: string) {
     MockWebSocket.instances.push(this)
+    if (!MockWebSocket.autoOpen) return
     queueMicrotask(() => {
       this.readyState = MockWebSocket.OPEN
       this.onopen?.(new Event('open'))
@@ -35,17 +40,24 @@ class MockWebSocket {
   }
 }
 
+/** Sign-in resolves over several promise hops before the socket opens. */
 async function flushAsync() {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+  for (let hop = 0; hop < 12; hop++) await Promise.resolve()
 }
 
 function getWs(index: number): MockWebSocket {
   const ws = MockWebSocket.instances[index]
   if (!ws) throw new Error(`Expected websocket instance ${index}`)
   return ws
+}
+
+type TransportModule = typeof TransportNamespace
+const loadedTransports: TransportModule[] = []
+
+/** A transport left over from one test reconnects during the next one. */
+function trackTransport(transport: TransportModule): TransportModule {
+  loadedTransports.push(transport)
+  return transport
 }
 
 async function loadTransportModule() {
@@ -60,12 +72,11 @@ async function loadTransportModule() {
     getActiveRemoteConnection: () => null,
     getRemoteConnections: () => [],
   }))
-  return import('./transport')
+  return trackTransport(await import('./transport'))
 }
 
-async function loadNativeTransportModule(
-  tauriInvoke: ReturnType<typeof vi.fn>
-) {
+/** Callers that reach the native bridge install it with installNativeBridge(). */
+async function loadNativeTransportModule() {
   vi.resetModules()
   vi.doMock('./environment', () => ({
     isNativeApp: () => true,
@@ -73,8 +84,7 @@ async function loadNativeTransportModule(
     setWsConnected: setWsConnectedMock,
     setWebAccessEnabled: vi.fn(),
   }))
-  vi.doMock('@tauri-apps/api/core', () => ({ invoke: tauriInvoke }))
-  return import('./transport')
+  return trackTransport(await import('./transport'))
 }
 
 async function loadRemoteNativeTransportModule(
@@ -87,7 +97,6 @@ async function loadRemoteNativeTransportModule(
     sshHost?: string
     sshPort?: number
   },
-  tauriInvoke?: ReturnType<typeof vi.fn>,
   options?: { nativeOpenAllowed?: boolean }
 ) {
   vi.resetModules()
@@ -108,16 +117,14 @@ async function loadRemoteNativeTransportModule(
       },
     getRemoteConnections: () => (remote ? [remote] : []),
   }))
-  if (tauriInvoke) {
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke: tauriInvoke }))
-  }
-  return import('./transport')
+  return trackTransport(await import('./transport'))
 }
 
 describe('transport bootstrap', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     MockWebSocket.instances = []
+    MockWebSocket.autoOpen = true
     localStorage.clear()
     vi.stubGlobal('WebSocket', MockWebSocket)
     // Auth responses include the local package version so native remote
@@ -135,11 +142,12 @@ describe('transport bootstrap', () => {
   })
 
   afterEach(() => {
+    for (const transport of loadedTransports.splice(0)) {
+      transport.getLegacyWsTransport().dispose()
+    }
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.doUnmock('./environment')
-    vi.doUnmock('@tauri-apps/api/core')
-    vi.doUnmock('@tauri-apps/api/event')
     vi.doUnmock('./remote-connections')
     vi.doUnmock('./server-connections')
   })
@@ -147,7 +155,7 @@ describe('transport bootstrap', () => {
   it('routes composite resource commands to their owning server', async () => {
     const invokeOnServer = vi.fn(async () => [{ id: 'w1', project_id: 'p1' }])
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadNativeTransportModule(vi.fn())
+    const transport = await loadNativeTransportModule()
 
     const result = await transport.invoke('list_worktrees', {
       projectId: 'remote%3Aone:project%2F1',
@@ -171,7 +179,7 @@ describe('transport bootstrap', () => {
   it('strips scoped ids from commands sent straight to a server', async () => {
     const invokeOnServer = vi.fn(async () => ({ id: 'p9' }))
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadNativeTransportModule(vi.fn())
+    const transport = await loadNativeTransportModule()
 
     await transport.invokeForServer('remote-1', 'add_project', {
       path: '/srv/qrcode',
@@ -187,7 +195,7 @@ describe('transport bootstrap', () => {
   it('sends a pasted-text read to the server of the session that owns it', async () => {
     const invokeOnServer = vi.fn(async () => ({ content: 'notes', size: 5 }))
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadNativeTransportModule(vi.fn())
+    const transport = await loadNativeTransportModule()
 
     await transport.invoke('read_pasted_text', {
       path: '/srv/jean/pasted-texts/a.txt',
@@ -204,7 +212,7 @@ describe('transport bootstrap', () => {
   it('rejects a path command that does not say which server owns the path', async () => {
     const invokeOnServer = vi.fn()
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadNativeTransportModule(vi.fn())
+    const transport = await loadNativeTransportModule()
 
     await expect(
       transport.invoke('read_pasted_text', { path: '/tmp/a.txt' })
@@ -217,7 +225,7 @@ describe('transport bootstrap', () => {
   it('routes path-only Git and GitHub commands to a remote owner', async () => {
     const invokeOnServer = vi.fn(async () => ({ issues: [], totalCount: 0 }))
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadNativeTransportModule(vi.fn())
+    const transport = await loadNativeTransportModule()
     const { registerServerResourcePath } =
       await import('./server-command-routing')
     registerServerResourcePath('remote-1', '/srv/project')
@@ -260,33 +268,35 @@ describe('transport bootstrap', () => {
   })
 
   it('keeps native menu listeners on the local shell for remote connections', async () => {
-    const tauriListen = vi.fn().mockResolvedValue(() => {
-      /* noop cleanup */
-    })
-    vi.doMock('@tauri-apps/api/event', () => ({ listen: tauriListen }))
+    const bridge = installNativeBridge()
     const transport = await loadRemoteNativeTransportModule()
     const handler = vi.fn()
 
     await transport.listenLocal('menu-quick-menu', handler)
+    bridge.emit('menu-quick-menu', { item: 'quick' })
 
-    expect(tauriListen).toHaveBeenCalledWith('menu-quick-menu', handler)
+    expect(handler).toHaveBeenCalledWith({
+      event: 'menu-quick-menu',
+      payload: { item: 'quick' },
+    })
     expect(MockWebSocket.instances).toHaveLength(0)
   })
 
-  it('makes native listener cleanup idempotent and contains teardown errors', async () => {
-    const cleanup = vi
-      .fn()
-      .mockRejectedValue(new Error('listener already gone'))
-    const tauriListen = vi.fn().mockResolvedValue(cleanup)
-    vi.doMock('@tauri-apps/api/event', () => ({ listen: tauriListen }))
-    const transport = await loadNativeTransportModule(vi.fn())
+  it('makes native listener cleanup idempotent', async () => {
+    const bridge = installNativeBridge()
+    const transport = await loadNativeTransportModule()
+    const handler = vi.fn()
 
-    const unlisten = await transport.listen('chat:chunk', vi.fn())
+    const unlisten = await transport.listen('chat:chunk', handler)
+    bridge.emit('chat:chunk', { content: 'first' })
 
     expect(unlisten()).toBeUndefined()
     expect(unlisten()).toBeUndefined()
-    await flushAsync()
-    expect(cleanup).toHaveBeenCalledTimes(1)
+    bridge.emit('chat:chunk', { content: 'after unlisten' })
+    expect(handler).toHaveBeenCalledExactlyOnceWith({
+      event: 'chat:chunk',
+      payload: { content: 'first' },
+    })
   })
 
   it('explains how to troubleshoot a reachable remote rejected by the desktop client', async () => {
@@ -312,7 +322,8 @@ describe('transport bootstrap', () => {
 
     await waitFor(() => expect(MockWebSocket.instances.length).toBe(1))
     expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining('api/auth?token=link-token')
+      expect.stringContaining('api/auth?token=link-token'),
+      expect.anything()
     )
     expect(localStorage.setItem).not.toHaveBeenCalled()
     expect(window.location.search).toBe('?tab=1')
@@ -329,7 +340,8 @@ describe('transport bootstrap', () => {
 
     await waitFor(() => expect(MockWebSocket.instances.length).toBe(1))
     expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining('token=legacy-token')
+      expect.stringContaining('token=legacy-token'),
+      expect.anything()
     )
     expect(localStorage.removeItem).toHaveBeenCalledWith('jean-http-token')
     vi.mocked(localStorage.getItem).mockImplementation(() => null)
@@ -341,7 +353,10 @@ describe('transport bootstrap', () => {
     transport.connectTransport()
 
     await waitFor(() => expect(MockWebSocket.instances.length).toBe(1))
-    expect(fetch).toHaveBeenCalledWith(expect.not.stringContaining('token='))
+    expect(fetch).toHaveBeenCalledWith(
+      expect.not.stringContaining('token='),
+      expect.anything()
+    )
   })
 
   it('signs out by revoking the server session', async () => {
@@ -379,7 +394,8 @@ describe('transport bootstrap', () => {
 
     await waitFor(() =>
       expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining('token=refused-token')
+        expect.stringContaining('token=refused-token'),
+        expect.anything()
       )
     )
     await waitFor(() => expect(rejected.result.current).toBe('rejected'))
@@ -402,32 +418,64 @@ describe('transport bootstrap', () => {
     expect(result.current).toBeNull()
   })
 
-  it('routes shared native commands through the jean-core dispatcher', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue([{ id: 'project-1' }])
-    const transport = await loadNativeTransportModule(tauriInvoke)
+  it('routes shared native commands to the local core over the native bridge', async () => {
+    const bridge = installNativeBridge()
+    bridge.call.mockResolvedValue([{ id: 'project-1' }])
+    const transport = await loadNativeTransportModule()
 
-    await transport.invoke('list_projects')
+    await expect(transport.invoke('list_projects')).resolves.toEqual([
+      { id: 'project-1' },
+    ])
 
-    expect(tauriInvoke).toHaveBeenCalledWith('dispatch_core_command', {
-      command: 'list_projects',
-      args: {},
-    })
+    expect(bridge.call).toHaveBeenCalledWith('Jean.Invoke', 'list_projects', {})
   })
 
-  it('keeps desktop-only commands on their native Tauri handlers', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
-    const transport = await loadNativeTransportModule(tauriInvoke)
+  it('keeps desktop-only commands on the local native bridge with a remote connection', async () => {
+    const bridge = installNativeBridge()
+    const transport = await loadRemoteNativeTransportModule()
 
     await transport.invoke('set_window_vibrancy', { enabled: true })
 
-    expect(tauriInvoke).toHaveBeenCalledWith('set_window_vibrancy', {
-      enabled: true,
-    })
+    expect(MockWebSocket.instances).toHaveLength(0)
+
+    expect(bridge.call).toHaveBeenCalledWith(
+      'Jean.Invoke',
+      'set_window_vibrancy',
+      {
+        enabled: true,
+      }
+    )
   })
 
-  it('keeps path-routed local Open In commands on native Tauri handlers', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
-    const transport = await loadNativeTransportModule(tauriInvoke)
+  it.each([
+    ['open_file_in_default_app', { path: '/Users/jean/a.ts', editor: 'zed' }],
+    ['open_worktree_in_finder', { worktreePath: '/Users/jean/project' }],
+    [
+      'open_worktree_in_editor',
+      { worktreePath: '/Users/jean/project', editor: 'zed' },
+    ],
+    [
+      'open_worktree_in_terminal',
+      { worktreePath: '/Users/jean/project', terminal: 'ghostty' },
+    ],
+  ])(
+    'keeps explicitly local %s on the native bridge',
+    async (command, args) => {
+      const bridge = installNativeBridge()
+      const invokeOnServer = vi.fn()
+      vi.doMock('./server-connections', () => ({ invokeOnServer }))
+      const transport = await loadNativeTransportModule()
+
+      await transport.invokeForOptionalServer('local', command, args)
+
+      expect(bridge.call).toHaveBeenCalledWith('Jean.Invoke', command, args)
+      expect(invokeOnServer).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps path-routed local Open In commands on the native bridge', async () => {
+    const bridge = installNativeBridge()
+    const transport = await loadNativeTransportModule()
     const { registerServerResourcePath } =
       await import('./server-command-routing')
     registerServerResourcePath('local', '/Users/jean/project')
@@ -436,9 +484,13 @@ describe('transport bootstrap', () => {
       worktreePath: '/Users/jean/project',
     })
 
-    expect(tauriInvoke).toHaveBeenCalledWith('open_worktree_in_finder', {
-      worktreePath: '/Users/jean/project',
-    })
+    expect(bridge.call).toHaveBeenCalledWith(
+      'Jean.Invoke',
+      'open_worktree_in_finder',
+      {
+        worktreePath: '/Users/jean/project',
+      }
+    )
   })
 
   it('keeps local IDs raw for commands routed by a base-session path', async () => {
@@ -447,8 +499,9 @@ describe('transport bootstrap', () => {
       active_session_id: 'session-1',
       sessions: [{ id: 'session-1', worktree_id: 'worktree-1' }],
     }
-    const tauriInvoke = vi.fn().mockResolvedValue(sessions)
-    const transport = await loadNativeTransportModule(tauriInvoke)
+    const bridge = installNativeBridge()
+    bridge.call.mockResolvedValue(sessions)
+    const transport = await loadNativeTransportModule()
     const { registerServerResourcePath } =
       await import('./server-command-routing')
     registerServerResourcePath('local', '/Users/jean/project')
@@ -462,104 +515,104 @@ describe('transport bootstrap', () => {
   })
 
   it('opens remote worktrees in local Zed via ssh:// targets', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
-    const transport = await loadRemoteNativeTransportModule(
-      {
-        id: 'remote-1',
-        name: 'Server',
-        url: 'https://jean.example.com',
-        token: 'secret',
-        sshUser: 'ubuntu',
-        sshHost: '192.168.1.50',
-      },
-      tauriInvoke
-    )
+    const bridge = installNativeBridge()
+    const transport = await loadRemoteNativeTransportModule({
+      id: 'remote-1',
+      name: 'Server',
+      url: 'https://jean.example.com',
+      token: 'secret',
+      sshUser: 'ubuntu',
+      sshHost: '192.168.1.50',
+    })
 
     await transport.invoke('open_worktree_in_editor', {
       worktreePath: '/home/ubuntu/jean/app/feature',
       editor: 'zed',
     })
 
-    expect(tauriInvoke).toHaveBeenCalledWith('open_worktree_in_editor', {
-      worktreePath: 'ssh://ubuntu@192.168.1.50/home/ubuntu/jean/app/feature',
-      editor: 'zed',
-    })
+    expect(bridge.call).toHaveBeenCalledWith(
+      'Jean.Invoke',
+      'open_worktree_in_editor',
+      {
+        worktreePath: 'ssh://ubuntu@192.168.1.50/home/ubuntu/jean/app/feature',
+        editor: 'zed',
+      }
+    )
   })
 
   it('opens an explicitly owned remote file in local Zed via ssh', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
+    const bridge = installNativeBridge()
     const invokeOnServer = vi.fn()
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadRemoteNativeTransportModule(
-      {
-        id: 'remote-1',
-        name: 'Server',
-        url: 'https://jean.example.com',
-        token: 'secret',
-        sshUser: 'ubuntu',
-        sshHost: '192.168.1.50',
-      },
-      tauriInvoke
-    )
+    const transport = await loadRemoteNativeTransportModule({
+      id: 'remote-1',
+      name: 'Server',
+      url: 'https://jean.example.com',
+      token: 'secret',
+      sshUser: 'ubuntu',
+      sshHost: '192.168.1.50',
+    })
 
     await transport.invokeForServer('remote-1', 'open_file_in_default_app', {
       path: '/home/ubuntu/jean/app/src/main.ts',
       editor: 'zed',
     })
 
-    expect(tauriInvoke).toHaveBeenCalledWith('open_file_in_default_app', {
-      path: 'ssh://ubuntu@192.168.1.50/home/ubuntu/jean/app/src/main.ts',
-      editor: 'zed',
-      line: undefined,
-      column: undefined,
-    })
+    expect(bridge.call).toHaveBeenCalledWith(
+      'Jean.Invoke',
+      'open_file_in_default_app',
+      {
+        path: 'ssh://ubuntu@192.168.1.50/home/ubuntu/jean/app/src/main.ts',
+        editor: 'zed',
+        line: undefined,
+        column: undefined,
+      }
+    )
     expect(invokeOnServer).not.toHaveBeenCalled()
   })
 
   it('opens remote worktrees in a local terminal through SSH', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
-    const transport = await loadRemoteNativeTransportModule(
-      {
-        id: 'remote-1',
-        name: 'Server',
-        url: 'https://jean.example.com',
-        token: 'secret',
-        sshUser: 'ubuntu',
-        sshHost: '192.168.1.50',
-        sshPort: 2222,
-      },
-      tauriInvoke
-    )
+    const bridge = installNativeBridge()
+    const transport = await loadRemoteNativeTransportModule({
+      id: 'remote-1',
+      name: 'Server',
+      url: 'https://jean.example.com',
+      token: 'secret',
+      sshUser: 'ubuntu',
+      sshHost: '192.168.1.50',
+      sshPort: 2222,
+    })
 
     await transport.invoke('open_worktree_in_terminal', {
       worktreePath: '/home/ubuntu/jean/app/feature',
       terminal: 'ghostty',
     })
 
-    expect(tauriInvoke).toHaveBeenCalledWith('open_worktree_in_terminal', {
-      worktreePath: '/home/ubuntu/jean/app/feature',
-      terminal: 'ghostty',
-      sshUser: 'ubuntu',
-      sshHost: '192.168.1.50',
-      sshPort: 2222,
-    })
+    expect(bridge.call).toHaveBeenCalledWith(
+      'Jean.Invoke',
+      'open_worktree_in_terminal',
+      {
+        worktreePath: '/home/ubuntu/jean/app/feature',
+        terminal: 'ghostty',
+        sshUser: 'ubuntu',
+        sshHost: '192.168.1.50',
+        sshPort: 2222,
+      }
+    )
   })
 
   it('opens an owned remote worktree in local Zed instead of its headless server', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
+    const bridge = installNativeBridge()
     const invokeOnServer = vi.fn()
     vi.doMock('./server-connections', () => ({ invokeOnServer }))
-    const transport = await loadRemoteNativeTransportModule(
-      {
-        id: 'remote-1',
-        name: 'Server',
-        url: 'https://jean.example.com',
-        token: 'secret',
-        sshUser: 'ubuntu',
-        sshHost: '192.168.1.50',
-      },
-      tauriInvoke
-    )
+    const transport = await loadRemoteNativeTransportModule({
+      id: 'remote-1',
+      name: 'Server',
+      url: 'https://jean.example.com',
+      token: 'secret',
+      sshUser: 'ubuntu',
+      sshHost: '192.168.1.50',
+    })
     const { registerServerResourcePath } =
       await import('./server-command-routing')
     registerServerResourcePath('remote-1', '/home/ubuntu/jean/app/feature')
@@ -569,17 +622,21 @@ describe('transport bootstrap', () => {
       editor: 'zed',
     })
 
-    expect(tauriInvoke).toHaveBeenCalledWith('open_worktree_in_editor', {
-      worktreePath: 'ssh://ubuntu@192.168.1.50/home/ubuntu/jean/app/feature',
-      editor: 'zed',
-    })
+    expect(bridge.call).toHaveBeenCalledWith(
+      'Jean.Invoke',
+      'open_worktree_in_editor',
+      {
+        worktreePath: 'ssh://ubuntu@192.168.1.50/home/ubuntu/jean/app/feature',
+        editor: 'zed',
+      }
+    )
     expect(invokeOnServer).not.toHaveBeenCalled()
   })
 
   it('prefers backend native-open over ssh:// remap when the remote allows it', async () => {
     // WSL/--allow-native-open headless: editor must go through WebSocket
     // dispatch (same as Finder/Terminal), not local Windows-side ssh://.
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
+    const bridge = installNativeBridge()
     const transport = await loadRemoteNativeTransportModule(
       {
         id: 'remote-1',
@@ -587,7 +644,6 @@ describe('transport bootstrap', () => {
         url: 'http://127.0.0.1:3456',
         token: 'secret',
       },
-      tauriInvoke,
       { nativeOpenAllowed: true }
     )
 
@@ -610,22 +666,19 @@ describe('transport bootstrap', () => {
     ws.receive({ type: 'response', id: sent.id, data: null })
     await request
 
-    expect(tauriInvoke).not.toHaveBeenCalled()
+    expect(bridge.call).not.toHaveBeenCalled()
   })
 
   it('rejects non-Zed remote editor opens with a clear error', async () => {
-    const tauriInvoke = vi.fn().mockResolvedValue(undefined)
-    const transport = await loadRemoteNativeTransportModule(
-      {
-        id: 'remote-1',
-        name: 'Server',
-        url: 'https://jean.example.com',
-        token: 'secret',
-        sshUser: 'ubuntu',
-        sshHost: '192.168.1.50',
-      },
-      tauriInvoke
-    )
+    const bridge = installNativeBridge()
+    const transport = await loadRemoteNativeTransportModule({
+      id: 'remote-1',
+      name: 'Server',
+      url: 'https://jean.example.com',
+      token: 'secret',
+      sshUser: 'ubuntu',
+      sshHost: '192.168.1.50',
+    })
 
     await expect(
       transport.invoke('open_worktree_in_editor', {
@@ -633,7 +686,7 @@ describe('transport bootstrap', () => {
         editor: 'vscode',
       })
     ).rejects.toThrow(/Zed/)
-    expect(tauriInvoke).not.toHaveBeenCalled()
+    expect(bridge.call).not.toHaveBeenCalled()
   })
 
   it('does not open websocket until bootstrap explicitly connects it', async () => {
@@ -743,7 +796,7 @@ describe('transport bootstrap', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
-  it('keeps idle websocket alive when app-level heartbeats arrive', async () => {
+  it('gives an older server 25s for its first heartbeat, then its 50s window', async () => {
     vi.useFakeTimers()
     const transport = await loadTransportModule()
 
@@ -751,17 +804,29 @@ describe('transport bootstrap', () => {
     await flushAsync()
 
     const ws = getWs(0)
-    vi.advanceTimersByTime(49_000)
+    vi.advanceTimersByTime(24_000)
     expect(ws.close).not.toHaveBeenCalled()
 
     ws.receive({ type: 'heartbeat' })
-    vi.advanceTimersByTime(40_000)
+    vi.advanceTimersByTime(49_000)
     expect(ws.close).not.toHaveBeenCalled()
 
-    vi.advanceTimersByTime(11_000)
+    vi.advanceTimersByTime(2_000)
     expect(ws.close).toHaveBeenCalledTimes(1)
+  })
 
-    vi.useRealTimers()
+  it('drops a socket that never sends a first heartbeat after 25s', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    transport.connectTransport()
+    await flushAsync()
+    const ws = getWs(0)
+
+    vi.advanceTimersByTime(25_000)
+    expect(ws.close).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1_000)
+    expect(ws.close).toHaveBeenCalledTimes(1)
   })
 
   it('replaces a stale websocket immediately when the page returns', async () => {
@@ -775,8 +840,11 @@ describe('transport bootstrap', () => {
     transport.connectTransport()
     await flushAsync()
     const ws = getWs(0)
+    ws.receive({ type: 'heartbeat', interval_ms: 5_000 })
 
-    vi.advanceTimersByTime(51_000)
+    // A suspended page: the clock moves on but no timer runs.
+    vi.setSystemTime(Date.now() + 11_000)
+    expect(ws.close).not.toHaveBeenCalled()
     act(() => document.dispatchEvent(new Event('visibilitychange')))
 
     expect(ws.close).toHaveBeenCalledTimes(1)
@@ -824,7 +892,7 @@ describe('transport bootstrap', () => {
     expect(ws.close).toHaveBeenCalledTimes(1)
   })
 
-  it('drops a silent socket after three announced heartbeat intervals', async () => {
+  it('drops a silent socket after two announced heartbeat intervals', async () => {
     vi.useFakeTimers()
     const transport = await loadTransportModule()
     transport.connectTransport()
@@ -832,14 +900,15 @@ describe('transport bootstrap', () => {
     const ws = getWs(0)
 
     ws.receive({ type: 'heartbeat', interval_ms: 5_000 })
-    vi.advanceTimersByTime(14_000)
+    vi.advanceTimersByTime(9_000)
     expect(ws.close).not.toHaveBeenCalled()
 
     ws.receive({ type: 'heartbeat', interval_ms: 5_000 })
-    vi.advanceTimersByTime(14_000)
+    vi.advanceTimersByTime(10_000)
     expect(ws.close).not.toHaveBeenCalled()
 
-    vi.advanceTimersByTime(6_000)
+    // Checked every second: dead at most 11s after the last frame.
+    vi.advanceTimersByTime(1_000)
     expect(ws.close).toHaveBeenCalledTimes(1)
   })
 
@@ -904,7 +973,8 @@ describe('transport bootstrap', () => {
     expect(ws.close).not.toHaveBeenCalled()
   })
 
-  it('recovers on wake when an established socket closed without a reload', async () => {
+  it('retries at once on wake instead of waiting out the backoff', async () => {
+    vi.useFakeTimers()
     Object.defineProperty(document, 'hidden', {
       configurable: true,
       value: false,
@@ -912,27 +982,71 @@ describe('transport bootstrap', () => {
     const transport = await loadTransportModule()
     transport.connectTransport()
     await flushAsync()
-    const recover = vi.fn()
-    transport.onEstablishedWsDisconnect(recover)
 
+    vi.mocked(fetch).mockRejectedValue(new TypeError('network changed'))
     getWs(0).close()
-    expect(recover).toHaveBeenCalledTimes(1)
+    // 250ms + 500ms + 1s + 2s of failed attempts: the next wait is 4s.
+    await vi.advanceTimersByTimeAsync(3_750)
+    expect(MockWebSocket.instances).toHaveLength(1)
 
-    // The reload did not happen (page frozen). Wake must recover again.
-    window.dispatchEvent(new Event('pageshow'))
-    expect(recover).toHaveBeenCalledTimes(2)
+    vi.mocked(fetch).mockResolvedValue({ ok: true } as Response)
+    window.dispatchEvent(new Event('online'))
+    await flushAsync()
+
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(transport.isTransportConnected()).toBe(true)
   })
 
-  it('recovers at once when the listener registers after the socket dropped', async () => {
+  it('aborts a sign-in probe that hangs on the old network when the page wakes', async () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    })
+    const transport = await loadTransportModule()
+    transport.connectTransport()
+    await flushAsync()
+
+    vi.mocked(fetch).mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError'))
+          )
+        })
+    )
+    getWs(0).close()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(MockWebSocket.instances).toHaveLength(1)
+
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(250)
+
+    expect(MockWebSocket.instances).toHaveLength(2)
+  })
+
+  it('keeps the first sign-in probe when pageshow fires during page load', async () => {
+    const transport = await loadTransportModule()
+
+    transport.connectTransport()
+    window.dispatchEvent(new Event('pageshow'))
+    await flushAsync()
+
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(transport.isTransportConnected()).toBe(true)
+  })
+
+  it('reports a drop that is still in progress to a late recovery listener', async () => {
     const transport = await loadTransportModule()
     transport.connectTransport()
     await flushAsync()
 
     getWs(0).close()
-    const recover = vi.fn()
-    transport.onEstablishedWsDisconnect(recover)
+    const disconnected = vi.fn()
+    transport.onWsRecovery({ disconnected })
 
-    expect(recover).toHaveBeenCalledTimes(1)
+    expect(disconnected).toHaveBeenCalledTimes(1)
   })
 
   it('uses extended timeout for terminal lifecycle commands', async () => {
@@ -1002,40 +1116,446 @@ describe('transport bootstrap', () => {
     )
   })
 
-  it('does not open a second socket after an established connection closes', async () => {
+  it('reopens the socket in memory after an established connection closes', async () => {
     const transport = await loadTransportModule()
+    const handler = vi.fn()
+    await transport.listen('chat:chunk', handler)
 
     transport.connectTransport()
     await flushAsync()
 
-    const firstWs = getWs(0)
-    firstWs.close()
-    await new Promise(resolve => setTimeout(resolve, 150))
+    getWs(0).close()
+    expect(transport.isTransportConnected()).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 300))
     await flushAsync()
 
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(transport.isTransportConnected()).toBe(true)
+    // Listeners registered before the drop receive the new socket's events.
+    getWs(1).receive({
+      type: 'event',
+      event: 'chat:chunk',
+      payload: { session_id: 's1', content: 'after' },
+      seq: 9,
+    })
+    expect(handler).toHaveBeenCalledWith({
+      payload: { session_id: 's1', content: 'after' },
+    })
+  })
+
+  it('backs off from 250ms to 5s while the server stays unreachable', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    transport.connectTransport()
+    await flushAsync()
+    const fetchMock = vi.mocked(fetch)
+    fetchMock.mockClear()
+    fetchMock.mockRejectedValue(new TypeError('offline'))
+
+    getWs(0).close()
+    const attemptsAt = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms)
+      return fetchMock.mock.calls.length
+    }
+
+    expect(await attemptsAt(249)).toBe(0)
+    expect(await attemptsAt(1)).toBe(1) // 250ms
+    expect(await attemptsAt(500)).toBe(2)
+    expect(await attemptsAt(1_000)).toBe(3)
+    expect(await attemptsAt(2_000)).toBe(4)
+    expect(await attemptsAt(4_000)).toBe(5)
+    expect(await attemptsAt(4_999)).toBe(5)
+    expect(await attemptsAt(1)).toBe(6) // capped at 5s
+    expect(await attemptsAt(5_000)).toBe(7)
+  })
+
+  it('retries at once when a socket that was up for a while drops', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    transport.connectTransport()
+    await flushAsync()
+    const fetchMock = vi.mocked(fetch)
+    fetchMock.mockClear()
+    fetchMock.mockRejectedValue(new TypeError('offline'))
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    getWs(0).close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // The retry failed: back to the normal backoff.
+    await vi.advanceTimersByTimeAsync(499)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects commands pending at the drop and runs commands sent during the gap', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    transport.connectTransport()
+    await flushAsync()
+    const fetchMock = vi.mocked(fetch)
+
+    const pending = transport.invoke('send_chat_message', { message: 'hi' })
+    const pendingResult = pending.catch((error: Error) => error.message)
+    fetchMock.mockClear()
+    getWs(0).close()
+    expect(await pendingResult).toBe('WebSocket disconnected')
+
+    // Sent while disconnected: waits for the backoff, does not start a
+    // connection attempt of its own.
+    const queued = transport.invoke<string>('get_server_platform')
+    await flushAsync()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(250)
+    const sent = getWs(1).send.mock.calls.map(call => JSON.parse(call[0]))
+    expect(sent.map(message => message.command)).toEqual([
+      'get_server_platform',
+    ])
+    getWs(1).receive({ type: 'response', id: sent[0].id, data: 'linux' })
+    await expect(queued).resolves.toBe('linux')
+  })
+
+  it('does not send a queued command whose caller already timed out', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    transport.connectTransport()
+    await flushAsync()
+
+    vi.mocked(fetch).mockRejectedValue(new TypeError('offline'))
+    getWs(0).close()
+    const queued = transport
+      .invoke('create_session', { name: 'x' })
+      .catch((error: Error) => error.message)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(await queued).toBe("Command 'create_session' timed out after 60s")
+
+    vi.mocked(fetch).mockResolvedValue({ ok: true } as Response)
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(getWs(1).send).not.toHaveBeenCalled()
+  })
+
+  it('holds events after a reconnect until the app has resynced', async () => {
+    const transport = await loadTransportModule()
+    const received: string[] = []
+    await transport.listen<{ content: string }>('chat:chunk', event => {
+      received.push(event.payload.content)
+    })
+    let finishResync: () => void = () => undefined
+    const disconnected = vi.fn()
+    transport.onWsRecovery({
+      disconnected,
+      reconnected: () =>
+        new Promise<void>(resolve => {
+          finishResync = resolve
+        }),
+    })
+    transport.connectTransport()
+    await flushAsync()
+    const chunk = (seq: number, content: string) => ({
+      type: 'event',
+      event: 'chat:chunk',
+      payload: { session_id: 's1', content },
+      seq,
+    })
+    getWs(0).receive(chunk(1, 'before'))
+
+    getWs(0).close()
+    expect(disconnected).toHaveBeenCalledTimes(1)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushAsync()
+
+    getWs(1).receive(chunk(7, 'live-1'))
+    getWs(1).receive(chunk(8, 'live-2'))
+    expect(received).toEqual(['before'])
+
+    finishResync()
+    await flushAsync()
+    expect(received).toEqual(['before', 'live-1', 'live-2'])
+
+    getWs(1).receive(chunk(9, 'live-3'))
+    expect(received).toEqual(['before', 'live-1', 'live-2', 'live-3'])
+  })
+
+  it('replays terminal output missed during the gap, in order', async () => {
+    const transport = await loadTransportModule()
+    const output: string[] = []
+    await transport.listen<{ data: string }>('terminal:output', event => {
+      output.push(event.payload.data)
+    })
+    let finishResync: () => void = () => undefined
+    transport.onWsRecovery({
+      disconnected: () => undefined,
+      reconnected: () =>
+        new Promise<void>(resolve => {
+          finishResync = resolve
+        }),
+    })
+    transport.connectTransport()
+    await flushAsync()
+    const term = (seq: number, data: string) => ({
+      type: 'event',
+      event: 'terminal:output',
+      payload: { terminal_id: 't1', data },
+      seq,
+    })
+    getWs(0).receive(term(10, 'a'))
+
+    getWs(0).close()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushAsync()
+
+    expect(JSON.parse(getWs(1).send.mock.calls[0]?.[0] ?? '')).toEqual({
+      type: 'terminal_replay',
+      terminal_id: 't1',
+      last_seq: 10,
+    })
+    // Live output can overtake the replay of older output; one event of the
+    // replay was already seen before the drop.
+    getWs(1).receive(term(13, 'd'))
+    getWs(1).receive(term(10, 'a'))
+    getWs(1).receive(term(11, 'b'))
+    getWs(1).receive(term(12, 'c'))
+    finishResync()
+    await flushAsync()
+
+    expect(output).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('asks for a reload when the reconnect reaches a restarted server', async () => {
+    const transport = await loadTransportModule()
+    const reloadRequired = vi.fn()
+    transport.onWsRecovery({ disconnected: () => undefined, reloadRequired })
+    transport.connectTransport()
+    await flushAsync()
+    getWs(0).receive({ type: 'heartbeat', interval_ms: 5_000, boot_id: 'a' })
+
+    getWs(0).close()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushAsync()
+    getWs(1).receive({ type: 'heartbeat', interval_ms: 5_000, boot_id: 'a' })
+    expect(reloadRequired).not.toHaveBeenCalled()
+
+    getWs(1).close()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushAsync()
+    getWs(2).receive({ type: 'heartbeat', interval_ms: 5_000, boot_id: 'b' })
+    expect(reloadRequired).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for a reload instead of reconnecting when the server serves a new web build', async () => {
+    const authBody = (webBuildId: string) =>
+      ({ ok: true, json: async () => ({ ok: true, webBuildId }) }) as Response
+    vi.mocked(fetch).mockResolvedValue(authBody('build-1'))
+    const transport = await loadTransportModule()
+    const reloadRequired = vi.fn()
+    transport.onWsRecovery({ disconnected: () => undefined, reloadRequired })
+    transport.connectTransport()
+    await flushAsync()
+    expect(MockWebSocket.instances).toHaveLength(1)
+
+    vi.mocked(fetch).mockResolvedValue(authBody('build-2'))
+    getWs(0).close()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushAsync()
+
+    expect(reloadRequired).toHaveBeenCalledTimes(1)
     expect(MockWebSocket.instances).toHaveLength(1)
   })
 
-  it('reconnects a parallel remote adapter five seconds after disconnect', async () => {
-    vi.useFakeTimers()
-    const transport = await loadTransportModule()
-    const adapter = new transport.WsTransport({
+  function createRemoteAdapter(transport: TransportModule) {
+    return new transport.WsTransport({
       serverId: 'remote-1',
       baseUrl: 'https://jean.example.com',
       getToken: () => 'secret',
       syncGlobalState: false,
     })
+  }
+
+  it('reconnects a parallel remote adapter at once after a long-lived socket drops', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    adapter.enableConnect()
+    await flushAsync()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    getWs(0).close()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushAsync()
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(adapter.connected).toBe(true)
+    adapter.dispose()
+  })
+
+  it('replaces a dead socket after resume when its close event never comes', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    adapter.enableConnect()
+    await flushAsync()
+    const states: boolean[] = []
+    adapter.subscribe(() => states.push(adapter.connected))
+
+    // iOS: a socket that died in the background stays CLOSING after close().
+    const dead = getWs(0)
+    dead.close.mockImplementation(() => {
+      dead.readyState = MockWebSocket.CLOSING
+    })
+    const pending = adapter.invoke('list_projects')
+    vi.setSystemTime(Date.now() + 60_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    await expect(pending).rejects.toThrow('WebSocket disconnected')
+    await vi.advanceTimersByTimeAsync(0)
+    await flushAsync()
+    expect(MockWebSocket.instances).toHaveLength(2)
+    // Offline, then online again: listeners see a reconnect and resync.
+    expect(states[0]).toBe(false)
+    expect(adapter.connected).toBe(true)
+
+    // A late close event from the dead socket does not end the new one.
+    dead.onclose?.(new Event('close'))
+    expect(adapter.connected).toBe(true)
+    adapter.dispose()
+  })
+
+  it('replaces a parallel remote adapter socket that stays silent after wake', async () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    })
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    adapter.enableConnect()
+    await flushAsync()
+    const ws = getWs(0)
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(1_500)
+
+    expect(ws.close).toHaveBeenCalledTimes(1)
+    adapter.dispose()
+  })
+
+  it("holds a parallel remote adapter's events until its resync settles", async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    const received: string[] = []
+    adapter.listen<{ content: string }>('chat:chunk', event => {
+      received.push(event.payload.content)
+    })
+    let finishResync: () => void = () => undefined
+    adapter.onRecovery({
+      disconnected: () => undefined,
+      reconnected: () =>
+        new Promise<void>(resolve => {
+          finishResync = resolve
+        }),
+    })
+    adapter.enableConnect()
+    await flushAsync()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    getWs(0).close()
+    await vi.advanceTimersByTimeAsync(0)
+    getWs(1).receive({
+      type: 'event',
+      event: 'chat:chunk',
+      payload: { session_id: 's1', content: 'live' },
+      seq: 3,
+    })
+    expect(received).toEqual([])
+
+    finishResync()
+    await flushAsync()
+    expect(received).toEqual(['live'])
+    adapter.dispose()
+  })
+
+  it('reconnects a parallel remote adapter without a sign-in probe', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    adapter.enableConnect()
+    await flushAsync()
+    const fetchMock = vi.mocked(fetch)
+    fetchMock.mockClear()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    getWs(0).close()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(adapter.connected).toBe(true)
+    adapter.dispose()
+  })
+
+  it('aborts a parallel remote adapter sign-in probe that hangs after resume', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    adapter.enableConnect()
+    await flushAsync()
+
+    const fetchMock = vi.mocked(fetch)
+    fetchMock.mockClear()
+    // The reconnect socket never opens on the old network path: it times
+    // out, and the next attempt signs in first.
+    MockWebSocket.autoOpen = false
+    await vi.advanceTimersByTimeAsync(5_000)
+    getWs(0).close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(fetchMock).not.toHaveBeenCalled()
+    MockWebSocket.autoOpen = true
+    // The first probe after the suspend never answers.
+    fetchMock.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_, reject) =>
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          )
+        )
+    )
+    await vi.advanceTimersByTimeAsync(5_000 + 500)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // The wake aborts it, and the next probe connects.
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(250)
+    await flushAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(adapter.connected).toBe(true)
+    adapter.dispose()
+  })
+
+  it('keeps retrying when a proxy answers 5xx for a parallel remote adapter', async () => {
+    vi.useFakeTimers()
+    const transport = await loadTransportModule()
+    const adapter = createRemoteAdapter(transport)
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+    } as Response)
 
     adapter.enableConnect()
     await flushAsync()
-    getWs(0).close()
+    expect(adapter.authError).toBeNull()
+    expect(MockWebSocket.instances).toHaveLength(0)
 
-    await vi.advanceTimersByTimeAsync(4_999)
-    expect(MockWebSocket.instances).toHaveLength(1)
-
-    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(5_000)
     await flushAsync()
-    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(adapter.connected).toBe(true)
+    adapter.dispose()
   })
 
   it('builds authenticated project-file URLs for a remote server avatar', async () => {
@@ -1066,56 +1586,39 @@ describe('transport bootstrap', () => {
     )
   })
 
-  it('notifies established disconnect listeners synchronously', async () => {
-    const transport = await loadTransportModule()
-    const onDisconnect = vi.fn()
+  it('builds asset-scheme URLs for local files in the desktop window', async () => {
+    const transport = await loadNativeTransportModule()
+    const { setServerPlatform } = await import('./platform')
+    const pasted =
+      '/home/jean/.local/share/com.jean.desktop/pasted-images/a b.png'
 
-    transport.onEstablishedWsDisconnect(onDisconnect)
+    setServerPlatform('linux')
+    expect(transport.convertServerFileSrc(undefined, pasted)).toBe(
+      'asset://localhost/%2Fhome%2Fjean%2F.local%2Fshare%2Fcom.jean.desktop%2Fpasted-images%2Fa%20b.png'
+    )
+    expect(
+      transport.convertProjectFileSrc('local', '/home/jean/project/icon.png')
+    ).toBe('asset://localhost/%2Fhome%2Fjean%2Fproject%2Ficon.png')
+
+    // WebView2 serves custom schemes at http://<scheme>.localhost.
+    setServerPlatform('windows')
+    expect(
+      transport.convertServerFileSrc(undefined, 'C:\\Users\\jean\\a.png')
+    ).toBe('http://asset.localhost/C%3A%5CUsers%5Cjean%5Ca.png')
+    setServerPlatform('linux')
+  })
+
+  it('notifies recovery listeners of a disconnect synchronously', async () => {
+    const transport = await loadTransportModule()
+    const disconnected = vi.fn()
+
+    transport.onWsRecovery({ disconnected })
     transport.connectTransport()
     await flushAsync()
 
     getWs(0).close()
 
-    expect(onDisconnect).toHaveBeenCalledOnce()
-  })
-
-  it('waits for the server to answer before resolving reachability', async () => {
-    vi.useFakeTimers()
-    const transport = await loadTransportModule()
-    vi.mocked(fetch)
-      .mockRejectedValueOnce(new TypeError('network changed'))
-      .mockResolvedValueOnce({ ok: false } as Response)
-      .mockResolvedValue({ ok: true } as Response)
-    const resolved = vi.fn()
-
-    void transport.waitUntilBackendReachable().then(resolved)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolved).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(500)
-    expect(resolved).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(resolved).toHaveBeenCalledOnce()
-    expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).toContain('/healthz')
-  })
-
-  it('probes again at once when the network comes back', async () => {
-    vi.useFakeTimers()
-    const transport = await loadTransportModule()
-    vi.mocked(fetch)
-      .mockRejectedValueOnce(new TypeError('network changed'))
-      .mockRejectedValueOnce(new TypeError('network changed'))
-      .mockResolvedValue({ ok: true } as Response)
-    const resolved = vi.fn()
-
-    void transport.waitUntilBackendReachable().then(resolved)
-    await vi.advanceTimersByTimeAsync(500)
-    expect(resolved).not.toHaveBeenCalled()
-
-    window.dispatchEvent(new Event('online'))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolved).toHaveBeenCalledOnce()
+    expect(disconnected).toHaveBeenCalledOnce()
   })
 
   it('uploads attachments to the remote server over HTTP, not the WebSocket', async () => {

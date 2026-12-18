@@ -6,20 +6,23 @@ const readSource = (path: string) =>
   readFileSync(join(process.cwd(), path), 'utf8')
 
 describe('SessionChatModal removal behavior', () => {
-  it('opens the sidebar on a worktree swipe without closing the session or terminal', () => {
+  it('goes back to the worktree list on mobile, else opens the sidebar on a left-edge swipe', () => {
     const source = readSource('src/components/chat/SessionChatModal.tsx')
-    const start = source.indexOf('const swipeOpenSidebar = useCallback(')
+    const start = source.indexOf('const swipeGoesBack = ')
     const end = source.indexOf('const { data: sessionsData }', start)
     const gesture = source.slice(start, end)
 
     expect(start).toBeGreaterThan(-1)
     expect(gesture).toContain('setLeftSidebarVisible(true)')
-    expect(gesture).toContain('onSwipeBack: swipeOpenSidebar')
+    expect(gesture).toContain('const swipeGoesBack = isMobile && !isServer')
+    expect(gesture).toContain(
+      'onSwipeBack: swipeGoesBack ? onClose : swipeOpenSidebar'
+    )
+    expect(gesture).toContain('if (swipeGoesBack) return')
     expect(gesture).toContain(
       'enabled: isTouch && isOpen && !leftSidebarVisible'
     )
     expect(gesture).toContain('animateToEnd: false')
-    expect(gesture).not.toContain('onClose()')
     expect(gesture).not.toContain('closeChatTerminal')
     expect(source).not.toContain(
       'transform: `translateX(${swipe.translateX}px)`'
@@ -52,8 +55,11 @@ describe('SessionChatModal removal behavior', () => {
     expect(modalSource).not.toContain('useWorktree(worktreeId)')
     expect(modalSource).not.toContain('useProjects()')
     expect(canvasSource).toContain('worktree={selectedModalWorktree}')
-    expect(canvasSource).toContain('project={project ?? null}')
-    expect(canvasSource).not.toContain('useProjects()')
+    // The modal gets the opened row's own project: the canvas can list
+    // worktrees of the same repo on other servers.
+    expect(canvasSource).toContain(
+      'projectsById.get(selectedModalWorktree.project_id)'
+    )
     expect(mainWindowSource).toContain('project={selectedProject}')
   })
 
@@ -83,18 +89,6 @@ describe('SessionChatModal removal behavior', () => {
     expect(source).not.toMatch(/<button\s+data-session-id=/)
     expect(source).toMatch(/<div\s+data-session-id=/)
     expect(source).toContain('onPointerDown={e => e.stopPropagation()}')
-  })
-
-  it('creates and opens an empty session after the last session is removed', () => {
-    const commandSource = readSource('jean-core/src/chat/commands.rs')
-    const closeStart = commandSource.indexOf('pub async fn close_session(')
-    const closeEnd = commandSource.indexOf('pub async fn', closeStart + 1)
-    const closeSession = commandSource.slice(closeStart, closeEnd)
-
-    expect(closeStart).toBeGreaterThan(-1)
-    expect(closeSession).toContain('if new_active.is_none()')
-    expect(closeSession).toContain('let session = create_session(')
-    expect(closeSession).toContain('return Ok(Some(session.id))')
   })
 
   it('hides session tabs and top action chrome when zen mode is active', () => {

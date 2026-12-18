@@ -1,6 +1,5 @@
 import { useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useProjectsStore } from '@/store/projects-store'
 import {
   useGitHubIssues,
   useGitHubPRs,
@@ -22,12 +21,20 @@ import {
   mergeWithSearchResults,
   prependExactMatch,
   parseItemNumber,
+  isNewIssue,
 } from '@/services/github'
+import type { GitHubIssue, GitHubPullRequest } from '@/types/github'
+import { groupByOrder } from '../group-by-order'
 import {
   useLinearIssues,
   useSearchLinearIssues,
   filterLinearIssues,
 } from '@/services/linear'
+import {
+  usePlaneWorkItems,
+  useSearchPlaneWorkItems,
+  filterPlaneWorkItems,
+} from '@/services/plane'
 import { filterSentryIssues, useSentryIssues } from '@/services/sentry'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
@@ -49,12 +56,41 @@ import {
   worktreeBranchRemoteCount,
 } from '@/lib/remote-worktree-sources'
 
+const ISSUE_GROUPS = [
+  { key: 'new', label: 'New' },
+  { key: 'open', label: 'Open' },
+  { key: 'closed', label: 'Closed' },
+] as const
+
+const PR_GROUPS = [
+  { key: 'open', label: 'Open' },
+  { key: 'draft', label: 'Draft' },
+  { key: 'merged', label: 'Merged' },
+  { key: 'closed', label: 'Closed' },
+] as const
+
+function issueGroupKey(issue: GitHubIssue) {
+  if (issue.state !== 'OPEN') return 'closed'
+  return isNewIssue(issue.created_at) ? 'new' : 'open'
+}
+
+function prGroupKey(pr: GitHubPullRequest) {
+  if (pr.state === 'MERGED') return 'merged'
+  if (pr.state !== 'OPEN') return 'closed'
+  return pr.isDraft ? 'draft' : 'open'
+}
+
+/**
+ * Data for the new-session modal. `selectedProjectId` is the project the
+ * worktree is created in: the "Run on" target, which can be another server's
+ * copy of the selected project.
+ */
 export function useNewWorktreeData(
+  selectedProjectId: string | null,
   searchQuery: string,
   includeClosed: boolean
 ) {
   const queryClient = useQueryClient()
-  const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
 
   // Project data
   const { data: projects } = useProjects()
@@ -103,25 +139,32 @@ export function useNewWorktreeData(
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 300)
 
   const { data: searchedIssues, isFetching: isSearchingIssues } =
-    useSearchGitHubIssues(selectedProject?.path ?? null, debouncedSearchQuery)
+    useSearchGitHubIssues(
+      selectedProject?.path ?? null,
+      selectedProject?.id,
+      debouncedSearchQuery
+    )
 
   const { data: searchedPRs, isFetching: isSearchingPRs } = useSearchGitHubPRs(
     selectedProject?.path ?? null,
+    selectedProject?.id,
     debouncedSearchQuery
   )
 
   // Exact number lookups across every linked GitHub repository.
   const { data: exactIssues } = useListGitHubIssuesByNumber(
     selectedProject?.path ?? null,
+    selectedProject?.id,
     debouncedSearchQuery
   )
   const { data: exactPRs } = useListGitHubPRsByNumber(
     selectedProject?.path ?? null,
+    selectedProject?.id,
     debouncedSearchQuery
   )
 
   // Filtered issues. A numeric query returns every repository's match.
-  const filteredIssues = useMemo(() => {
+  const searchedIssueList = useMemo(() => {
     if (parseItemNumber(searchQuery) !== null) {
       return exactIssues ?? []
     }
@@ -138,7 +181,7 @@ export function useNewWorktreeData(
   }, [issues, searchQuery, searchedIssues, exactIssues, includeClosed])
 
   // Filtered PRs
-  const filteredPRs = useMemo(() => {
+  const searchedPRList = useMemo(() => {
     if (parseItemNumber(searchQuery) !== null) {
       return exactPRs ?? []
     }
@@ -153,6 +196,26 @@ export function useNewWorktreeData(
       exactPRs
     )
   }, [prs, searchQuery, searchedPRs, exactPRs, includeClosed])
+
+  // Without a query, issues and PRs are grouped by state. Keyboard navigation
+  // indexes `filteredIssues`/`filteredPRs`, so they hold the grouped order.
+  const hasQuery = searchQuery.trim() !== ''
+  const issueList = useMemo(
+    () =>
+      hasQuery
+        ? { items: searchedIssueList, groups: [] }
+        : groupByOrder(searchedIssueList, issueGroupKey, ISSUE_GROUPS),
+    [hasQuery, searchedIssueList]
+  )
+  const prList = useMemo(
+    () =>
+      hasQuery
+        ? { items: searchedPRList, groups: [] }
+        : groupByOrder(searchedPRList, prGroupKey, PR_GROUPS),
+    [hasQuery, searchedPRList]
+  )
+  const openIssueCount = issues?.filter(i => i.state === 'OPEN').length
+  const openPRCount = prs?.filter(p => p.state === 'OPEN').length
 
   const githubSourceItems = useMemo(
     () => [...(issues ?? []), ...(prs ?? [])],
@@ -186,15 +249,21 @@ export function useNewWorktreeData(
     hasNextPage: hasMoreDiscussions,
     fetchNextPage: fetchMoreDiscussions,
     isFetchingNextPage: isLoadingMoreDiscussions,
-  } = useGitHubDiscussions(selectedProject?.path ?? null, discussionState)
+  } = useGitHubDiscussions(
+    selectedProject?.path ?? null,
+    selectedProject?.id,
+    discussionState
+  )
 
   const { data: searchedDiscussions, isFetching: isSearchingDiscussions } =
     useSearchGitHubDiscussions(
       selectedProject?.path ?? null,
+      selectedProject?.id,
       debouncedSearchQuery
     )
   const { data: exactDiscussion } = useGetGitHubDiscussionByNumber(
     selectedProject?.path ?? null,
+    selectedProject?.id,
     debouncedSearchQuery
   )
 
@@ -261,6 +330,7 @@ export function useNewWorktreeData(
   // actions when a project tracks more than one, e.g. upstream plus a fork)
   const { data: remotes } = useProjectRemotes(
     selectedProject?.path,
+    selectedProject?.id,
     selectedProject?.default_branch
   )
 
@@ -272,7 +342,11 @@ export function useNewWorktreeData(
     isFetching: isRefetchingSecurityAlerts,
     error: securityError,
     refetch: refetchSecurityAlerts,
-  } = useDependabotAlerts(selectedProject?.path ?? null, securityState)
+  } = useDependabotAlerts(
+    selectedProject?.path ?? null,
+    selectedProject?.id,
+    securityState
+  )
 
   const filteredSecurityAlerts = useMemo(() => {
     const ALERT_STATE_ORDER = ['open', 'dismissed', 'fixed', 'auto_dismissed']
@@ -289,7 +363,10 @@ export function useNewWorktreeData(
     isLoading: isLoadingAdvisories,
     isFetching: isRefetchingAdvisories,
     refetch: refetchAdvisories,
-  } = useRepositoryAdvisories(selectedProject?.path ?? null)
+  } = useRepositoryAdvisories(
+    selectedProject?.path ?? null,
+    selectedProject?.id
+  )
 
   const filteredAdvisories = useMemo(() => {
     const ADVISORY_STATE_ORDER = ['triage', 'draft', 'published', 'closed']
@@ -328,6 +405,27 @@ export function useNewWorktreeData(
     return [...local, ...extra]
   }, [linearIssues, searchQuery, searchedLinearIssues])
 
+  // Plane work items
+  const {
+    data: planeWorkItems,
+    isLoading: isLoadingPlaneWorkItems,
+    isFetching: isRefetchingPlaneWorkItems,
+    error: planeWorkItemsError,
+    refetch: refetchPlaneWorkItems,
+  } = usePlaneWorkItems(selectedProjectId)
+
+  const {
+    data: searchedPlaneWorkItems,
+    isFetching: isSearchingPlaneWorkItems,
+  } = useSearchPlaneWorkItems(selectedProjectId, debouncedSearchQuery)
+
+  const filteredPlaneWorkItems = useMemo(() => {
+    const local = filterPlaneWorkItems(planeWorkItems ?? [], searchQuery)
+    if (!searchedPlaneWorkItems?.length) return local
+    const ids = new Set(local.map(i => i.id))
+    return [...local, ...searchedPlaneWorkItems.filter(i => !ids.has(i.id))]
+  }, [planeWorkItems, searchQuery, searchedPlaneWorkItems])
+
   // Sentry issues. The debounced query is also sent to Sentry so structured
   // searches can find issues outside the initial unresolved result page.
   const {
@@ -343,7 +441,10 @@ export function useNewWorktreeData(
   )
 
   // Jean config
-  const { data: jeanConfig } = useJeanConfig(selectedProject?.path ?? null)
+  const { data: jeanConfig } = useJeanConfig(
+    selectedProject?.path ?? null,
+    selectedProject?.id
+  )
 
   // Mutations
   const createWorktree = useCreateWorktree()
@@ -359,7 +460,9 @@ export function useNewWorktreeData(
     jeanConfig,
 
     // Issues
-    filteredIssues,
+    filteredIssues: issueList.items,
+    issueGroups: issueList.groups,
+    openIssueCount,
     hasMultipleGitHubRemotes,
     primaryGitHubRemote: primaryGitHubRemoteName,
     showGitHubSource,
@@ -370,7 +473,9 @@ export function useNewWorktreeData(
     refetchIssues,
 
     // PRs
-    filteredPRs,
+    filteredPRs: prList.items,
+    prGroups: prList.groups,
+    openPRCount,
     isLoadingPRs,
     isRefetchingPRs,
     isSearchingPRs,
@@ -420,6 +525,14 @@ export function useNewWorktreeData(
     isSearchingLinearIssues,
     linearIssuesError,
     refetchLinearIssues,
+
+    // Plane work items
+    filteredPlaneWorkItems,
+    isLoadingPlaneWorkItems,
+    isRefetchingPlaneWorkItems,
+    isSearchingPlaneWorkItems,
+    planeWorkItemsError,
+    refetchPlaneWorkItems,
 
     // Sentry issues
     filteredSentryIssues,

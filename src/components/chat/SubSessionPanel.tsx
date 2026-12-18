@@ -90,11 +90,13 @@ const SubSessionRow = memo(function SubSessionRow({
   // A running sub-session's outcome is from its previous run
   const preview = live ? '' : (outcome?.body ?? '')
   return (
+    // block: WebKitGTK sizes an inline-block button's parent by the
+    // unclamped preview text, which leaves a large gap below the card
     <button
       type="button"
       onClick={() => onOpen(session.id)}
       data-testid="sub-session-card"
-      className="w-full min-w-0 rounded-md border border-border/40 bg-muted/20 px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="block w-full min-w-0 rounded-md border border-border/40 bg-muted/20 px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span className="flex min-w-0 items-center gap-2">
         <StatusIndicator
@@ -278,7 +280,9 @@ function SubSessionStripBody({
           />
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <ul className="flex max-h-[40vh] flex-col gap-1.5 overflow-y-auto px-2 pb-2">
+          {/* will-change-scroll: WebKit leaves rows of a scroll list inside an
+              animated Collapsible unpainted until the user scrolls it */}
+          <ul className="will-change-scroll flex max-h-[40vh] flex-col gap-1.5 overflow-y-auto px-2 pb-2">
             {cards.map(card => (
               <li key={card.session.id}>
                 <SubSessionRow card={card} onOpen={open} />

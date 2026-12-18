@@ -64,7 +64,7 @@ import {
   devinCliQueryKeys,
 } from '@/services/devin-cli'
 import { useUIStore } from '@/store/ui-store'
-import { isNewerVersion } from '@/lib/version-utils'
+import { latestStableUpdate } from '@/lib/version-utils'
 import { logger } from '@/lib/logger'
 import { hasBackend, updateTargetLabel } from '@/lib/environment'
 import { usePreferences } from '@/services/preferences'
@@ -370,14 +370,20 @@ export function useCliVersionCheck() {
         }
       )
 
+      const disabledBackends: readonly string[] =
+        preferences?.disabled_backends ?? []
       for (const { type, info, versions } of checks) {
         if (!info.version || !versions?.length) continue
-        const latestStable = versions.find(v => !v.prerelease)
-        if (
-          !latestStable ||
-          !isNewerVersion(latestStable.version, info.version)
+        // A disabled backend is never updated or reported as outdated.
+        if (disabledBackends.includes(type)) continue
+        // OpenCode 2.x has another API and config schema than 1.x, so
+        // updates never move an OpenCode install to another major version.
+        const latestStable = latestStableUpdate(
+          versions,
+          info.version,
+          type === 'opencode'
         )
-          continue
+        if (!latestStable) continue
         currentlyOutdated.add(type)
         const key = `${type}:${info.version}→${latestStable.version}`
         if (notifiedRef.current.has(key)) continue
@@ -500,6 +506,7 @@ export function useCliVersionCheck() {
     devinVersionsLoading,
     preferencesLoading,
     preferences?.auto_update_ai_backends,
+    preferences?.disabled_backends,
     preferences?.claude_cli_source,
     preferences?.codex_cli_source,
     preferences?.opencode_cli_source,
@@ -542,10 +549,9 @@ export function useCliVersionCheck() {
  * Detect the "active session" guard error so we can fall back to a manual toast
  * (giving the user a chance to stop sessions before retrying).
  */
-function isActiveSessionConflict(message: string): boolean {
-  return (
-    message.startsWith('Cannot install') || message.startsWith('Cannot update')
-  )
+export function isActiveSessionConflict(message: string): boolean {
+  // String(err) of a rejected invoke can carry an "Error: " prefix.
+  return /\bCannot (install|update)\b.*\bwhile\b.*\brunning\b/.test(message)
 }
 
 /**
@@ -631,9 +637,9 @@ async function runBackgroundUpdate(
         return
       }
     } else {
-      const tauriCmd = JEAN_INSTALL_COMMANDS[update.type]
+      const installCommand = JEAN_INSTALL_COMMANDS[update.type]
       try {
-        await invoke(tauriCmd, { version: update.latestVersion })
+        await invoke(installCommand, { version: update.latestVersion })
       } catch (err) {
         const msg = String(err)
         logger.warn('Background jean-managed update failed', {

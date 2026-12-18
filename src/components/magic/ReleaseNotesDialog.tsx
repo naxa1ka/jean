@@ -7,10 +7,11 @@ import {
   XIcon,
 } from '@/components/icons/reicon'
 import { toast } from 'sonner'
+import { openMagicPromptInTerminal } from '@/lib/magic-prompt-session'
 import { invoke } from '@/lib/transport'
 import { isGhAuthError } from '@/services/github'
 import { useGhLogin } from '@/hooks/useGhLogin'
-import { GhAuthError } from '@/components/shared/GhAuthError'
+import { ForgeCliAuthError } from '@/components/shared/ForgeCliAuthError'
 import {
   Dialog,
   DialogClose,
@@ -34,7 +35,7 @@ import {
 } from '@/services/projects'
 import { useCreateSession, useSendMessage } from '@/services/chat'
 import { useChatStore } from '@/store/chat-store'
-import { usePreferences } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import { resolveMcpConfigForSend } from '@/services/mcp'
 import { buildReleaseNotesFromTagSessionPrompt } from '@/lib/release-notes-prompt'
 import { isBaseSession, type GitHubRelease } from '@/types/projects'
@@ -58,7 +59,10 @@ export function ReleaseNotesDialog() {
     () => projects?.find(item => item.id === selectedProjectId),
     [projects, selectedProjectId]
   )
-  const { data: preferences } = usePreferences(project?.serverId)
+  const preferences = useMagicPreferences(
+    { projectId: selectedProjectId },
+    project?.serverId
+  )
   const [releases, setReleases] = useState<GitHubRelease[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [isLaunching, setIsLaunching] = useState(false)
@@ -72,6 +76,7 @@ export function ReleaseNotesDialog() {
     try {
       setReleases(
         await invoke<GitHubRelease[]>('list_github_releases', {
+          projectId: project.id,
           projectPath: project.path,
         })
       )
@@ -80,7 +85,7 @@ export function ReleaseNotesDialog() {
     } finally {
       setIsLoading(false)
     }
-  }, [project?.path])
+  }, [project?.id, project?.path])
 
   useEffect(() => {
     if (releaseNotesModalOpen) void fetchReleases()
@@ -113,12 +118,6 @@ export function ReleaseNotesDialog() {
           release.name || release.tagName,
           preferences?.magic_prompts?.release_notes
         )
-        const session = await createSession.mutateAsync({
-          worktreeId: baseWorktree.id,
-          worktreePath: baseWorktree.path,
-          name: `Release notes since ${release.tagName}`,
-        })
-        const store = useChatStore.getState()
         const defaultBackend =
           project.default_backend ?? preferences?.default_backend ?? 'claude'
         const backend = (resolveMagicPromptBackend(
@@ -126,6 +125,36 @@ export function ReleaseNotesDialog() {
           'release_notes_backend',
           defaultBackend
         ) ?? defaultBackend) as CliBackend
+        const sessionName = `Release notes since ${release.tagName}`
+        const terminalSession = await openMagicPromptInTerminal({
+          newSessionKind: preferences?.default_new_session_kind,
+          worktreeId: baseWorktree.id,
+          worktreePath: baseWorktree.path,
+          name: sessionName,
+          prompt,
+          promptBackend: backend,
+          executionMode: 'yolo',
+        })
+        if (terminalSession) {
+          window.dispatchEvent(
+            new CustomEvent('open-session-modal', {
+              detail: {
+                sessionId: terminalSession.id,
+                worktreeId: baseWorktree.id,
+                worktreePath: baseWorktree.path,
+              },
+            })
+          )
+          setReleaseNotesModalOpen(false)
+          return
+        }
+
+        const session = await createSession.mutateAsync({
+          worktreeId: baseWorktree.id,
+          worktreePath: baseWorktree.path,
+          name: sessionName,
+        })
+        const store = useChatStore.getState()
         const model =
           preferences?.magic_prompt_models?.release_notes_model ?? undefined
         const provider = resolveMagicPromptProvider(
@@ -142,6 +171,7 @@ export function ReleaseNotesDialog() {
         store.setExecutionMode(session.id, 'yolo')
 
         const { mcpConfig, enabledServers } = await resolveMcpConfigForSend({
+          worktreeId: baseWorktree.id,
           worktreePath: baseWorktree.path,
           backend,
           projectEnabled: project.enabled_mcp_servers,
@@ -259,9 +289,10 @@ export function ReleaseNotesDialog() {
           )}
           {error &&
             (isGhAuthError(error) ? (
-              <GhAuthError
+              <ForgeCliAuthError
+                provider="github"
                 onLogin={triggerLogin}
-                isGhInstalled={isGhInstalled}
+                isCliInstalled={isGhInstalled}
               />
             ) : (
               <div className="flex items-center justify-center gap-2 px-4 py-8 text-sm text-muted-foreground">

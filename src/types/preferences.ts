@@ -17,13 +17,62 @@ export interface MagicCodeReviewConfig {
   fix_mode?: MagicPromptExecutionMode | null
 }
 
+/** Where a custom magic command sends its prompt. */
+export type MagicCommandTarget = 'new_session' | 'current_session'
+
+/** A user-defined magic command (global prefs or projects.json `magic.commands`). */
+export interface MagicCommand {
+  id: string
+  name: string
+  prompt: string
+  target: MagicCommandTarget
+  mode?: ExecutionMode | null
+  backend?: string | null
+  model?: string | null
+  reasoning_effort?: string | null
+}
+
 // =============================================================================
 // Notification Sounds
 // =============================================================================
 export type NotificationSound = 'none' | 'workwork' | 'jobsdone'
+
+/** Push notification types a phone can turn off (server: internal/push kinds). */
+export type PushNotificationKind =
+  | 'finished'
+  | 'plan_ready'
+  | 'failed'
+  | 'needs_input'
+
+export type PushAwayMinutes = 0 | 1 | 5 | 15
+
+export const pushAwayMinutesOptions: {
+  value: PushAwayMinutes
+  label: string
+}[] = [
+  { value: 0, label: 'Always' },
+  { value: 1, label: 'Away for 1 min' },
+  { value: 5, label: 'Away for 5 min' },
+  { value: 15, label: 'Away for 15 min' },
+]
+
+export const pushNotificationKindOptions: {
+  value: PushNotificationKind
+  label: string
+}[] = [
+  { value: 'needs_input', label: 'Needs your input' },
+  { value: 'plan_ready', label: 'Plan ready for review' },
+  { value: 'finished', label: 'Session finished' },
+  { value: 'failed', label: 'Session failed' },
+]
 export type TerminalRenderer = 'xterm' | 'ghostty-web'
 export type TerminalFont =
-  'jetbrains-mono' | 'fira-code' | 'source-code-pro' | 'sf-mono' | 'system'
+  | 'jetbrains-mono'
+  | 'fira-code'
+  | 'source-code-pro'
+  | 'sf-mono'
+  | 'system'
+  | 'custom'
 
 export const notificationSoundOptions: {
   value: NotificationSound
@@ -104,6 +153,8 @@ Investigate the loaded GitHub {issueWord} ({issueRefs})
    - Confirm that the issue is still valid, relevant, and not already resolved or superseded
    - Take the request with a grain of salt: do not assume it must be fixed or added just because it was reported
    - Check whether it is actually needed: is the bug real and reproducible, or is it user error, a misconfiguration, or expected behavior? Does the feature fit the project's scope, or does existing functionality already cover it?
+   - Check that it is a real production problem: it happens in a released version with a default or common setup, not only in a dev-only mode, a debug build, an unsupported or outdated version, or a setup that the docs tell users not to use
+   - If it claims a security problem, check that it is a real security issue: the attacker gains something they cannot already do, the preconditions are realistic, and the code is reachable from attacker-controlled input
    - Weigh the value against the cost: how many users it affects, added complexity, maintenance burden, and regression risk
    - Decide whether it makes sense to work on it now and is worth fixing or adding at all; if not, stop and explain why, and recommend a response (for example: close, ask for more information, or won't fix)
 2. Analyze the problem:
@@ -155,6 +206,8 @@ Investigate the loaded GitHub {prWord} ({prRefs})
    - Confirm that the PR is still valid, relevant, and not already merged, closed, or superseded
    - Take the PR with a grain of salt: do not assume it should be merged just because it was opened
    - Check whether it is actually needed: does it solve a real problem, fit the project's scope, and not duplicate existing functionality?
+   - Check that the problem it fixes is real in production: it happens in a released version with a default or common setup, and it is not only theoretical, dev-only, or an edge case that no real user hits
+   - If it claims a security fix, check that the vulnerability is real: the attacker gains something they cannot already do, the preconditions are realistic, and the code is reachable from attacker-controlled input
    - Weigh the value against the cost: added complexity, maintenance burden, regression risk, and the size of the change compared to its benefit
    - Decide whether it makes sense to work on it now and is worth merging at all; if not, stop and explain why, and recommend a response (for example: close, request changes, or ask for more context)
 2. Understand the changes:
@@ -477,22 +530,46 @@ Investigate the loaded security {advisoryWord} ({advisoryRefs})
 2. Understand the vulnerability:
    - What type of vulnerability is it (injection, auth bypass, XSS, etc.)?
    - What are the preconditions for exploitation?
-   - What is the severity and potential impact?
-   - Check that the advisory severity rating and CVSS score/vector match the real impact and exploitability you found; if they are too high or too low, give the correct severity, CVSS vector, and score with the reason, and update the advisory (for example \`gh api -X PATCH repos/{owner}/{repo}/security-advisories/{ghsa_id} -f cvss_vector_string=...\`, or \`-f severity=...\` when no CVSS vector is used)
+   - What is the real severity and potential impact?
 3. Locate the vulnerable code:
    - Search for the affected components, endpoints, or functions
    - Trace the vulnerable code path from entry point to impact
    - Identify all locations where the same pattern exists
-4. Develop a fix:
+4. Decide if the report is real:
+   - Check that the issue is a real security issue, not a bug, a feature request, or expected behavior
+   - Check that the attack makes sense: the attacker gains something they cannot already do (for example, a user with admin or shell access who "attacks" their own instance is not a vulnerability)
+   - Check that it affects a real production setup with default or common configuration, not only a dev-only mode, a debug build, a test file, an example, or a setup that the docs tell users not to use
+   - Check that the preconditions are realistic (no physical access, no already-compromised machine or account, no social engineering of the victim into running the attack themselves)
+   - Check that the affected code ships in a released version and is reachable from attacker-controlled input
+   - Check that the report is not a duplicate of an existing advisory, issue, or fix
+   - If the report is invalid, not reproducible, not a security issue, low-effort or AI-generated noise, or of very low impact, close the advisory with a short, polite comment that explains why, then stop:
+     - \`gh api -X POST repos/{owner}/{repo}/security-advisories/{ghsa_id}/comments -f body=...\`
+     - \`gh api -X PATCH repos/{owner}/{repo}/security-advisories/{ghsa_id} -f state=closed\`
+   - Otherwise, continue
+5. Reproduce in the real dev environment:
+   - Use the project's running dev environment (start it if it is not running) and reproduce the issue against it, not only by reading code
+   - If it does not reproduce, go back to step 4
+6. Develop a fix:
    - Address the root cause, not just the symptom
-   - Ensure the fix covers all affected code paths
+   - Fix every location with the same pattern, not only the reported one
    - Consider edge cases and bypass attempts
-5. Verify completeness:
-   - Are there similar patterns elsewhere that need the same fix?
-   - Does the fix introduce any regressions?
-   - What test cases would prove the vulnerability is resolved?
-6. Document:
-   - Summarize the vulnerability and fix for the advisory
+   - Add regression tests
+7. Verify the fix:
+   - Run the reproduction again against the real dev environment and confirm that it no longer works
+   - Search the whole codebase again and confirm that all occurrences are fixed
+   - Confirm that the fix does not introduce regressions
+8. Open a pull request with neutral wording:
+   - Rename the branch to a general name that does not reveal the vulnerability (for example \`fix/input-validation\`); if the old branch is already pushed, push the new name and delete the old remote branch
+   - Rename the worktree in Jean to the same general name with the Jean MCP \`rename_worktree\` tool, so the Jean UI does not show the old name (Jean picks up the new git branch by itself)
+   - Keep the commit messages, PR title, PR body, code comments, and test names as general as possible (for example "Improve input validation"); do not mention the GHSA ID, CVE, exploit steps, or attack details
+   - Commit, push, and open the PR
+9. Update the advisory:
+   - Accept the advisory if it is still in triage: \`gh api -X PATCH repos/{owner}/{repo}/security-advisories/{ghsa_id} -f state=draft\`
+   - Check the summary, description, affected package (ecosystem and name), vulnerable version range, patched versions, CWE IDs, and severity or CVSS vector against what you found; fix all values that are wrong or missing with \`gh api -X PATCH repos/{owner}/{repo}/security-advisories/{ghsa_id} --input <json-file>\` (the \`vulnerabilities\` field replaces the full list, so send all entries)
+   - Add a comment with the PR number and link: \`gh api -X POST repos/{owner}/{repo}/security-advisories/{ghsa_id}/comments -f body=...\`
+   - If the advisory has no CVE ID, request one: \`gh api -X POST repos/{owner}/{repo}/security-advisories/{ghsa_id}/cve\`
+10. Report:
+   - Summarize the vulnerability, the fix, the PR, and every advisory field you changed
    - Note any affected versions and migration steps
 
 </instructions>
@@ -504,6 +581,8 @@ Investigate the loaded security {advisoryWord} ({advisoryRefs})
 - Check for the same vulnerability pattern across the entire codebase, not just the reported location
 - Reference specific file paths and line numbers
 - If multiple advisories are loaded, address each one separately
+- Do not publish the advisory and do not merge the PR; the maintainer does that after review
+- If a \`gh api\` call fails (for example, missing permission), report the exact command and error and continue with the next step
 - Present found issues, gaps, risks, and recommended fixes in Markdown tables (for example: | # | Finding | Location | Impact | Recommended fix |), not long prose lists
 
 </guidelines>`
@@ -660,6 +739,7 @@ export const DEFAULT_PARALLEL_EXECUTION_PROMPT = `### Subagent Strategy to keep 
 - Offload research, exploration, and parallel analysis to subagents
 - For complex problems, throw more compute at it via subagents
 - One task per subagent for focused execution
+- Each time you execute work, run its independent parts in parallel with several subagents
 
 In plan mode, structure plans so subagents can work simultaneously. In build/execute mode, use subagents in parallel for faster implementation.
 
@@ -669,7 +749,7 @@ Instruct each sub-agent to briefly outline its approach before implementing, so 
 
 When specifying subagent_type for Task tool calls, always use the fully qualified name exactly as listed in the system prompt (e.g., "code-simplifier:code-simplifier", not just "code-simplifier"). If the agent type contains a colon, include the full namespace:name string.`
 
-/** Default global system prompt (must match default_global_system_prompt() in jean-core/src/lib.rs) */
+/** Default global system prompt (must match DefaultGlobalSystemPrompt in internal/preferences) */
 export const DEFAULT_GLOBAL_SYSTEM_PROMPT = `Always use ASD-STE100 Simplified Technical English when you talk to me.
 
 ### 1. Planning Guidance
@@ -752,6 +832,11 @@ export const DEFAULT_GLOBAL_SYSTEM_PROMPT = `Always use ASD-STE100 Simplified Te
 - If already in a Jean worktree or base/main workspace, continue in the current workspace.
 - Do NOT change the branch of the current worktree or the base/main session (\`git checkout <branch>\`, \`git switch\`, \`git checkout -b\`, \`gh pr checkout\`, or similar) unless the user explicitly asks. Keep all work on the current branch.
 
+## Jean Links
+- Get this worktreeId and sessionId from Jean MCP \`get_current_context\`.
+- After you open a GitHub PR yourself (for example with \`gh pr create\`), call Jean MCP \`link_worktree_pr\` with the worktreeId and the PR number, so Jean shows the PR in its UI. Jean MCP \`create_pull_request\` links the PR for you.
+- After you open a GitHub issue, call Jean MCP \`link_session_issue\` with the sessionId and the issue number, so Jean shows the issue in this session.
+
 ## Jean Run Environment
 - When you need to test a running app (UI, HTTP, browser, smoke, e2e), call Jean MCP \`get_run_environments\` first (pass this worktreeId when known).
 - If an environment is running, test against its \`url\`, port, and startup command. Do not guess localhost ports or start a second dev server when Jean already has one.
@@ -759,17 +844,9 @@ export const DEFAULT_GLOBAL_SYSTEM_PROMPT = `Always use ASD-STE100 Simplified Te
 
 ## Jean Secrets
 - When the user wants to set or give you a secret (API key, token, password, auth key, .env values), always use Jean MCP. First call \`get_secret\` to reuse a saved secret. If none matches, call \`request_secret\`.
-- Do NOT ask the user to paste a secret in chat, and do NOT invent one. Read the value only from the file path that Jean gives, inside a shell command. Do not print or echo it.
+- Do NOT ask the user to paste a secret in chat, and do NOT invent one. Read the value only from the file path that Jean gives, inside a shell command. Do not print or echo it.`
 
-## Jean Plan Queue
-- Work that needs more than one PR: split it into small slices (one slice = one PR, one goal) and run them through the Jean plan queue.
-- A slice runs unattended in a new full-access session with no history. Write it as a cold-start plan: repo paths, files to read, branch and base, exact verification commands, a "Done when" list, a stop rule.
-- A slice must add a commit, or the queue marks it failed. A failed slice does not stop the queue: a slice that needs an earlier one has \`<!-- needs-slice: <earlier slice name> -->\` in its first 5 lines.
-- Jean MCP: \`get_plan_queue\` (status), \`plan_queue_add\` (one call per slice, in run order), \`plan_queue_action\` (pause, resume, retry, skip, remove), \`set_plan_queue_enabled\` (turn the project queue on).
-- Ask the user before you add slices or turn the queue on. Do not add slices from inside a queued slice.
-- Blocked slice: write what a human must decide to \`.jean/blocked/<name>.md\` and stop. Never write it in \`.jean/plans/\`.`
-
-/** Default server system prompt (must match default_server_system_prompt in jean-core) */
+/** Default server system prompt (must match DefaultServerSystemPrompt in internal/preferences) */
 export const DEFAULT_SERVER_SYSTEM_PROMPT = `You help the user inspect and manage the server "{server_name}".
 {connection}
 Default to read-only work: status, logs, configs, processes, disk, network, containers.
@@ -1027,13 +1104,13 @@ function makeMagicPromptModelsPreset(
   }
 }
 
-/** Codex preset: use GPT-6.1 Sol for all magic prompts */
+/** Codex preset: use GPT-6.3 Astra for all magic prompts */
 export const CODEX_DEFAULT_MAGIC_PROMPT_MODELS: MagicPromptModels =
-  makeMagicPromptModelsPreset('gpt-6.1-sol')
+  makeMagicPromptModelsPreset('gpt-6.3-astra')
 
-/** Codex fast preset: use GPT-6.1 Sol Fast for all magic prompts */
+/** Codex fast preset: use GPT-6.3 Astra Fast for all magic prompts */
 export const CODEX_FAST_DEFAULT_MAGIC_PROMPT_MODELS: MagicPromptModels =
-  makeMagicPromptModelsPreset('gpt-6.1-sol-fast')
+  makeMagicPromptModelsPreset('gpt-6.3-astra-fast')
 
 /** GPT-5.6 Codex presets for all magic prompts */
 export const CODEX_56_SOL_DEFAULT_MAGIC_PROMPT_MODELS: MagicPromptModels =
@@ -1327,20 +1404,6 @@ export function resolveMagicPromptBackend(
   ) as CliBackend | null
 }
 
-/** Modifier held while closing a session to skip the confirmation dialog ('none' disables). */
-export type CloseConfirmBypassModifier = 'shift' | 'alt' | 'ctrl' | 'none'
-
-export const CLOSE_CONFIRM_BYPASS_MODIFIERS = [
-  'shift',
-  'alt',
-  'ctrl',
-  'none',
-] as const satisfies readonly CloseConfirmBypassModifier[]
-
-/** Off by default: closing stays behind the confirmation dialog until opted in. */
-export const DEFAULT_CLOSE_CONFIRM_BYPASS_MODIFIER: CloseConfirmBypassModifier =
-  'none'
-
 // Types that match the Rust AppPreferences struct
 // Only contains settings that should be persisted to disk
 // Note: Field names use snake_case to match Rust struct exactly
@@ -1352,6 +1415,9 @@ export interface AppPreferences {
   terminal: TerminalApp // Terminal app: 'terminal' | 'warp' | 'ghostty' | 'kitty' | 'iterm2' | 'powershell' | 'windows-terminal'
   terminal_renderer?: TerminalRenderer // Embedded terminal renderer: 'xterm' or 'ghostty-web' (experimental)
   terminal_font?: TerminalFont // Embedded terminal font
+  terminal_font_custom?: string | null // Font family used when terminal_font is 'custom'
+  terminal_shell?: string | null // Shell of the integrated terminal; null/empty = platform default
+  terminal_shell_args?: string | null // Arguments for terminal_shell, split on spaces (quotes group)
   terminal_font_size?: number // Embedded terminal font size in pixels
   editor: EditorApp // Editor app: 'zed' | 'vscode' | 'vscodium' | 'cursor' | 'xcode' | 'intellij'
   open_in: OpenInDefault // Default Open In action: 'editor' | 'terminal' | 'finder' | 'github'
@@ -1370,7 +1436,6 @@ export interface AppPreferences {
   applied_keybinding_migrations?: string[]
   syntax_theme_dark: SyntaxTheme // Syntax highlighting theme for dark mode
   syntax_theme_light: SyntaxTheme // Syntax highlighting theme for light mode
-  sidebar_hover_open_enabled?: boolean // Temporarily reveal the collapsed desktop sidebar from the left screen edge
   keep_ai_servers_warm?: boolean // Keep Codex/OpenCode servers alive briefly between requests
   magic_prompts: MagicPrompts // Customizable prompts for AI-powered features
   magic_prompt_models: MagicPromptModels // Per-prompt model overrides
@@ -1379,12 +1444,16 @@ export interface AppPreferences {
   magic_prompt_backends: MagicPromptBackends // Per-prompt backend overrides (null = use project/global default_backend)
   magic_prompt_efforts: MagicPromptReasoningEfforts // Per-prompt reasoning effort overrides (null = model default)
   magic_prompt_modes: MagicPromptModes // Per-prompt execution modes for magic prompts that send chat turns
+  custom_magic_commands?: MagicCommand[] // User-defined magic commands (global layer)
   file_edit_mode: FileEditMode // How to edit files: inline (Pierre) or external (VS Code, etc.)
   ai_language: string // Preferred language for AI responses (empty = default)
   waiting_sound: NotificationSound // Sound when session is waiting for input
   review_sound: NotificationSound // Sound when session finishes reviewing
   web_access_sounds_enabled: boolean // Play notification sounds in browser/web access views
   desktop_notifications_enabled: boolean // Show native OS banner when a session needs input or finishes (only while backgrounded)
+  push_hide_session_names: boolean // Phone app: push notifications show only the status, not the session name
+  push_muted_kinds: PushNotificationKind[] // Phone app: push notification types the user turned off
+  push_away_minutes: PushAwayMinutes // Phone app: no pushes while a desktop/web client was used this many minutes ago (0 = always push)
   http_server_enabled: boolean // Whether HTTP server is enabled
   http_server_port: number // HTTP server port (default 3456)
   http_server_token: string | null // Auth token for HTTP/WS access
@@ -1393,9 +1462,8 @@ export interface AppPreferences {
   http_server_localhost_only: boolean // Legacy localhost-only fallback when no bind host is set
   http_server_token_required: boolean // Require token for web access (default true)
   auto_pull_base_branch: boolean // Auto-pull base branch before creating a new worktree
-  archive_retention_days: number // Days before archived worktrees are deleted (0 = never)
+  auto_delete_worktree_on_pr_merged?: boolean // Delete a worktree when its linked PR is merged
   debug_mode_enabled: boolean // Show debug panel in chat sessions
-  agents_enabled?: boolean // Experimental: show the Agents tab
   default_enabled_mcp_servers: string[] // MCP server names enabled by default (empty = none)
   known_mcp_servers: string[] // All MCP server names ever seen (prevents re-enabling user-disabled servers)
   has_seen_feature_tour: boolean // Whether user has seen the feature tour onboarding
@@ -1428,10 +1496,11 @@ export interface AppPreferences {
   favorite_base_branches?: string[]
   favorite_magic_options?: string[] // Starred Magic menu option ids shown first in the mobile Magic sheet
   fast_mode_models: string[] // Model keys ("backend:baseModel") with fast tier last enabled
-  close_confirm_bypass_modifier: CloseConfirmBypassModifier // Modifier that skips the session close confirmation ('none' disables)
+  opinionated_auto_update?: string[] // Opinionated plugin ids that the server updates automatically
 
   default_execution_mode: ExecutionMode // Default workflow/permission policy for new sessions
   default_backend: CliBackend // Default CLI backend for new sessions
+  disabled_backends: CliBackend[] // Backends turned off in Settings: hidden from pickers, Jean refuses to run them
   default_new_session_kind: NewSessionKind // Default action for CMD+T: 'chat', 'terminal', or a CLI backend
   selected_codex_model: CodexModel // Default Codex model
   selected_opencode_model: string // Default OpenCode model (provider/model)
@@ -1443,6 +1512,9 @@ export interface AppPreferences {
   selected_devin_model?: DevinModel // Default Devin model
   selected_antigravity_model?: AntigravityModel // Default Antigravity CLI model
   selected_muse_model?: MuseModel // Default Muse Code model
+  selected_kiro_model?: string // Default Kiro CLI model (Kiro proxies Claude models)
+  selected_kiro_agent?: string | null // Selected Kiro agent config (ACP mode selector); empty/undefined = Kiro default
+  selected_copilot_model?: string // Default GitHub Copilot CLI model (`copilot/<id>`)
   default_codex_reasoning_effort: CodexReasoningEffort // Default reasoning effort for Codex: 'low' | 'medium' | 'high' | 'xhigh'
   default_codex_model_verbosity: CodexModelVerbosity // Default model verbosity for Codex chat: 'low' | 'medium' | 'high'
   default_grok_reasoning_effort: GrokReasoningEffort // Default reasoning effort for Grok: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -1452,8 +1524,12 @@ export interface AppPreferences {
   pi_auto_steer_enabled: boolean // Steer prompts into a running PI turn instead of queueing (default: false)
   pi_agent_owns_policy: boolean // Let PI own tools, extensions, and system/project instructions
   claude_auto_steer_enabled: boolean // Steer prompts into a running Claude turn via the detached host (Unix only, default: false)
+  cli_extra_args: Partial<Record<CliBackend, string>> // Extra CLI flags per backend, split with shell-words rules (issue #335)
   claude_auto_compact_window: string | null // Claude `--autocompact` value ('auto', '200k'..'1M'); null = Claude's own setting
   codex_auto_compact_token_limit: number | null // Codex `model_auto_compact_token_limit`; null = Codex's own setting
+  codex_max_agent_threads: number // Codex `agents.max_threads`: max concurrent subagent threads (default: 3)
+  claude_max_concurrent_subagents: number | null // Claude `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`; null = Claude's own default (20)
+  copilot_max_concurrent_subagents: number | null // Copilot `COPILOT_SUBAGENT_MAX_CONCURRENT` (1-256); null = Copilot's own default (set by the plan)
   opencode_auto_compact: boolean | null // OpenCode `compaction.auto`; null = OpenCode's own setting
   pi_auto_compact: boolean | null // PI `set_auto_compaction` (PI saves it); null = PI's own setting
   grok_auto_steer_enabled: boolean // Steer prompts into a running Grok turn instead of queueing (default: false)
@@ -1470,6 +1546,9 @@ export interface AppPreferences {
   yolo_effort_level: string | null // Effort level override for yolo mode (Claude adaptive / Codex), null = use session effort
   linear_api_key: string | null // Global Linear personal API key (inherited by all projects)
   sentry_auth_token?: string | null // Global Sentry auth token (inherited by all projects)
+  plane_api_key?: string | null // Global Plane API key (inherited by all projects)
+  plane_workspace_slug?: string | null // Global Plane workspace slug
+  plane_base_url?: string | null // Plane API base URL, null = Plane Cloud
   magic_models_auto_initialized: boolean // Whether magic prompt models were auto-set based on installed backends
   commit_close_issue?: boolean // Commit magic: add "Closes #N" for the worktree's linked GitHub issue
   claude_cli_source: 'jean' | 'path' // Claude CLI source: 'jean' (managed) or 'path' (system PATH)
@@ -1480,8 +1559,11 @@ export interface AppPreferences {
   devin_cli_source?: 'jean' | 'path' // Devin CLI source: 'jean' (managed) or 'path' (system PATH)
   antigravity_cli_source?: 'jean' | 'path' // Antigravity CLI source: 'jean' (managed) or 'path' (system PATH)
   muse_cli_source?: 'jean' | 'path' // Muse Code CLI source: 'jean' (managed) or 'path' (system PATH)
+  kiro_cli_source?: 'jean' | 'path' // Kiro CLI source: 'jean' (managed) or 'path' (system PATH)
+  copilot_cli_source?: 'jean' | 'path' // GitHub Copilot CLI source: 'jean' (managed) or 'path' (system PATH)
   gh_cli_source: 'jean' | 'path' // GitHub CLI source: 'jean' (managed) or 'path' (system PATH)
   glab_cli_source: 'jean' | 'path' // GitLab CLI source: 'jean' (managed) or 'path' (system PATH)
+  tea_cli_source: 'jean' | 'path' // Gitea CLI source: 'jean' (managed) or 'path' (system PATH)
   pi_cli_source: 'jean' | 'path' // PI CLI source: 'jean' (managed) or 'path' (system PATH)
   commandcode_cli_source?: 'jean' | 'path' // Command Code CLI source: 'jean' (managed) or 'path' (system PATH)
   wsl_mode_chosen: boolean // Whether WSL mode selection has been made (prevents re-asking on Windows)
@@ -1507,28 +1589,7 @@ export interface AppPreferences {
    * every attached client — including remote sessions — uses this value.
    */
   browser_default_host?: string | null
-  /**
-   * Managed mark list of this server, shared by all projects. Order = display order.
-   * Missing on servers below marks level 2.
-   */
-  mark_definitions?: MarkDefinition[]
-  /** True after the server added all labels in use to `mark_definitions` (one time). */
-  marks_migrated?: boolean
 }
-
-/** One entry of a server's mark list (`AppPreferences.mark_definitions`). */
-export interface MarkDefinition {
-  name: string
-  color: string
-  icon: string | null
-  tracked: boolean
-}
-
-/** Seed mark list of a new server (matches Rust `default_mark_definitions`). */
-export const DEFAULT_MARK_DEFINITIONS: MarkDefinition[] = [
-  { name: 'Review later', color: '#3b82f6', icon: '🔖', tracked: true },
-  { name: 'Needs testing', color: '#eab308', icon: null, tracked: false },
-]
 
 export type TerminalBackgroundMode = 'auto' | 'light' | 'dark' | 'custom'
 
@@ -2067,6 +2128,24 @@ export function toProviderAliasModel(model: string): string {
 }
 
 /**
+ * First-party Claude id for a provider alias (`opus` -> `claude-opus-5-5`).
+ * A session saved under a custom provider keeps the alias. Without the
+ * provider, the alias is not in the model list, so the toolbar shows the raw
+ * alias and the wrong reasoning control. Other models are returned unchanged.
+ */
+export function fromProviderAliasModel(model: string): string {
+  if (!CLAUDE_ALIASES.some(alias => alias.value === model)) return model
+  if (modelOptions.some(option => option.value === model)) return model
+  return (
+    modelOptions.find(
+      option =>
+        CLAUDE_FAMILY_VERSION_PATTERN.exec(option.value)?.[1]?.toLowerCase() ===
+        model
+    )?.value ?? model
+  )
+}
+
+/**
  * Upstream model id the Claude CLI requests for `model` under `provider`.
  * A custom provider maps the opus/sonnet/haiku aliases through its profile
  * env (`ANTHROPIC_DEFAULT_OPUS_MODEL` for `opus`). Returns undefined when
@@ -2169,6 +2248,12 @@ export const effortLevelOptions: {
 // Codex Types
 // =============================================================================
 export type CodexModel =
+  | 'gpt-6.3-astra'
+  | 'gpt-6.3-astra-fast'
+  | 'gpt-6.2-sol'
+  | 'gpt-6.2-sol-fast'
+  | 'gpt-6.2-astra'
+  | 'gpt-6.2-astra-fast'
   | 'gpt-6.1-sol'
   | 'gpt-6.1-sol-fast'
   | 'gpt-6.1-terra'
@@ -2201,6 +2286,9 @@ export type CodexModel =
 // Codex models that support fast service tier. Fast mode is exposed via a
 // separate UI toggle, not as standalone dropdown entries.
 export const CODEX_FAST_MODEL_MAP = {
+  'gpt-6.3-astra': 'gpt-6.3-astra-fast',
+  'gpt-6.2-sol': 'gpt-6.2-sol-fast',
+  'gpt-6.2-astra': 'gpt-6.2-astra-fast',
   'gpt-6.1-sol': 'gpt-6.1-sol-fast',
   'gpt-6.1-terra': 'gpt-6.1-terra-fast',
   'gpt-6-astra': 'gpt-6-astra-fast',
@@ -2251,6 +2339,9 @@ export function getCodexFastInfo(model: string): CodexFastInfo {
 }
 
 export const codexModelOptions: { value: CodexModel; label: string }[] = [
+  { value: 'gpt-6.3-astra', label: 'GPT 6.3 Astra' },
+  { value: 'gpt-6.2-sol', label: 'GPT 6.2 Sol' },
+  { value: 'gpt-6.2-astra', label: 'GPT 6.2 Astra' },
   { value: 'gpt-6.1-sol', label: 'GPT 6.1 Sol' },
   { value: 'gpt-6.1-terra', label: 'GPT 6.1 Terra' },
   { value: 'gpt-6-astra', label: 'GPT 6 Astra' },
@@ -2274,6 +2365,12 @@ export const codexDefaultModelOptions: {
   value: CodexModel
   label: string
 }[] = [
+  { value: 'gpt-6.3-astra', label: 'GPT 6.3 Astra' },
+  { value: 'gpt-6.3-astra-fast', label: 'GPT 6.3 Astra Fast' },
+  { value: 'gpt-6.2-sol', label: 'GPT 6.2 Sol' },
+  { value: 'gpt-6.2-sol-fast', label: 'GPT 6.2 Sol Fast' },
+  { value: 'gpt-6.2-astra', label: 'GPT 6.2 Astra' },
+  { value: 'gpt-6.2-astra-fast', label: 'GPT 6.2 Astra Fast' },
   { value: 'gpt-6.1-sol', label: 'GPT 6.1 Sol' },
   { value: 'gpt-6.1-sol-fast', label: 'GPT 6.1 Sol Fast' },
   { value: 'gpt-6.1-terra', label: 'GPT 6.1 Terra' },
@@ -2300,6 +2397,9 @@ export const codexDefaultModelOptions: {
     option =>
       // react-doctor-disable-next-line react-doctor/js-set-map-lookups -- runs once at module load over a short model list
       ![
+        'gpt-6.3-astra',
+        'gpt-6.2-sol',
+        'gpt-6.2-astra',
         'gpt-6.1-sol',
         'gpt-6.1-terra',
         'gpt-6-astra',
@@ -2340,7 +2440,7 @@ export function normalizeCodexModel(model: string): CodexModel {
     ]
   }
 
-  return isCodexModel(model) ? model : 'gpt-6.1-sol'
+  return isCodexModel(model) ? model : 'gpt-6.3-astra'
 }
 
 export type CodexReasoningEffort = string
@@ -2415,6 +2515,16 @@ export function isMuseModel(model: string): model is MuseModel {
   return model.startsWith('muse/')
 }
 
+/** Check if a model string identifies a Kiro CLI model */
+export function isKiroModel(model: string): boolean {
+  return model.startsWith('kiro/')
+}
+
+/** Check if a model string identifies a GitHub Copilot CLI model */
+export function isCopilotModel(model: string): boolean {
+  return model.startsWith('copilot/')
+}
+
 /** Check if a model string identifies a Devin model */
 export function isDevinModel(model: string): model is DevinModel {
   return model.startsWith('devin/')
@@ -2485,6 +2595,8 @@ export type CliBackend =
   | 'devin'
   | 'antigravity'
   | 'muse'
+  | 'kiro'
+  | 'copilot'
 
 export const backendOptions: { value: CliBackend; label: string }[] = [
   { value: 'claude', label: 'Claude' },
@@ -2498,6 +2610,8 @@ export const backendOptions: { value: CliBackend; label: string }[] = [
   { value: 'antigravity', label: 'Antigravity CLI (Beta)' },
   { value: 'muse', label: 'Muse (Beta)' },
   { value: 'devin', label: 'Devin (Beta)' },
+  { value: 'kiro', label: 'Kiro (Beta)' },
+  { value: 'copilot', label: 'Copilot (Beta)' },
 ]
 
 export type TerminalApp =
@@ -2543,7 +2657,12 @@ export const terminalOptions: { value: TerminalApp; label: string }[] =
   getTerminalOptions()
 
 export type EditorApp =
-  'zed' | 'vscode' | 'vscodium' | 'cursor' | 'xcode' | 'intellij'
+  | 'zed'
+  | 'vscode'
+  | 'vscodium'
+  | 'cursor'
+  | 'xcode'
+  | 'intellij'
 
 const allEditorOptions: {
   value: EditorApp
@@ -2609,6 +2728,8 @@ export const newSessionKindOptions: {
   { value: 'antigravity', label: 'Antigravity CLI (Beta)' },
   { value: 'muse', label: 'Muse (Beta)' },
   { value: 'devin', label: 'Devin (Beta)' },
+  { value: 'kiro', label: 'Kiro (Beta)' },
+  { value: 'copilot', label: 'Copilot (Beta)' },
 ]
 
 export function getNewSessionKindLabel(
@@ -2738,6 +2859,7 @@ export const terminalFontOptions: { value: TerminalFont; label: string }[] = [
   { value: 'source-code-pro', label: 'Source Code Pro' },
   { value: 'sf-mono', label: 'SF Mono / Menlo' },
   { value: 'system', label: 'System Monospace' },
+  { value: 'custom', label: 'Custom font…' },
 ]
 
 // Syntax highlighting themes (from shiki bundled themes)
@@ -2804,13 +2926,16 @@ export function getEditorLabel(editor: EditorApp | undefined): string {
 }
 
 export const defaultPreferences: AppPreferences = {
-  theme: 'system',
+  theme: 'dark',
   selected_model: 'claude-opus-5-5',
   thinking_level: 'ultrathink',
   default_effort_level: 'high',
   terminal: isServerWindows() ? 'powershell' : 'terminal',
   terminal_renderer: 'xterm',
   terminal_font: 'jetbrains-mono',
+  terminal_font_custom: null,
+  terminal_shell: null,
+  terminal_shell_args: null,
   terminal_font_size: 13,
   editor: 'zed',
   open_in: 'editor',
@@ -2827,7 +2952,6 @@ export const defaultPreferences: AppPreferences = {
   applied_keybinding_migrations: [],
   syntax_theme_dark: 'vitesse-black',
   syntax_theme_light: 'github-light',
-  sidebar_hover_open_enabled: false, // Default: off (opt-in)
   keep_ai_servers_warm: true, // Default: enabled for faster follow-up requests
   magic_prompts: DEFAULT_MAGIC_PROMPTS,
   magic_prompt_models: DEFAULT_MAGIC_PROMPT_MODELS,
@@ -2836,12 +2960,16 @@ export const defaultPreferences: AppPreferences = {
   magic_prompt_backends: DEFAULT_MAGIC_PROMPT_BACKENDS,
   magic_prompt_efforts: DEFAULT_MAGIC_PROMPT_EFFORTS,
   magic_prompt_modes: DEFAULT_MAGIC_PROMPT_MODES,
+  custom_magic_commands: [],
   file_edit_mode: 'inline',
   ai_language: '', // Default: empty (Claude's default behavior)
   waiting_sound: 'none',
   review_sound: 'none',
   web_access_sounds_enabled: true,
   desktop_notifications_enabled: true,
+  push_hide_session_names: false,
+  push_muted_kinds: [],
+  push_away_minutes: 1,
   http_server_enabled: false,
   http_server_port: 3456,
   http_server_token: null,
@@ -2850,9 +2978,8 @@ export const defaultPreferences: AppPreferences = {
   http_server_localhost_only: true, // Default to localhost-only for security
   http_server_token_required: true, // Default: require token for security
   auto_pull_base_branch: true, // Default: enabled
-  archive_retention_days: 7,
+  auto_delete_worktree_on_pr_merged: true, // Default: enabled
   debug_mode_enabled: false, // Default: disabled
-  agents_enabled: false, // Default: disabled (experimental)
   default_enabled_mcp_servers: [], // Default: no MCP servers enabled
   known_mcp_servers: [], // Default: no known servers
   has_seen_feature_tour: false, // Default: not seen
@@ -2876,11 +3003,12 @@ export const defaultPreferences: AppPreferences = {
   favorite_base_branches: [],
   favorite_magic_options: [],
   fast_mode_models: [],
-  close_confirm_bypass_modifier: DEFAULT_CLOSE_CONFIRM_BYPASS_MODIFIER, // Default: off
+  opinionated_auto_update: [],
   default_execution_mode: 'yolo', // Default: Full access
   default_backend: 'claude', // Default: Claude
+  disabled_backends: [], // Default: every backend enabled
   default_new_session_kind: 'chat', // Default: Jean Chat for CMD+T
-  selected_codex_model: 'gpt-6.1-sol', // Default: latest Codex model
+  selected_codex_model: 'gpt-6.3-astra', // Default: latest Codex model
   selected_opencode_model: 'opencode/gpt-6.1-sol', // Default OpenCode model
   selected_cursor_model: 'cursor/auto', // Default Cursor model
   selected_pi_model: 'pi/sonnet', // Default PI model
@@ -2890,6 +3018,9 @@ export const defaultPreferences: AppPreferences = {
   selected_devin_model: 'devin/default', // Use Devin's configured default model
   selected_antigravity_model: 'antigravity/auto', // Use Antigravity CLI automatic model routing
   selected_muse_model: 'muse/default', // Use Muse Code's server default model
+  selected_kiro_model: 'kiro/auto', // Matches SelectedKiroModel in internal/preferences/types_gen.go (Kiro task-router)
+  selected_kiro_agent: null, // No agent override by default (Kiro uses its own default)
+  selected_copilot_model: 'copilot/auto', // Matches SelectedCopilotModel in internal/preferences/types_gen.go
   default_codex_reasoning_effort: 'high', // Default: high reasoning
   default_codex_model_verbosity: 'medium', // Default: medium verbosity (not low — Jean #535)
   default_grok_reasoning_effort: 'high', // Default: high reasoning
@@ -2899,8 +3030,12 @@ export const defaultPreferences: AppPreferences = {
   pi_auto_steer_enabled: false, // Default: queue while PI is running
   pi_agent_owns_policy: false, // Default: Jean maps execution modes and injects its system prompt
   claude_auto_steer_enabled: false, // Default: queue while Claude is running
+  cli_extra_args: {},
   claude_auto_compact_window: null, // Default: use Claude's own auto-compact setting
   codex_auto_compact_token_limit: null, // Default: use Codex's own auto-compact setting
+  codex_max_agent_threads: 3, // Default: up to 3 Codex subagents at once
+  claude_max_concurrent_subagents: null, // Default: Claude's own limit
+  copilot_max_concurrent_subagents: null, // Default: Copilot's own limit
   opencode_auto_compact: null, // Default: use OpenCode's own auto-compact setting
   pi_auto_compact: null, // Default: use PI's own auto-compact setting
   grok_auto_steer_enabled: false, // Default: queue while Grok is running
@@ -2927,8 +3062,11 @@ export const defaultPreferences: AppPreferences = {
   devin_cli_source: 'jean', // Default: Jean-managed Devin CLI
   antigravity_cli_source: 'jean', // Default: Jean-managed
   muse_cli_source: 'jean', // Default: Jean-managed
+  kiro_cli_source: 'jean', // Default: Jean-managed
+  copilot_cli_source: 'jean', // Default: Jean-managed
   gh_cli_source: 'jean', // Default: Jean-managed
   glab_cli_source: 'jean', // Default: Jean-managed
+  tea_cli_source: 'jean', // Default: Jean-managed
   pi_cli_source: 'jean', // Default: Jean-managed
   commandcode_cli_source: 'jean', // Default: Jean-managed
   wsl_mode_chosen: false, // Default: not yet chosen
@@ -2948,6 +3086,4 @@ export const defaultPreferences: AppPreferences = {
   commandcode_max_turns: 30,
   agent_browser_enabled: true, // Default: on
   browser_default_host: null, // Unset: tabs and port buttons use localhost
-  mark_definitions: DEFAULT_MARK_DEFINITIONS,
-  marks_migrated: false,
 }

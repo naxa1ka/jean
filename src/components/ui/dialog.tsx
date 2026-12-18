@@ -94,7 +94,7 @@ const DialogContent = React.forwardRef<
         ref={ref}
         data-slot="dialog-content"
         className={cn(
-          'bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed inset-0 m-auto z-[70] grid h-fit w-full grid-cols-1 max-w-[calc(100%-2rem)] gap-4 rounded-lg border p-6 shadow-lg duration-200 sm:max-w-lg',
+          'bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed inset-0 m-auto z-[70] flex flex-col h-fit max-h-[calc(100%-2*max(1rem,env(safe-area-inset-top),env(safe-area-inset-bottom)))] overflow-y-auto place-self-center w-full max-w-[calc(100%-2rem)] gap-4 rounded-lg border p-6 shadow-lg duration-200 sm:max-w-lg',
           className
         )}
         onEscapeKeyDown={e => {
@@ -131,7 +131,7 @@ const DialogContent = React.forwardRef<
         }}
         onPointerDownOutside={e => {
           const target = e.target as HTMLElement
-          if (target?.closest?.('[data-tauri-drag-region]')) {
+          if (target?.closest?.('[data-drag-region]')) {
             e.preventDefault()
           }
           if (preventClose) {
@@ -206,6 +206,42 @@ const DialogDescription = React.forwardRef<
   />
 ))
 DialogDescription.displayName = DialogPrimitive.Description.displayName
+
+/**
+ * Full-screen mobile dialogs: keep the content between the status bar and the
+ * home indicator, and fill those strips with the background color.
+ * `place-self-stretch` is required: with the base `place-self-center`, WebKit
+ * shrinks a fixed box with `height: auto` to its content and centers it.
+ */
+export const MOBILE_FULLSCREEN_SAFE_AREA_CLASS =
+  'max-sm:!top-[env(safe-area-inset-top)] max-sm:!bottom-[env(safe-area-inset-bottom)] max-sm:!h-auto max-sm:!max-h-none max-sm:!place-self-stretch max-sm:shadow-[0_0_0_100vmax_var(--background)]'
+
+/**
+ * Preview dialogs (files, images, skills): full screen and solid on mobile,
+ * with the close button below the status bar; a centered card from `sm` up.
+ */
+export const PREVIEW_DIALOG_CONTENT_CLASS =
+  '!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none gap-0 sm:gap-4 overflow-hidden border-0 p-0 bg-background sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-fit sm:max-h-[85vh] sm:!rounded-lg sm:border sm:p-4 sm:bg-background/95 [&>[data-slot=dialog-close]]:top-[calc(env(safe-area-inset-top)+0.5rem)] sm:[&>[data-slot=dialog-close]]:top-4'
+
+/** Preview dialog title row: a divided header below the status bar on mobile. */
+export const PREVIEW_DIALOG_HEADER_CLASS =
+  'shrink-0 flex min-w-0 items-center gap-2 border-b px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-3 pr-14 text-sm font-medium sm:border-b-0 sm:p-0 sm:pr-10'
+
+/** Preview dialog scroll body: fills the free height on mobile. */
+export const PREVIEW_DIALOG_BODY_CLASS =
+  'min-h-0 flex-1 px-4 py-3 sm:h-[calc(85vh-8rem)] sm:flex-none sm:p-0 sm:mt-2'
+
+/** Preview dialog action bar: kept above the home indicator on mobile. */
+export const PREVIEW_DIALOG_FOOTER_CLASS =
+  'shrink-0 flex items-center gap-1 border-t border-border/50 px-2 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] sm:px-0 sm:pb-0'
+
+/** Preview dialog footer action: quiet text button with an icon. */
+export const PREVIEW_DIALOG_FOOTER_BUTTON_CLASS =
+  'min-h-10 sm:min-h-0 px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors flex items-center gap-1.5 text-xs disabled:pointer-events-none disabled:opacity-50'
+
+/** Preview dialog footer primary action (for example Save). */
+export const PREVIEW_DIALOG_FOOTER_PRIMARY_BUTTON_CLASS =
+  'min-h-10 sm:min-h-0 px-3 py-1.5 rounded-md text-primary-foreground bg-primary hover:bg-primary/90 transition-colors flex items-center gap-1.5 text-xs disabled:pointer-events-none disabled:opacity-50'
 
 export {
   Dialog,

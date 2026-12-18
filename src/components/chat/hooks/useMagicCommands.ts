@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useChatStore } from '@/store/chat-store'
 import type { ExecutionMode } from '@/types/chat'
 import type { CliBackend } from '@/types/preferences'
+import type { CustomMagicCommandDetail } from '@/lib/custom-magic-command'
 
 export interface WorkflowRunDetail {
   workflowName: string
@@ -25,8 +26,8 @@ interface MagicCommandHandlers {
   handlePreReleaseReview: () => void
   handleCommit: () => void
   handleCommitAndPush: () => void
-  handleCommitInSession: () => void
-  handleCommentAndCloseIssue: () => void
+  handleCommitInSession: (closeSession?: boolean) => void
+  handleCommentAndCloseIssue: (closeSession?: boolean) => void
   handlePull: () => void
   handlePush: () => void
   handleRevertLastCommit: () => void
@@ -38,12 +39,15 @@ interface MagicCommandHandlers {
   handleInvestigateWorkflowRun: (detail: WorkflowRunDetail) => void
   handleInvestigate: (
     type: 'issue' | 'pr' | 'advisory' | 'sentry-issue',
-    override?: InvestigateOverride
+    override?: InvestigateOverride,
+    options?: { separate?: boolean }
   ) => void
   handleReviewComments: (
     prompt: string | string[],
     options?: { executionMode?: ExecutionMode; override?: InvestigateOverride }
   ) => void
+  /** Send a custom command prompt; false when this window cannot take it. */
+  handleCustomCommand: (detail: CustomMagicCommandDetail) => boolean
 }
 
 interface UseMagicCommandsOptions extends MagicCommandHandlers {
@@ -83,6 +87,7 @@ export function useMagicCommands({
   handleInvestigateWorkflowRun,
   handleInvestigate,
   handleReviewComments,
+  handleCustomCommand,
   isModal = false,
   sessionModalOpen = false,
 }: UseMagicCommandsOptions): void {
@@ -108,6 +113,7 @@ export function useMagicCommands({
     handleInvestigateWorkflowRun,
     handleInvestigate,
     handleReviewComments,
+    handleCustomCommand,
   })
 
   // Update refs in useLayoutEffect to avoid linter warning about ref updates during render
@@ -134,6 +140,7 @@ export function useMagicCommands({
       handleInvestigateWorkflowRun,
       handleInvestigate,
       handleReviewComments,
+      handleCustomCommand,
     }
   })
 
@@ -182,10 +189,14 @@ export function useMagicCommands({
           handlers.handleCommitAndPush()
           break
         case 'commit-in-session':
-          handlers.handleCommitInSession()
+          handlers.handleCommitInSession(
+            (rest as { closeSession?: boolean }).closeSession
+          )
           break
         case 'comment-and-close-issue':
-          handlers.handleCommentAndCloseIssue()
+          handlers.handleCommentAndCloseIssue(
+            (rest as { closeSession?: boolean }).closeSession
+          )
           break
         case 'pull':
           handlers.handlePull()
@@ -213,20 +224,29 @@ export function useMagicCommands({
             (rest as { override?: InvestigateOverride }).override
           )
           break
-        case 'investigate':
-          handlers.handleInvestigate(
-            (
-              rest as {
-                type: 'issue' | 'pr' | 'advisory' | 'sentry-issue'
-                override?: InvestigateOverride
-              }
-            ).type ?? 'issue',
-            (rest as { override?: InvestigateOverride }).override
-          )
+        case 'investigate': {
+          const detail = rest as {
+            type?: 'issue' | 'pr' | 'advisory' | 'sentry-issue'
+            override?: InvestigateOverride
+            separate?: boolean
+          }
+          handlers.handleInvestigate(detail.type ?? 'issue', detail.override, {
+            separate: detail.separate,
+          })
           break
+        }
         case 'investigate-workflow-run':
           handlers.handleInvestigateWorkflowRun(rest as WorkflowRunDetail)
           break
+        case 'custom': {
+          // The runner reads `handled` after the synchronous dispatch and
+          // opens a new session when no window took the prompt.
+          const detail = e.detail as unknown as CustomMagicCommandDetail
+          if (!detail.handled && handlers.handleCustomCommand(detail)) {
+            detail.handled = true
+          }
+          break
+        }
         case 'review-comments': {
           const detail = rest as {
             prompt?: string
@@ -254,7 +274,7 @@ export function useMagicCommands({
       )
   }, [isModal, sessionModalOpen]) // Re-register when modal state changes
 
-  // Consume pending magic command set by MagicModal or ReviewCommentsDialog.
+  // Consume pending magic command set by MagicModal or canvas navigation.
   // Any mounted ChatWindow can consume it (cleared immediately to prevent double-processing).
   const pendingMagicCommand = useChatStore(state => state.pendingMagicCommand)
   useEffect(() => {
@@ -272,17 +292,6 @@ export function useMagicCommands({
         break
       case 'resolve-conflicts':
         handlers.handleResolveConflicts()
-        break
-      case 'review-comments':
-        if (pendingMagicCommand.prompts?.length || pendingMagicCommand.prompt) {
-          handlers.handleReviewComments(
-            pendingMagicCommand.prompts ?? pendingMagicCommand.prompt ?? '',
-            {
-              executionMode: pendingMagicCommand.executionMode,
-              override: pendingMagicCommand.override,
-            }
-          )
-        }
         break
     }
   }, [pendingMagicCommand, isModal])

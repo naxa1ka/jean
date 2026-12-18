@@ -5,11 +5,14 @@ import { Loader2 } from '@/components/icons/reicon'
 import { toast } from 'sonner'
 import { usePreferences, usePatchPreferences } from '@/services/preferences'
 import { testSentryAuthToken } from '@/services/sentry'
+import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 import { SettingsSection } from '../SettingsSection'
 import { InlineField } from '../InlineField'
+import { PlaneSettingsForm } from '@/components/shared/PlaneSettingsForm'
 
 export const IntegrationsPane: React.FC = () => {
   const { data: preferences } = usePreferences()
+  const settingsServerId = useOptionalSettingsTargetServerId()
   const patchPreferences = usePatchPreferences()
 
   const [localLinearApiKey, setLocalLinearApiKey] = useState<string | null>(
@@ -54,7 +57,7 @@ export const IntegrationsPane: React.FC = () => {
 
     setIsTestingSentry(true)
     try {
-      const projects = await testSentryAuthToken(authToken)
+      const projects = await testSentryAuthToken(authToken, settingsServerId)
       const showSuccess = () =>
         toast.success(
           `Sentry token verified — ${projects.length} project${projects.length === 1 ? '' : 's'} available`,
@@ -93,7 +96,7 @@ export const IntegrationsPane: React.FC = () => {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <SettingsSection
         title="Linear"
         anchorId="pref-integrations-section-linear"
@@ -155,6 +158,29 @@ export const IntegrationsPane: React.FC = () => {
             )}
           </div>
         </InlineField>
+      </SettingsSection>
+      <SettingsSection title="Plane" anchorId="pref-integrations-section-plane">
+        <PlaneSettingsForm
+          saved={{
+            apiKey: preferences?.plane_api_key ?? '',
+            workspaceSlug: preferences?.plane_workspace_slug ?? '',
+            baseUrl: preferences?.plane_base_url ?? '',
+          }}
+          isSaving={patchPreferences.isPending}
+          onSave={changes =>
+            patchPreferences.mutateAsync({
+              ...(changes.apiKey !== undefined && {
+                plane_api_key: changes.apiKey || null,
+              }),
+              ...(changes.workspaceSlug !== undefined && {
+                plane_workspace_slug: changes.workspaceSlug || null,
+              }),
+              ...(changes.baseUrl !== undefined && {
+                plane_base_url: changes.baseUrl || null,
+              }),
+            })
+          }
+        />
       </SettingsSection>
       <SettingsSection
         title="Sentry"

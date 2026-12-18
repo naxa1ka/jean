@@ -13,12 +13,12 @@ import {
   X,
 } from '@/components/icons/reicon'
 import { isLocalBackend } from '@/lib/environment'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 import { convertProjectFileSrc, convertServerFileSrc } from '@/lib/transport'
 import { DirectoryBrowser } from '@/components/projects/DirectoryBrowser'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import {
   Command,
@@ -45,7 +45,6 @@ import {
   useAppDataDir,
   useSetProjectAvatar,
   useRemoveProjectAvatar,
-  useWorktreePoolStatus,
 } from '@/services/projects'
 import { usePreferences } from '@/services/preferences'
 import {
@@ -57,18 +56,8 @@ import {
 } from '@/components/ui/select'
 import { BackendLabel, getBackendLabel } from '@/components/ui/backend-label'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
-import { modelOptions, type CliBackend } from '@/types/preferences'
-import type {
-  ProjectPlanQueueSettings,
-  ProjectWorktreePoolSettings,
-} from '@/types/projects'
+import type { CliBackend } from '@/types/preferences'
 import { overrideHint } from './override-hint'
-
-const POOL_MAX = 10
-const clampPoolCount = (value: number, fallback: number) =>
-  Number.isFinite(value)
-    ? Math.min(POOL_MAX, Math.max(1, Math.round(value)))
-    : fallback
 
 const blurOnEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
   if (event.key === 'Enter') event.currentTarget.blur()
@@ -162,58 +151,6 @@ export function GeneralPane({
     [projectId, updateSettings]
   )
 
-  const planQueueSettings: ProjectPlanQueueSettings =
-    project?.plan_queue_settings ?? { enabled: false, default_model: null, fix_findings: false }
-  const savePlanQueueSettings = useCallback(
-    (next: ProjectPlanQueueSettings) => {
-      updateSettings.mutate({ projectId, planQueueSettings: next })
-    },
-    [projectId, updateSettings]
-  )
-
-  const poolSettings: ProjectWorktreePoolSettings =
-    project?.worktree_pool_settings ?? { enabled: false, min_idle: 1, max_idle: 2 }
-  const { data: poolStatus } = useWorktreePoolStatus(
-    projectId,
-    poolSettings.enabled
-  )
-  const [localPoolMin, setLocalPoolMin] = useState<string | null>(null)
-  const [localPoolMax, setLocalPoolMax] = useState<string | null>(null)
-  const savePoolSettings = (next: ProjectWorktreePoolSettings) =>
-    updateSettings.mutate({ projectId, worktreePoolSettings: next })
-  // A new min raises max when needed; a new max lowers min when needed.
-  // The inputs are disabled while a save runs, so the next edit starts from saved data.
-  const commitPoolCount = (field: 'min_idle' | 'max_idle') => {
-    const local = field === 'min_idle' ? localPoolMin : localPoolMax
-    if (local === null) return
-    const clearLocal = () =>
-      field === 'min_idle' ? setLocalPoolMin(null) : setLocalPoolMax(null)
-    const value = clampPoolCount(Number(local), poolSettings[field])
-    // Empty or unchanged: nothing to save, show the saved value again.
-    if (local.trim() === '' || value === poolSettings[field]) {
-      clearLocal()
-      return
-    }
-    updateSettings.mutate(
-      {
-        projectId,
-        worktreePoolSettings:
-          field === 'min_idle'
-            ? {
-                ...poolSettings,
-                min_idle: value,
-                max_idle: Math.max(value, poolSettings.max_idle),
-              }
-            : {
-                ...poolSettings,
-                max_idle: value,
-                min_idle: Math.min(value, poolSettings.min_idle),
-              },
-      },
-      { onSettled: clearLocal }
-    )
-  }
-
   const handleProviderChange = useCallback(
     (value: string) => {
       updateSettings.mutate({
@@ -275,16 +212,15 @@ export function GeneralPane({
 
   const handleBrowseWorktreesDir = useCallback(async () => {
     // Remote backends must browse the server filesystem — the native OS
-    // picker only sees the local machine.
-    if (!isLocalBackend()) {
+    // picker only sees the local machine (the phone app has none).
+    if (!isLocalBackend() || !hasLocalMachine()) {
       setWorktreesBrowserOpen(true)
       return
     }
 
-    const { open } = await import('@tauri-apps/plugin-dialog')
-    const selected = await open({
+    const { nativeInvoke } = await import('@/lib/native-bridge')
+    const selected = await nativeInvoke<string | null>('dialog_open', {
       directory: true,
-      multiple: false,
       title: 'Select worktrees base directory',
     })
     if (selected) saveWorktreesDir(selected)
@@ -302,7 +238,7 @@ export function GeneralPane({
 
   return (
     <>
-      <div className="space-y-8">
+      <div className="space-y-10">
         <SettingsSection title="Project">
           <InlineField
             label="Name"
@@ -315,7 +251,7 @@ export function GeneralPane({
               onChange={e => setLocalName(e.target.value)}
               onBlur={handleCommitName}
               onKeyDown={blurOnEnter}
-              className="min-w-0 flex-1 text-base md:text-sm"
+              className="text-base md:text-sm"
             />
           </InlineField>
 
@@ -384,7 +320,7 @@ export function GeneralPane({
             description="New worktrees start from this branch"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 sm:w-56 sm:flex-none">
                 {branchesLoading ? (
                   <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -479,6 +415,7 @@ export function GeneralPane({
             label="Worktrees Location"
             description="Where new worktrees are created"
             htmlFor="project-worktrees-dir"
+            layout="stacked"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <Input
@@ -531,10 +468,7 @@ export function GeneralPane({
               value={project?.default_backend ?? 'global-default'}
               onValueChange={handleBackendChange}
             >
-              <SelectTrigger
-                id="project-default-backend"
-                className="w-full min-w-0 flex-1"
-              >
+              <SelectTrigger id="project-default-backend">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -576,10 +510,7 @@ export function GeneralPane({
                 value={project?.default_provider ?? 'global-default'}
                 onValueChange={handleProviderChange}
               >
-                <SelectTrigger
-                  id="project-default-provider"
-                  className="w-full min-w-0 flex-1"
-                >
+                <SelectTrigger id="project-default-provider">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -613,147 +544,6 @@ export function GeneralPane({
               className="resize-y text-base md:text-sm"
             />
           </InlineField>
-        </SettingsSection>
-
-        <SettingsSection
-          title="Plan queue"
-          description="Runs the plans in each worktree's .jean/plans/ folder one by one. Before you turn it on, add this project to excludeProjects in the jean-queue config.json (or stop jean-queue), so two runners do not take the same plans."
-        >
-          <InlineField
-            label="Run plan queue"
-            description="Off by default"
-            htmlFor="project-plan-queue-enabled"
-          >
-            <Switch
-              id="project-plan-queue-enabled"
-              checked={planQueueSettings.enabled}
-              onCheckedChange={enabled =>
-                savePlanQueueSettings({ ...planQueueSettings, enabled })
-              }
-              disabled={updateSettings.isPending}
-            />
-          </InlineField>
-
-          <InlineField
-            label="Default model"
-            description="For plans with no <!-- model: --> pin"
-            htmlFor="project-plan-queue-model"
-          >
-            <Select
-              value={planQueueSettings.default_model ?? 'global-default'}
-              onValueChange={value =>
-                savePlanQueueSettings({
-                  ...planQueueSettings,
-                  default_model: value === 'global-default' ? null : value,
-                })
-              }
-            >
-              <SelectTrigger
-                id="project-plan-queue-model"
-                className="w-full min-w-0 flex-1"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="global-default">Use Jean default</SelectItem>
-                {modelOptions.map(option => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-                {planQueueSettings.default_model &&
-                  !modelOptions.some(
-                    o => o.value === planQueueSettings.default_model
-                  ) && (
-                    <SelectItem value={planQueueSettings.default_model}>
-                      {planQueueSettings.default_model}
-                    </SelectItem>
-                  )}
-              </SelectContent>
-            </Select>
-          </InlineField>
-
-          <InlineField
-            label="Review and fix findings after each plan"
-            description="After a plan, a separate session examines the findings that the plan reported. If a fix is worth it, one more session applies it to the same branch. One round only."
-            htmlFor="project-plan-queue-fix-findings"
-          >
-            <Switch
-              id="project-plan-queue-fix-findings"
-              checked={planQueueSettings.fix_findings ?? false}
-              onCheckedChange={fix_findings =>
-                savePlanQueueSettings({ ...planQueueSettings, fix_findings })
-              }
-              disabled={updateSettings.isPending}
-            />
-          </InlineField>
-        </SettingsSection>
-
-        <SettingsSection
-          title="Worktree pool"
-          description="Jean keeps worktrees ready, with setup already done. A new worktree takes one from the pool. Pool worktrees are reset to the base branch when taken."
-        >
-          <InlineField
-            label="Keep ready worktrees"
-            description={
-              !poolSettings.enabled
-                ? 'Off by default'
-                : poolStatus
-                  ? `${poolStatus.idle} ready, ${poolStatus.filling} preparing`
-                  : 'Loading status…'
-            }
-            htmlFor="project-worktree-pool-enabled"
-          >
-            <Switch
-              id="project-worktree-pool-enabled"
-              checked={poolSettings.enabled}
-              onCheckedChange={enabled =>
-                savePoolSettings({ ...poolSettings, enabled })
-              }
-              disabled={updateSettings.isPending}
-            />
-          </InlineField>
-
-          {poolSettings.enabled && (
-            <>
-              <InlineField
-                label="Min ready"
-                description="Refill starts below this count"
-                htmlFor="project-worktree-pool-min"
-              >
-                <Input
-                  id="project-worktree-pool-min"
-                  type="number"
-                  min={1}
-                  max={POOL_MAX}
-                  value={localPoolMin ?? String(poolSettings.min_idle)}
-                  onChange={e => setLocalPoolMin(e.target.value)}
-                  onBlur={() => commitPoolCount('min_idle')}
-                  onKeyDown={blurOnEnter}
-                  disabled={updateSettings.isPending}
-                  className="w-24 text-base md:text-sm"
-                />
-              </InlineField>
-              <InlineField
-                label="Max ready"
-                description="Refill stops at this count"
-                htmlFor="project-worktree-pool-max"
-              >
-                <Input
-                  id="project-worktree-pool-max"
-                  type="number"
-                  min={1}
-                  max={POOL_MAX}
-                  value={localPoolMax ?? String(poolSettings.max_idle)}
-                  onChange={e => setLocalPoolMax(e.target.value)}
-                  onBlur={() => commitPoolCount('max_idle')}
-                  onKeyDown={blurOnEnter}
-                  disabled={updateSettings.isPending}
-                  className="w-24 text-base md:text-sm"
-                />
-              </InlineField>
-            </>
-          )}
         </SettingsSection>
       </div>
 

@@ -1,15 +1,23 @@
 import { useState, useCallback } from 'react'
-import { FileIcon, FolderIcon, Loader2 } from '@/components/icons/reicon'
+import { Copy, FileIcon, FolderIcon, Loader2 } from '@/components/icons/reicon'
 import { invokeForOptionalServer } from '@/lib/transport'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
+  PREVIEW_DIALOG_BODY_CLASS,
+  PREVIEW_DIALOG_CONTENT_CLASS,
+  PREVIEW_DIALOG_FOOTER_BUTTON_CLASS,
+  PREVIEW_DIALOG_FOOTER_CLASS,
+  PREVIEW_DIALOG_HEADER_CLASS,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Markdown } from '@/components/ui/markdown'
+import { MessageThreadContextMenu } from './message-thread-context-menu'
 import { cn } from '@/lib/utils'
+import { copyToClipboard } from '@/lib/clipboard'
+import { toast } from 'sonner'
 import { getExtension, getExtensionColor } from '@/lib/file-colors'
 import { getFilename } from '@/lib/path-utils'
 import { usePreferences } from '@/services/preferences'
@@ -123,7 +131,7 @@ export function FileMentionBadge({
             )}
           >
             {isDirectory ? (
-              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-info" />
             ) : (
               <FileIcon
                 className={cn(
@@ -148,21 +156,27 @@ export function FileMentionBadge({
       </Tooltip>
 
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-fit sm:max-h-[85vh] sm:!rounded-lg sm:p-4 bg-background/95">
-          <DialogTitle className="text-sm font-medium flex items-center gap-2">
+        <DialogContent className={PREVIEW_DIALOG_CONTENT_CLASS}>
+          <DialogTitle className={PREVIEW_DIALOG_HEADER_CLASS}>
             {isDirectory ? (
-              <FolderIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <FolderIcon className="h-4 w-4 shrink-0 text-info" />
             ) : (
               <FileIcon
-                className={cn('h-4 w-4', getExtensionColor(extension))}
+                className={cn('h-4 w-4 shrink-0', getExtensionColor(extension))}
               />
             )}
-            {path}
+            <span className="truncate">{path}</span>
           </DialogTitle>
           <DialogDescription className="sr-only">
             Preview of file {path}.
           </DialogDescription>
-          <ScrollArea className="h-[calc(85vh-6rem)] mt-2">
+          <ScrollArea
+            className={cn(
+              PREVIEW_DIALOG_BODY_CLASS,
+              !content &&
+                'pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:h-[calc(85vh-6rem)]'
+            )}
+          >
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -173,7 +187,14 @@ export function FileMentionBadge({
               </div>
             ) : isMarkdownFile(filename) ? (
               <div className="p-3">
-                <Markdown className="text-sm">{content ?? ''}</Markdown>
+                <MessageThreadContextMenu
+                  messageText={content ?? ''}
+                  copyMessageLabel="Copy file"
+                >
+                  <div>
+                    <Markdown className="text-sm">{content ?? ''}</Markdown>
+                  </div>
+                </MessageThreadContextMenu>
               </div>
             ) : (
               <pre className="text-xs font-mono whitespace-pre-wrap break-words p-3 bg-muted rounded-md">
@@ -181,6 +202,21 @@ export function FileMentionBadge({
               </pre>
             )}
           </ScrollArea>
+          {content && (
+            <div className={PREVIEW_DIALOG_FOOTER_CLASS}>
+              <button
+                type="button"
+                onClick={() => {
+                  copyToClipboard(content)
+                  toast.success('Copied to clipboard')
+                }}
+                className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </>

@@ -28,6 +28,7 @@ vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => mocks.isMobile }))
 vi.mock('@/lib/environment', async importOriginal => ({
   ...(await importOriginal<typeof EnvironmentModule>()),
   isNativeApp: () => mocks.isNativeApp,
+  isDesktopWindow: () => mocks.isNativeApp,
 }))
 
 vi.mock('@/services/preferences', async importOriginal => ({
@@ -58,8 +59,15 @@ vi.mock('./hooks/useNewWorktreeHandlers', () => ({
 vi.mock('./hooks/useNewWorktreeKeyboard', () => ({
   useNewWorktreeKeyboard: () => ({}),
 }))
-vi.mock('./GitHubIssuesTab', () => ({ GitHubIssuesTab: () => null }))
-vi.mock('./GitHubPRsTab', () => ({ GitHubPRsTab: () => null }))
+// The investigation picker renders inside the Issues/PRs tab toolbar.
+vi.mock('./GitHubIssuesTab', () => ({
+  GitHubIssuesTab: ({ toolbarEnd }: { toolbarEnd?: React.ReactNode }) =>
+    toolbarEnd,
+}))
+vi.mock('./GitHubPRsTab', () => ({
+  GitHubPRsTab: ({ toolbarEnd }: { toolbarEnd?: React.ReactNode }) =>
+    toolbarEnd,
+}))
 vi.mock('./QuickActionsTab', () => ({ QuickActionsTab: () => null }))
 
 beforeEach(() => {

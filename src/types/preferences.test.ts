@@ -28,6 +28,9 @@ import {
   PI_DEFAULT_MAGIC_PROMPT_MODELS,
   resolveMagicPromptBackend,
   resolveMagicPromptProvider,
+  fromProviderAliasModel,
+  isKiroModel,
+  isCopilotModel,
   toProviderAliasModel,
 } from './preferences'
 
@@ -60,10 +63,6 @@ describe('magic prompt preference resolvers', () => {
 
   it('defaults font weight to normal', () => {
     expect(defaultPreferences.font_weight).toBe('normal')
-  })
-
-  it('keeps collapsed sidebar edge hover off by default', () => {
-    expect(defaultPreferences.sidebar_hover_open_enabled).toBe(false)
   })
 
   it('uses Jean-managed Command Code CLI by default', () => {
@@ -140,7 +139,7 @@ describe('magic prompt preference resolvers', () => {
 
   it('defaults Claude to Opus 5.5 and Codex/OpenCode to GPT 6.1 Sol', () => {
     expect(defaultPreferences.selected_model).toBe('claude-opus-5-5')
-    expect(defaultPreferences.selected_codex_model).toBe('gpt-6.1-sol')
+    expect(defaultPreferences.selected_codex_model).toBe('gpt-6.3-astra')
     expect(defaultPreferences.selected_opencode_model).toBe(
       'opencode/gpt-6.1-sol'
     )
@@ -250,7 +249,7 @@ describe('magic prompt preference resolvers', () => {
       'parallel_execution_prompt_enabled'
     )
     expect(defaultPreferences).not.toHaveProperty('codex_multi_agent_enabled')
-    expect(defaultPreferences).not.toHaveProperty('codex_max_agent_threads')
+    expect(defaultPreferences.codex_max_agent_threads).toBe(3)
     expect(defaultPreferences.magic_prompts.parallel_execution).toBeNull()
     expect(DEFAULT_PARALLEL_EXECUTION_PROMPT).toContain(
       '### Subagent Strategy to keep main context window clean'
@@ -311,6 +310,19 @@ describe('toProviderAliasModel', () => {
   })
 })
 
+describe('fromProviderAliasModel', () => {
+  it('maps a provider alias to the newest first-party id of its family', () => {
+    expect(fromProviderAliasModel('opus')).toBe('claude-opus-5-5')
+    expect(fromProviderAliasModel('sonnet')).toBe('claude-sonnet-5-5')
+  })
+
+  it('keeps aliases in the model list, full ids, and other models', () => {
+    expect(fromProviderAliasModel('haiku')).toBe('haiku')
+    expect(fromProviderAliasModel('claude-opus-4-8')).toBe('claude-opus-4-8')
+    expect(fromProviderAliasModel('glm-4.7')).toBe('glm-4.7')
+  })
+})
+
 describe('getProviderAliasModelOptions', () => {
   const settings = (env: Record<string, string>) => JSON.stringify({ env })
 
@@ -351,5 +363,25 @@ describe('getProviderAliasModelOptions', () => {
       'Sonnet',
       'Haiku',
     ])
+  })
+})
+
+describe('isKiroModel', () => {
+  it('matches only kiro/ namespaced ids', () => {
+    expect(isKiroModel('kiro/auto')).toBe(true)
+    expect(isKiroModel('kiro/claude-sonnet-4.6')).toBe(true)
+    expect(isKiroModel('auto')).toBe(false)
+    expect(isKiroModel('opencode/auto')).toBe(false)
+    expect(isKiroModel('cursor/auto')).toBe(false)
+  })
+})
+
+describe('isCopilotModel', () => {
+  it('matches only copilot/ namespaced ids', () => {
+    expect(isCopilotModel('copilot/auto')).toBe(true)
+    expect(isCopilotModel('copilot/gpt-5.3-codex')).toBe(true)
+    expect(isCopilotModel('auto')).toBe(false)
+    expect(isCopilotModel('kiro/auto')).toBe(false)
+    expect(isCopilotModel('opencode/auto')).toBe(false)
   })
 })

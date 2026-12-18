@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { cancelAddedRow, forgetAddedRow } from '@/lib/table-rows-prompt'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useAutoResize } from '@/hooks/use-auto-resize'
 import { invoke } from '@/lib/transport'
@@ -22,7 +23,8 @@ import type {
   Session,
 } from '@/types/chat'
 import type { AppPreferences, CliBackend } from '@/types/preferences'
-import { preferencesQueryKeys, usePreferences } from '@/services/preferences'
+import { preferencesQueryKeys } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import {
   FileMentionPopover,
   type FileMentionPopoverHandle,
@@ -45,8 +47,7 @@ import {
 } from './context-mention-investigation'
 import type { WorktreeFile } from '@/types/chat'
 import { SlashPopover, type SlashPopoverHandle } from './SlashPopover'
-import { AgentMentionPopover } from './AgentMentionPopover'
-import type { MentionCandidate } from './agent-mentions'
+import { prefetchInputListsWhenQuiet } from './prefetch-input-lists'
 import {
   ContextMentionPopover,
   type ContextMentionPopoverHandle,
@@ -106,13 +107,6 @@ interface ChatInputProps {
   onSteerModifierChange?: (active: boolean) => void
   investigateIssuePrompt?: string | null
   investigatePRPrompt?: string | null
-  /** Single-line pill style for the simple agent chat */
-  pill?: boolean
-  /**
-   * Agent chats: `@` picks from these (agents, remote Jeans, projects)
-   * instead of files. Undefined keeps the file picker.
-   */
-  mentionCandidates?: MentionCandidate[]
 }
 
 export const ChatInput = memo(function ChatInput({
@@ -138,11 +132,9 @@ export const ChatInput = memo(function ChatInput({
   onSteerModifierChange,
   investigateIssuePrompt,
   investigatePRPrompt,
-  pill = false,
-  mentionCandidates,
 }: ChatInputProps) {
   const isMobile = useIsMobile()
-  const { data: preferences } = usePreferences()
+  const preferences = useMagicPreferences({ worktreeId: activeWorktreeId })
   const zenMode = useUIStore(state => state.zenMode)
   const resizeTextarea = useAutoResize(inputRef)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -187,6 +179,15 @@ export const ChatInput = memo(function ChatInput({
 
   // Refs to expose navigation methods from popovers
   const fileMentionHandleRef = useRef<FileMentionPopoverHandle | null>(null)
+
+  useEffect(() => {
+    if (!activeWorktreePath) return
+    return prefetchInputListsWhenQuiet(
+      queryClient,
+      activeWorktreeId,
+      activeWorktreePath
+    )
+  }, [activeWorktreeId, activeWorktreePath])
   const slashPopoverHandleRef = useRef<SlashPopoverHandle | null>(null)
   const contextMentionHandleRef = useRef<ContextMentionPopoverHandle | null>(
     null
@@ -634,6 +635,16 @@ export const ChatInput = memo(function ChatInput({
             setContextMentionOpen(false)
             setContextMentionQuery('')
             return
+          case ' ':
+            // Shift+Space checks the highlighted row for multi-select
+            if (
+              e.shiftKey &&
+              contextMentionHandleRef.current?.toggleCurrent()
+            ) {
+              e.preventDefault()
+              return
+            }
+            break
         }
       }
 
@@ -660,6 +671,21 @@ export const ChatInput = memo(function ChatInput({
             setSlashQuery('')
             return
         }
+      }
+
+      // Escape cancels a table row that a click just added to the prompt.
+      // The typed text stays.
+      if (
+        e.key === 'Escape' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        cancelAddedRow()
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
       }
 
       // TAB toggles Claude/Codex backend when available.
@@ -859,17 +885,19 @@ export const ChatInput = memo(function ChatInput({
         if (mentions.length === 0) return
 
         // Get file list: cache-first, async fallback
+        const fileOwner = { worktreeId: activeWorktreeId ?? undefined }
         let fileList: WorktreeFile[] | undefined = queryClient.getQueryData(
-          fileQueryKeys.worktreeFiles(activeWorktreePath)
+          fileQueryKeys.worktreeFiles(activeWorktreePath, fileOwner)
         )
         if (!fileList) {
           try {
             fileList = await invoke<WorktreeFile[]>('list_worktree_files', {
+              worktreeId: fileOwner.worktreeId,
               worktreePath: activeWorktreePath,
               maxFiles: 5000,
             })
             queryClient.setQueryData(
-              fileQueryKeys.worktreeFiles(activeWorktreePath),
+              fileQueryKeys.worktreeFiles(activeWorktreePath, fileOwner),
               fileList
             )
           } catch {
@@ -1000,11 +1028,16 @@ export const ChatInput = memo(function ChatInput({
         attachmentFiles.push(file)
       }
       // iOS can expose a file copied from the share sheet through `files`
-      // while leaving `items` empty. Chromium lists the same file in both, and
-      // its `lastModified` is the read time, so copies cannot be matched by
-      // value. Use `files` only when `items` gave no file.
-      if (attachmentFiles.length === 0) {
-        for (const file of Array.from(e.clipboardData?.files ?? [])) {
+      // while leaving `items` empty.
+      for (const file of Array.from(e.clipboardData?.files ?? [])) {
+        const isAlreadyExposedByItem = attachmentFiles.some(
+          attachmentFile =>
+            attachmentFile.name === file.name &&
+            attachmentFile.type === file.type &&
+            attachmentFile.size === file.size &&
+            attachmentFile.lastModified === file.lastModified
+        )
+        if (!isAlreadyExposedByItem) {
           e.preventDefault()
           attachmentFiles.push(file)
         }
@@ -1090,7 +1123,13 @@ export const ChatInput = memo(function ChatInput({
       // Auto-resolve @file mentions in regular (small) text pastes
       await resolvePastedMentions(text)
     },
-    [activeSessionId, activeWorktreePath, inputRef, resizeTextarea]
+    [
+      activeSessionId,
+      activeWorktreeId,
+      activeWorktreePath,
+      inputRef,
+      resizeTextarea,
+    ]
   )
 
   const handleFileInputChange = useCallback(
@@ -1149,37 +1188,6 @@ export const ChatInput = memo(function ChatInput({
 
       // Refocus input
       inputRef.current?.focus()
-    },
-    [activeSessionId, atTriggerIndex, inputRef, resizeTextarea]
-  )
-
-  // Handle agent/project/remote Jean selection from the agent chat @ popover
-  const handleMentionSelect = useCallback(
-    (candidate: MentionCandidate) => {
-      const triggerIndex = atTriggerIndex
-      const input = inputRef.current
-      if (triggerIndex !== null && input) {
-        const currentValue = valueRef.current
-        const cursorPos = input.selectionStart ?? currentValue.length
-        const inserted = `@${candidate.token} `
-        const newValue = `${currentValue.slice(0, triggerIndex)}${inserted}${currentValue.slice(cursorPos)}`
-        input.value = newValue
-        valueRef.current = newValue
-        if (activeSessionId) {
-          useChatStore.getState().setInputDraft(activeSessionId, newValue)
-        }
-        resizeTextarea()
-        setShowHint(false)
-        onHasValueChangeRef.current?.(true)
-        const newCursorPos = triggerIndex + inserted.length
-        requestAnimationFrame(() =>
-          inputRef.current?.setSelectionRange(newCursorPos, newCursorPos)
-        )
-      }
-      setFileMentionOpen(false)
-      setAtTriggerIndex(null)
-      setFileMentionQuery('')
-      input?.focus()
     },
     [activeSessionId, atTriggerIndex, inputRef, resizeTextarea]
   )
@@ -1530,11 +1538,9 @@ export const ChatInput = memo(function ChatInput({
         data-chat-input
         spellCheck={preferences?.spellcheck_enabled ?? true}
         placeholder={
-          pill
-            ? 'Message...'
-            : isSending
-              ? 'Queue a follow-up...'
-              : 'Ask anything. @ files, # issues, / commands, $ skills'
+          isSending
+            ? 'Queue a follow-up...'
+            : 'Ask anything. @ files, # issues, / commands, $ skills'
         }
         // PERFORMANCE: Uncontrolled input - no value prop
         // Value is managed via valueRef and direct DOM manipulation
@@ -1544,50 +1550,39 @@ export const ChatInput = memo(function ChatInput({
         onKeyUp={e => {
           if (!isModKeyEvent(e)) onSteerModifierChange?.(false)
         }}
-        onBlur={() => onSteerModifierChange?.(false)}
+        onBlur={() => {
+          onSteerModifierChange?.(false)
+          forgetAddedRow()
+        }}
         onPaste={handlePaste}
         disabled={false}
         className={cn(
-          'min-h-[40px] w-full resize-none overflow-x-hidden overflow-y-auto border-0 dark:bg-transparent p-0 font-mono text-base placeholder:text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 md:text-sm',
-          zenMode ? 'h-12 max-h-12' : 'max-h-[30vh]',
-          pill &&
-            'min-h-8 py-1 font-sans text-base leading-6 placeholder:text-base md:text-sm md:placeholder:text-sm'
+          'min-h-[40px] w-full resize-none overflow-x-hidden overflow-y-auto border-0 dark:bg-transparent p-0 font-mono text-base max-md:placeholder:text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 md:text-sm',
+          zenMode ? 'h-12 max-h-12' : 'max-h-[30vh]'
         )}
         rows={1}
         autoFocus={!isMobile}
       />
-      {showHint && !zenMode && !pill && (
-        <span className="absolute top-0 right-0 hidden sm:flex items-center gap-1.5 text-xs text-muted-foreground opacity-40">
+      {showHint && !zenMode && (
+        <span className="absolute top-0 right-0 hidden sm:flex items-center gap-1.5 text-xs text-muted-foreground">
           <Kbd>{focusChatShortcut}</Kbd>
           <span>to focus</span>
         </span>
       )}
 
-      {/* @ mentions: agents/projects/remote Jeans in agent chats, else files */}
-      {mentionCandidates ? (
-        <AgentMentionPopover
-          candidates={mentionCandidates}
-          open={fileMentionOpen}
-          onOpenChange={setFileMentionOpen}
-          onSelect={handleMentionSelect}
-          searchQuery={fileMentionQuery}
-          anchorPosition={fileMentionAnchor}
-          containerWidth={fileMentionAnchor?.containerWidth}
-          handleRef={fileMentionHandleRef}
-        />
-      ) : (
-        <FileMentionPopover
-          worktreePath={activeWorktreePath ?? null}
-          currentProjectId={activeProjectId ?? null}
-          open={fileMentionOpen}
-          onOpenChange={setFileMentionOpen}
-          onSelectFile={handleFileSelect}
-          searchQuery={fileMentionQuery}
-          anchorPosition={fileMentionAnchor}
-          containerWidth={fileMentionAnchor?.containerWidth}
-          handleRef={fileMentionHandleRef}
-        />
-      )}
+      {/* @ file mentions */}
+      <FileMentionPopover
+        worktreePath={activeWorktreePath ?? null}
+        worktreeId={activeWorktreeId ?? null}
+        currentProjectId={activeProjectId ?? null}
+        open={fileMentionOpen}
+        onOpenChange={setFileMentionOpen}
+        onSelectFile={handleFileSelect}
+        searchQuery={fileMentionQuery}
+        anchorPosition={fileMentionAnchor}
+        containerWidth={fileMentionAnchor?.containerWidth}
+        handleRef={fileMentionHandleRef}
+      />
 
       {/* Context mention popover (# issues, PRs, security, Linear) */}
       <ContextMentionPopover
@@ -1617,6 +1612,7 @@ export const ChatInput = memo(function ChatInput({
         containerRef={formRef}
         isAtPromptStart={isSlashAtPromptStart}
         worktreePath={activeWorktreePath}
+        worktreeId={activeWorktreeId}
         handleRef={slashPopoverHandleRef}
         installedBackends={installedBackends}
         sessionBackend={selectedBackend}

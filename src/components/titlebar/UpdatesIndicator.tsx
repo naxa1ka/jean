@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { LoaderCircle, X } from '@/components/icons/reicon'
+import { ArrowUpCircle, LoaderCircle, X } from '@/components/icons/reicon'
 import { Button } from '@/components/ui/button'
 import {
   Popover,
@@ -9,7 +9,10 @@ import {
 } from '@/components/ui/popover'
 import { CLI_DISPLAY_NAMES, resolveCliPathUpdateAction } from '@/lib/cli-update'
 import { updateTargetLabel } from '@/lib/environment'
-import { applyServerUpdate } from '@/hooks/useServerUpdateCheck'
+import {
+  applyServerUpdate,
+  serverUpdateTargetLabel,
+} from '@/hooks/useServerUpdateCheck'
 import {
   useUIStore,
   type MinimizedCliUpdate,
@@ -57,29 +60,30 @@ function appUpdate(
   }
 }
 
-function serverUpdate(pending: PendingServerUpdate): PendingUpdate {
+function serverUpdate(
+  serverKey: string,
+  pending: PendingServerUpdate
+): PendingUpdate {
+  const target = serverUpdateTargetLabel(serverKey)
+  const title = pending.channel === 'desktop' ? 'Jean' : 'jean-server'
   return {
-    id: 'server',
-    title: 'jean-server',
+    id: `server:${serverKey}`,
+    title,
     detail: pending.canUpdate
-      ? `${updateTargetLabel()} · v${pending.currentVersion} → v${pending.latestVersion}`
-      : `${updateTargetLabel()} · v${pending.latestVersion} (manual update)`,
+      ? `${target} · v${pending.currentVersion} → v${pending.latestVersion}`
+      : `${target} · v${pending.latestVersion} (manual update)`,
     busy: false,
     run: () => {
       if (pending.canUpdate) {
-        void applyServerUpdate(pending.latestVersion)
+        void applyServerUpdate(pending.latestVersion, serverKey)
         return
       }
-      toast.info(
-        `jean-server ${pending.latestVersion} is available (${updateTargetLabel()})`,
-        {
-          id: 'server-update-available',
-          description:
-            pending.reason ||
-            'This host cannot self-update. Replace the binary or image manually.',
-          duration: 12_000,
-        }
-      )
+      toast.info(`${title} ${pending.latestVersion} is available (${target})`, {
+        description:
+          pending.reason ||
+          'This host cannot self-update. Replace the binary or image manually.',
+        duration: 12_000,
+      })
     },
   }
 }
@@ -135,21 +139,30 @@ function usePendingUpdates(): PendingUpdate[] {
   const pendingVersion = useUIStore(state => state.pendingUpdateVersion)
   const readyVersion = useUIStore(state => state.updateReadyVersion)
   const isInstalling = useUIStore(state => state.isUpdateInstalling)
-  const server = useUIStore(state => state.pendingServerUpdate)
+  const servers = useUIStore(state => state.pendingServerUpdates)
   const minimized = useUIStore(state => state.minimizedCliUpdate)
   const clis = useUIStore(state => state.availableCliUpdates)
 
   const app = appUpdate(pendingVersion, readyVersion, isInstalling)
   return [
     ...(app ? [app] : []),
-    ...(server ? [serverUpdate(server)] : []),
+    ...Object.entries(servers).map(([key, pending]) =>
+      serverUpdate(key, pending)
+    ),
     ...(minimized ? [minimizedCliUpdate(minimized)] : []),
     ...clis.map(cliUpdate),
   ]
 }
 
-/** Single title bar entry for app, jean-server and CLI updates. */
-export function UpdatesIndicator() {
+/**
+ * Single entry for app, jean-server and CLI updates: a quiet title bar button,
+ * or a pill in the sidebar footer.
+ */
+export function UpdatesIndicator({
+  variant = 'titlebar',
+}: {
+  variant?: 'titlebar' | 'pill'
+}) {
   const updates = usePendingUpdates()
   const [open, setOpen] = useState(false)
   const empty = updates.length === 0
@@ -167,23 +180,38 @@ export function UpdatesIndicator() {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mr-1 h-6 gap-1.5 px-1.5 text-xs text-muted-foreground hover:text-foreground"
-          aria-label={`${label} available`}
-          data-testid="updates-indicator"
-        >
-          {busy ? (
-            <LoaderCircle className="size-3 animate-spin" aria-hidden />
-          ) : (
-            <span
-              className="size-1.5 rounded-full bg-muted-foreground"
-              aria-hidden
-            />
-          )}
-          {label}
-        </Button>
+        {variant === 'pill' ? (
+          <button
+            type="button"
+            className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-primary/15 px-2 text-2xs font-medium text-foreground transition-colors hover:bg-primary/25 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-label={`${label} available`}
+          >
+            {busy ? (
+              <LoaderCircle className="size-3 animate-spin" aria-hidden />
+            ) : (
+              <ArrowUpCircle className="size-3" aria-hidden />
+            )}
+            {label}
+          </button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mr-1 h-6 gap-1.5 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+            aria-label={`${label} available`}
+            data-testid="updates-indicator"
+          >
+            {busy ? (
+              <LoaderCircle className="size-3 animate-spin" aria-hidden />
+            ) : (
+              <span
+                className="size-1.5 rounded-full bg-muted-foreground"
+                aria-hidden
+              />
+            )}
+            {label}
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 p-1">
         {updates.map(update => (

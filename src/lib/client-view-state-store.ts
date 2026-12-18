@@ -22,6 +22,8 @@ export function captureClientViewState(): ClientViewState {
           projectId,
           {
             worktree_sort_mode: settings.worktreeSortMode,
+            worktree_group_mode: settings.worktreeGroupMode,
+            server_group_order: settings.serverGroupOrder,
             pinned_labels: settings.pinnedLabels,
             labels: settings.labels,
           },
@@ -32,40 +34,30 @@ export function captureClientViewState(): ClientViewState {
     expanded_project_ids: [...projects.expandedProjectIds],
     expanded_folder_ids: [...projects.expandedFolderIds],
     expanded_worktree_ids: [...projects.expandedWorktreeIds],
-    collapsed_worktree_group_keys: [...projects.collapsedWorktreeGroupKeys],
     project_access_timestamps: projects.projectAccessTimestamps,
     dashboard_worktree_collapse_overrides:
       projects.dashboardWorktreeCollapseOverrides,
     sidebar_server_filter: projects.sidebarServerFilter,
-    sidebar_active_tab: projects.sidebarActiveTab,
+    sidebar_density: projects.sidebarDensity,
+    sidebar_section_collapsed: projects.sidebarSectionCollapsed,
+    recent_view_options: {
+      show_snoozed: projects.recentViewOptions.showSnoozed,
+      show_status_text: projects.recentViewOptions.showStatusText,
+    },
     pinned_recent_session_ids: projects.pinnedRecentSessionIds,
+    snoozed_recent_sessions: projects.snoozedRecentSessions,
     left_sidebar_visible: ui.leftSidebarVisible,
     left_sidebar_size: ui.leftSidebarSize,
     file_browser_visible: ui.fileBrowserVisible,
     file_browser_size: ui.fileBrowserSize,
     right_sidebar_visible: ui.rightSidebarVisible,
     zen_mode: ui.zenMode,
-    rail_section: ui.railSection,
-    rail_sidebar_visible: ui.railSidebarVisible,
-    selected_agent_id: ui.selectedAgentId,
-    agents_server_filter: ui.agentsServerFilter,
-    agents_advanced: ui.agentsAdvanced,
     terminal_visible_by_worktree: terminal.terminalVisibleByWorktree,
     terminal_panel_open: terminal.terminalPanelOpen,
     terminal_visible: terminal.terminalVisible,
     terminal_height: terminal.terminalHeight,
     modal_terminal_open: terminal.modalTerminalOpen,
-    modal_terminal_dock_mode: terminal.modalTerminalDockMode,
-    modal_terminal_width: terminal.modalTerminalWidth,
-    modal_terminal_height: terminal.modalTerminalHeight,
-    browser_side_pane_open: browser.sidePaneOpen,
-    browser_side_pane_width: browser.sidePaneWidth,
     browser_modal_open: browser.modalOpen,
-    browser_modal_dock_mode: browser.modalDockMode,
-    browser_modal_width: browser.modalWidth,
-    browser_modal_height: browser.modalHeight,
-    browser_bottom_panel_open: browser.bottomPanelOpen,
-    browser_bottom_panel_height: browser.bottomPanelHeight,
   }
 }
 
@@ -81,6 +73,8 @@ export function applyClientViewState(state: ClientViewState): void {
             {
               ...currentProjects.projectCanvasSettings[projectId],
               worktreeSortMode: settings.worktree_sort_mode,
+              worktreeGroupMode: settings.worktree_group_mode,
+              serverGroupOrder: settings.server_group_order,
               labels: settings.labels,
             },
           ]
@@ -91,13 +85,18 @@ export function applyClientViewState(state: ClientViewState): void {
     expandedProjectIds: new Set(state.expanded_project_ids),
     expandedFolderIds: new Set(state.expanded_folder_ids),
     expandedWorktreeIds: new Set(state.expanded_worktree_ids),
-    collapsedWorktreeGroupKeys: new Set(state.collapsed_worktree_group_keys),
     projectAccessTimestamps: state.project_access_timestamps,
     dashboardWorktreeCollapseOverrides:
       state.dashboard_worktree_collapse_overrides,
     sidebarServerFilter: state.sidebar_server_filter,
-    sidebarActiveTab: state.sidebar_active_tab,
+    sidebarDensity: state.sidebar_density,
+    sidebarSectionCollapsed: state.sidebar_section_collapsed,
+    recentViewOptions: {
+      showSnoozed: state.recent_view_options.show_snoozed,
+      showStatusText: state.recent_view_options.show_status_text,
+    },
     pinnedRecentSessionIds: currentProjects.pinnedRecentSessionIds,
+    snoozedRecentSessions: state.snoozed_recent_sessions,
   })
   useUIStore.setState({
     leftSidebarVisible: state.left_sidebar_visible,
@@ -106,11 +105,6 @@ export function applyClientViewState(state: ClientViewState): void {
     fileBrowserSize: state.file_browser_size,
     rightSidebarVisible: state.right_sidebar_visible,
     zenMode: state.zen_mode,
-    railSection: state.rail_section,
-    railSidebarVisible: state.rail_sidebar_visible,
-    selectedAgentId: state.selected_agent_id,
-    agentsServerFilter: state.agents_server_filter,
-    agentsAdvanced: state.agents_advanced,
   })
   useTerminalStore.setState({
     terminalVisibleByWorktree: state.terminal_visible_by_worktree,
@@ -118,20 +112,8 @@ export function applyClientViewState(state: ClientViewState): void {
     terminalVisible: state.terminal_visible,
     terminalHeight: state.terminal_height,
     modalTerminalOpen: state.modal_terminal_open,
-    modalTerminalDockMode: state.modal_terminal_dock_mode,
-    modalTerminalWidth: state.modal_terminal_width,
-    modalTerminalHeight: state.modal_terminal_height,
   })
-  useBrowserStore.setState({
-    sidePaneOpen: state.browser_side_pane_open,
-    sidePaneWidth: state.browser_side_pane_width,
-    modalOpen: state.browser_modal_open,
-    modalDockMode: state.browser_modal_dock_mode,
-    modalWidth: state.browser_modal_width,
-    modalHeight: state.browser_modal_height,
-    bottomPanelOpen: state.browser_bottom_panel_open,
-    bottomPanelHeight: state.browser_bottom_panel_height,
-  })
+  useBrowserStore.setState({ modalOpen: state.browser_modal_open })
 }
 
 /** Add the active server owner to raw IDs from legacy server UI state. */
@@ -161,11 +143,10 @@ export function scopeClientViewStateResources(
     dashboard_worktree_collapse_overrides: scopeKeys(
       state.dashboard_worktree_collapse_overrides
     ),
+    snoozed_recent_sessions: scopeKeys(state.snoozed_recent_sessions),
     terminal_visible_by_worktree: scopeKeys(state.terminal_visible_by_worktree),
     terminal_panel_open: scopeKeys(state.terminal_panel_open),
     modal_terminal_open: scopeKeys(state.modal_terminal_open),
-    browser_side_pane_open: scopeKeys(state.browser_side_pane_open),
     browser_modal_open: scopeKeys(state.browser_modal_open),
-    browser_bottom_panel_open: scopeKeys(state.browser_bottom_panel_open),
   }
 }

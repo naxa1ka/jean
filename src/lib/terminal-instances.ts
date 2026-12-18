@@ -25,8 +25,10 @@ import type * as GhosttyWebModule from 'ghostty-web'
 import { openExternal } from '@/lib/platform'
 import { attachOrphanCompositionEndGuard } from '@/lib/terminal-composition-guard'
 import { LocalTerminalLinkProvider } from '@/lib/terminal-local-links'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 import { registerOsc52ClipboardHandler } from '@/lib/terminal-osc52'
 import { ensureTerminalFontLoaded } from '@/lib/terminal-font-loading'
+import { resolveCustomTerminalFont } from '@/lib/terminal-font-family'
 import {
   invoke,
   isTransportConnected,
@@ -126,6 +128,8 @@ const terminalFontFamilyMap: Record<TerminalFont, string> = {
     '"Source Code Pro", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
   'sf-mono': '"SF Mono", Menlo, Monaco, Consolas, monospace',
   system: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
+  // Used only when the custom value is blank; see getTerminalFontFamily.
+  custom: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
 }
 
 function getConfiguredRenderer(): TerminalRenderer {
@@ -167,6 +171,12 @@ function getTerminalFontFamily(): string {
     preferencesQueryKeys.preferences()
   )
   const font = preferences?.terminal_font ?? defaultPreferences.terminal_font
+  if (font === 'custom') {
+    return (
+      resolveCustomTerminalFont(preferences?.terminal_font_custom) ??
+      terminalFontFamilyMap.system
+    )
+  }
   return (
     terminalFontFamilyMap[
       font ?? defaultPreferences.terminal_font ?? 'system'
@@ -1003,8 +1013,8 @@ async function createTerminalForRenderer(
   const terminal = new XtermTerminal({
     ...terminalOptions,
     allowProposedApi: true,
-    // OSC 8 hyperlinks: xterm's default handler calls window.confirm(), which
-    // the Tauri dialog plugin overrides with a command that no longer exists.
+    // OSC 8 hyperlinks: xterm's default handler calls window.confirm(); open
+    // the link directly instead.
     linkHandler: {
       activate: (_event, uri) => {
         openExternal(uri)
@@ -1030,14 +1040,16 @@ async function createTerminalForRenderer(
       openExternal(uri)
     })
   )
-  terminal.registerLinkProvider(
-    new LocalTerminalLinkProvider(terminal, worktreePath, () => {
-      const preferences = queryClient.getQueryData<AppPreferences>(
-        preferencesQueryKeys.preferences()
-      )
-      return preferences?.editor
-    })
-  )
+  // File links open in a local editor; the phone app has none.
+  if (hasLocalMachine())
+    terminal.registerLinkProvider(
+      new LocalTerminalLinkProvider(terminal, worktreePath, () => {
+        const preferences = queryClient.getQueryData<AppPreferences>(
+          preferencesQueryKeys.preferences()
+        )
+        return preferences?.editor
+      })
+    )
   registerOsc52ClipboardHandler(terminal)
   return { terminal, fitAddon, appearance }
 }

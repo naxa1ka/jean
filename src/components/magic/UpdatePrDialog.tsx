@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { openMagicPromptInTerminal } from '@/lib/magic-prompt-session'
 import { invoke } from '@/lib/transport'
 import {
   AlertCircle,
@@ -18,7 +19,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
-import { useProjects, useWorktrees } from '@/services/projects'
+import { useProjects, useWorktree } from '@/services/projects'
 import { useChatStore } from '@/store/chat-store'
 import { useCreateSession, useSendMessage } from '@/services/chat'
 import { buildReleaseNotesSessionPrompt } from '@/lib/release-notes-prompt'
@@ -35,11 +36,10 @@ interface DetectPrResponse {
 
 export function UpdatePrDialog() {
   const { updatePrModalOpen, setUpdatePrModalOpen } = useUIStore()
-  const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
 
-  const { data: worktrees } = useWorktrees(selectedProjectId)
   const selectedWorktreeId = useProjectsStore(state => state.selectedWorktreeId)
-  const worktree = worktrees?.find(w => w.id === selectedWorktreeId) ?? null
+  // The worktree's own query: the canvas can list worktrees of other servers.
+  const { data: worktree = null } = useWorktree(selectedWorktreeId)
 
   const linkedPrNumber = worktree?.pr_number ?? null
   const linkedPrUrl = worktree?.pr_url ?? null
@@ -78,6 +78,7 @@ export function UpdatePrDialog() {
     setIsDetectingBranchPr(true)
 
     invoke<DetectPrResponse | null>('detect_open_pr_for_branch', {
+      worktreeId: worktree?.id,
       worktreePath,
     })
       .then(result => {
@@ -96,7 +97,7 @@ export function UpdatePrDialog() {
     return () => {
       cancelled = true
     }
-  }, [updatePrModalOpen, worktreePath])
+  }, [updatePrModalOpen, worktree?.id, worktreePath])
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -133,10 +134,38 @@ export function UpdatePrDialog() {
         const baseSessionId =
           useChatStore.getState().activeSessionIds[worktreeId]
 
+        const sessionName = `Update PR #${parsedPrNumber}`
+        const terminalSession = await openMagicPromptInTerminal({
+          newSessionKind: preferences?.default_new_session_kind,
+          worktreeId,
+          worktreePath,
+          name: sessionName,
+          prompt: buildReleaseNotesSessionPrompt(parsedPrNumber),
+          promptBackend: ((baseSessionId &&
+            useChatStore.getState().selectedBackends[baseSessionId]) ??
+            project?.default_backend ??
+            preferences?.default_backend ??
+            'claude') as CliBackend,
+          executionMode: 'yolo',
+        })
+        if (terminalSession) {
+          window.dispatchEvent(
+            new CustomEvent('open-session-modal', {
+              detail: {
+                sessionId: terminalSession.id,
+                worktreeId,
+                worktreePath,
+              },
+            })
+          )
+          setUpdatePrModalOpen(false)
+          return
+        }
+
         const session = await createSession.mutateAsync({
           worktreeId,
           worktreePath,
-          name: `Update PR #${parsedPrNumber}`,
+          name: sessionName,
         })
 
         // Inherit the worktree's current session settings (backend/model/provider)
@@ -165,6 +194,7 @@ export function UpdatePrDialog() {
 
         const resolvedBackend = (backend ?? 'claude') as CliBackend
         const { mcpConfig, enabledServers } = await resolveMcpConfigForSend({
+          worktreeId,
           worktreePath,
           backend: resolvedBackend,
           projectEnabled: project?.enabled_mcp_servers,
@@ -214,8 +244,10 @@ export function UpdatePrDialog() {
       setUpdatePrModalOpen,
       project?.enabled_mcp_servers,
       project?.known_mcp_servers,
+      project?.default_backend,
       preferences?.default_enabled_mcp_servers,
       preferences?.known_mcp_servers,
+      preferences?.default_backend,
     ]
   )
 

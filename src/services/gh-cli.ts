@@ -21,8 +21,6 @@ import type {
 import { hasBackendTransport } from '@/lib/environment'
 import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 
-const isTauri = hasBackendTransport
-
 // Query keys for GitHub CLI
 export const ghCliQueryKeys = {
   all: ['gh-cli'] as const,
@@ -44,7 +42,7 @@ export function useGhPathDetection(options?: { enabled?: boolean }) {
       version: string | null
       package_manager: string | null
     }> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -89,8 +87,8 @@ export function useGhCliStatus(options?: {
   return useQuery({
     queryKey: [...ghCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<GhCliStatus> => {
-      if (!isTauri()) {
-        logger.debug('Not in Tauri context, returning mock gh CLI status')
+      if (!hasBackendTransport()) {
+        logger.debug('No backend connection, returning mock gh CLI status')
         return { installed: false, version: null, path: null }
       }
 
@@ -104,7 +102,8 @@ export function useGhCliStatus(options?: {
         return status
       } catch (error) {
         logger.error('Failed to check GitHub CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -127,9 +126,9 @@ export function useGhCliAuth(options?: {
   return useQuery({
     queryKey: [...ghCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<GhAuthStatus> => {
-      if (!isTauri()) {
-        logger.debug('Not in Tauri context, returning mock gh auth status')
-        return { authenticated: false, error: 'Not in Tauri context' }
+      if (!hasBackendTransport()) {
+        logger.debug('No backend connection, returning mock gh auth status')
+        return { authenticated: false, error: 'No backend connection' }
       }
 
       try {
@@ -142,10 +141,8 @@ export function useGhCliAuth(options?: {
         return status
       } catch (error) {
         logger.error('Failed to check GitHub CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -163,8 +160,8 @@ export function useAvailableGhVersions(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...ghCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<GhReleaseInfo[]> => {
-      if (!isTauri()) {
-        logger.debug('Not in Tauri context, returning empty versions list')
+      if (!hasBackendTransport()) {
+        logger.debug('No backend connection, returning empty versions list')
         return []
       }
 
@@ -241,7 +238,7 @@ export function useGhInstallProgress(): [GhInstallProgress | null, () => void] {
   }, [])
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!hasBackendTransport()) return
 
     let unlistenFn: (() => void) | null = null
     const listenerId = Math.random().toString(36).substring(7)

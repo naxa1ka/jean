@@ -10,7 +10,7 @@ vi.mock('@/lib/transport', () => ({
   invokeForServer: mockInvokeForServer,
 }))
 
-import { useChatStore } from './chat-store'
+import { isGeneratingSessionName, useChatStore } from './chat-store'
 import type {
   ContentBlock,
   ToolCall,
@@ -86,15 +86,36 @@ describe('ChatStore', () => {
 
   it('tracks session name generation without no-op state changes', () => {
     const { setSessionNaming } = useChatStore.getState()
-    setSessionNaming('session-1', true)
+    setSessionNaming('session-1', true, 'Session 1')
     const activeState = useChatStore.getState().namingSessionIds
 
-    expect(activeState).toEqual({ 'session-1': true })
-    setSessionNaming('session-1', true)
+    expect(activeState).toEqual({ 'session-1': 'Session 1' })
+    setSessionNaming('session-1', true, 'Session 1')
     expect(useChatStore.getState().namingSessionIds).toBe(activeState)
 
     setSessionNaming('session-1', false)
     expect(useChatStore.getState().namingSessionIds).toEqual({})
+    const clearedState = useChatStore.getState().namingSessionIds
+    setSessionNaming('session-1', false)
+    expect(useChatStore.getState().namingSessionIds).toBe(clearedState)
+  })
+
+  it('stops showing a pending name once the session has a new name', () => {
+    // The client missed session-renamed, but loaded the new name.
+    const naming = { 'session-1': 'Session 1', 'session-2': null }
+    expect(
+      isGeneratingSessionName(naming, { id: 'session-1', name: 'Session 1' })
+    ).toBe(true)
+    expect(
+      isGeneratingSessionName(naming, { id: 'session-1', name: 'Fix login' })
+    ).toBe(false)
+    // Older servers send no name: the flag alone decides.
+    expect(
+      isGeneratingSessionName(naming, { id: 'session-2', name: 'Fix login' })
+    ).toBe(true)
+    expect(
+      isGeneratingSessionName(naming, { id: 'session-3', name: 'Session 3' })
+    ).toBe(false)
   })
 
   it('persists setup-script dismissal per worktree in store state', () => {
@@ -558,6 +579,20 @@ describe('ChatStore', () => {
 
       const toolCalls = useChatStore.getState().activeToolCalls['session-1']
       expect(toolCalls?.[0]?.output).toBe('file contents')
+    })
+
+    it('keeps the full length of a previewed live output', () => {
+      const { addToolCall, updateToolCallOutput } = useChatStore.getState()
+
+      addToolCall('session-1', mockToolCall)
+      updateToolCallOutput('session-1', 'tool-1', 'head … tail', false, 40_000)
+      let toolCall = useChatStore.getState().activeToolCalls['session-1']?.[0]
+      expect(toolCall?.full_output_length).toBe(40_000)
+
+      // A complete output clears it.
+      updateToolCallOutput('session-1', 'tool-1', 'all of it')
+      toolCall = useChatStore.getState().activeToolCalls['session-1']?.[0]
+      expect(toolCall?.full_output_length).toBeUndefined()
     })
 
     it('stores is_error from tool results only when true', () => {
@@ -1999,46 +2034,6 @@ describe('ChatStore', () => {
     })
   })
 
-  describe('session marks', () => {
-    const review = { name: 'Review later', color: '#eab308' }
-    const blocked = { name: 'Blocked', color: '#ef4444' }
-
-    it('stores many marks and keeps state for the same list', () => {
-      const { setSessionLabels } = useChatStore.getState()
-      setSessionLabels('session-1', [review, blocked])
-      const first = useChatStore.getState()
-      expect(first.sessionLabels['session-1']).toEqual([review, blocked])
-
-      setSessionLabels('session-1', [{ ...review }, { ...blocked }])
-      expect(useChatStore.getState()).toBe(first)
-    })
-
-    it('changes state when order or color changes', () => {
-      const { setSessionLabels } = useChatStore.getState()
-      setSessionLabels('session-1', [review, blocked])
-      setSessionLabels('session-1', [blocked, review])
-      expect(useChatStore.getState().sessionLabels['session-1']).toEqual([
-        blocked,
-        review,
-      ])
-      setSessionLabels('session-1', [{ ...blocked, color: '#000000' }, review])
-      expect(
-        useChatStore.getState().sessionLabels['session-1']?.[0]?.color
-      ).toBe('#000000')
-    })
-
-    it('removes the key for an empty list and is a no-op when absent', () => {
-      const { setSessionLabels } = useChatStore.getState()
-      setSessionLabels('session-1', [review])
-      setSessionLabels('session-1', [])
-      const cleared = useChatStore.getState()
-      expect('session-1' in cleared.sessionLabels).toBe(false)
-
-      setSessionLabels('session-1', [])
-      expect(useChatStore.getState()).toBe(cleared)
-    })
-  })
-
   describe('pending files', () => {
     it('deduplicates pending files by source scope and relative path', () => {
       const { addPendingFile } = useChatStore.getState()
@@ -2436,6 +2431,56 @@ describe('ChatStore', () => {
         requestedAt: Date.now(),
       })
       expect(useChatStore.getState()).toBe(before)
+    })
+  })
+
+  describe('Codex requests on the switch to yolo', () => {
+    it('accepts the waiting approvals and keeps the question cards', () => {
+      useChatStore.setState({
+        executionModes: { s1: 'build' },
+        pendingCodexCommandApprovalRequests: {
+          s1: [
+            {
+              rpc_id: 1,
+              item_id: 'i1',
+              thread_id: 't',
+              turn_id: 'u',
+              command: 'rm -rf build',
+            },
+          ],
+        },
+        pendingCodexPermissionRequests: {
+          s1: [{ rpc_id: 2, item_id: 'i2', permissions: { network: true } }],
+        },
+        pendingCodexUserInputRequests: {
+          s1: [{ rpc_id: 3, item_id: 'i3', questions: [] }],
+        },
+      } as never)
+
+      useChatStore.getState().setExecutionMode('s1', 'yolo')
+
+      // A hidden card that is not answered leaves the run waiting.
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'respond_codex_command_approval',
+        {
+          sessionId: 's1',
+          rpcId: 1,
+          response: { decision: 'accept', promoteToYolo: true },
+        }
+      )
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'respond_codex_permissions_request',
+        {
+          sessionId: 's1',
+          rpcId: 2,
+          permissions: { network: true },
+          scope: 'session',
+        }
+      )
+      const state = useChatStore.getState()
+      expect(state.pendingCodexCommandApprovalRequests.s1).toBeUndefined()
+      expect(state.pendingCodexPermissionRequests.s1).toBeUndefined()
+      expect(state.pendingCodexUserInputRequests.s1).toHaveLength(1)
     })
   })
 })

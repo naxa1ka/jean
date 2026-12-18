@@ -11,23 +11,28 @@ import {
   Sentry,
 } from '@/components/icons/reicon'
 import { LinearIcon } from '@/components/icons/LinearIcon'
+import { PlaneIcon } from '@/components/icons/PlaneIcon'
+import { planeQueryKeys } from '@/services/plane'
+import { usePlaneLoadContext } from './hooks/usePlaneLoadContext'
 import type { LucideIcon } from '@/components/icons/reicon'
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
+  MOBILE_FULLSCREEN_SAFE_AREA_CLASS,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Markdown } from '@/components/ui/markdown'
+import { MessageThreadContextMenu } from '@/components/chat/message-thread-context-menu'
 import { cn } from '@/lib/utils'
 import { Kbd } from '@/components/ui/kbd'
-import { usePreferences } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { useGhLogin } from '@/hooks/useGhLogin'
-import { useGlabLogin } from '@/hooks/useGlabLogin'
+import { useForgeLogin } from '@/hooks/useForgeLogin'
 import { useProjectGitProvider, providerLabels } from '@/services/git-provider'
-import { IssuePreviewModal } from '@/components/worktree/IssuePreviewModal'
+import { GitHubItemPanel } from '@/components/github/GitHubItemPanel'
 import { githubQueryKeys } from '@/services/github'
 import { linearQueryKeys } from '@/services/linear'
 import { GitHubItemsTab } from './GitHubItemsTab'
@@ -36,10 +41,18 @@ import { LinearItemsTab } from './LinearItemsTab'
 import { SentryItemsTab } from './SentryItemsTab'
 import { ContextsTab } from './ContextsTab'
 import { useLoadContextData } from './hooks/useLoadContextData'
+import { useContextLinkUsage } from '@/hooks/useContextLinkUsage'
 import { useLoadContextHandlers } from './hooks/useLoadContextHandlers'
 import { useLoadContextKeyboard } from './hooks/useLoadContextKeyboard'
 
-type TabId = 'issues' | 'prs' | 'security' | 'contexts' | 'linear' | 'sentry'
+type TabId =
+  | 'issues'
+  | 'prs'
+  | 'security'
+  | 'contexts'
+  | 'linear'
+  | 'sentry'
+  | 'plane'
 
 interface Tab {
   id: TabId
@@ -55,6 +68,7 @@ const TABS: Tab[] = [
   { id: 'security', label: 'Security', key: '4', icon: Shield },
   { id: 'linear', label: 'Linear', key: '5', icon: LinearIcon },
   { id: 'sentry', label: 'Sentry', key: '6', icon: Sentry },
+  { id: 'plane', label: 'Plane', key: '7', icon: PlaneIcon },
 ]
 
 interface LoadContextModalProps {
@@ -78,24 +92,22 @@ export function LoadContextModal({
 }: LoadContextModalProps) {
   const queryClient = useQueryClient()
   const { triggerLogin: triggerGhLogin, isGhInstalled } = useGhLogin()
-  const { triggerLogin: triggerGlabLogin, isGlabInstalled } = useGlabLogin()
   const serverId = worktreeId
     ? parseServerResourceKey(worktreeId)?.serverId
     : undefined
-  const { data: preferences } = usePreferences(serverId)
+  const preferences = useMagicPreferences({ worktreeId }, serverId)
 
   // Resolve the project's git host provider for provider-aware auth + wording.
   const { data: providerInfo, isLoading: isProviderLoading } =
-    useProjectGitProvider(worktreePath)
+    useProjectGitProvider(worktreePath, { worktreeId })
   const provider = providerInfo?.provider ?? 'github'
   // Until the provider resolves it defaults to `github`; auth-error UI must wait
-  // for this so a GitLab project never flashes the GitHub sign-in prompt.
+  // for this so a GitLab or Gitea project never flashes the GitHub sign-in prompt.
   const providerResolved = !isProviderLoading
   const labels = providerLabels(provider)
-  const triggerLogin = provider === 'gitlab' ? triggerGlabLogin : triggerGhLogin
-  const isCliInstalled = provider === 'gitlab' ? isGlabInstalled : isGhInstalled
-  // Security (Dependabot/advisories) is GitHub-only; hide it for GitLab.
-  const securityTabEnabled = provider !== 'gitlab'
+  const { triggerLogin, isCliInstalled } = useForgeLogin(provider)
+  // Security (Dependabot/advisories) is GitHub-only.
+  const securityTabEnabled = provider === 'github'
   const displayTabs = TABS.filter(
     tab => tab.id !== 'security' || securityTabEnabled
   ).map(tab =>
@@ -118,6 +130,14 @@ export function LoadContextModal({
     activeSessionId,
     searchQuery,
     includeClosed,
+  })
+
+  // Other worktrees/sessions that already use an item (this session excluded)
+  const contextLinks = useContextLinkUsage({
+    enabled: open,
+    projectId,
+    projectPath: worktreePath,
+    currentSessionId: activeSessionId ?? undefined,
   })
 
   // Stable callback for handlers to reset search/selection
@@ -145,6 +165,16 @@ export function LoadContextModal({
     onClearSearch,
   })
 
+  const plane = usePlaneLoadContext({
+    open,
+    activeSessionId,
+    worktreeId,
+    projectId,
+    searchQuery,
+    onClearSearch,
+    setViewingContext: handlers.setViewingContext,
+  })
+
   // Keyboard navigation
   const { handleKeyDown } = useLoadContextKeyboard({
     activeTab,
@@ -155,6 +185,7 @@ export function LoadContextModal({
     filteredAdvisories: data.filteredAdvisories,
     filteredLinearIssues: data.filteredLinearIssues,
     filteredSentryIssues: data.filteredSentryIssues,
+    filteredPlaneWorkItems: plane.filteredWorkItems,
     filteredContexts: data.filteredContexts,
     filteredEntries: data.filteredEntries,
     selectedIndex,
@@ -169,6 +200,7 @@ export function LoadContextModal({
     onPreviewAdvisory: handlers.handlePreviewAdvisory,
     onSelectLinearIssue: handlers.handleSelectLinearIssue,
     onSelectSentryIssue: handlers.handleSelectSentryIssue,
+    onSelectPlaneWorkItem: plane.selectWorkItem,
     onAttachContext: handlers.handleAttachContext,
     onSessionClick: handlers.handleSessionClick,
     onTabChange: setActiveTab,
@@ -194,6 +226,8 @@ export function LoadContextModal({
         setActiveTab('linear')
       } else if (data.hasLoadedSentryContexts) {
         setActiveTab('sentry')
+      } else if (plane.hasLoadedContexts) {
+        setActiveTab('plane')
       } else {
         setActiveTab('contexts')
       }
@@ -202,6 +236,7 @@ export function LoadContextModal({
       setIncludeClosed(false)
       setSelectedIndex(0)
       handlers.resetState()
+      plane.resetState()
     }
   }
 
@@ -259,6 +294,9 @@ export function LoadContextModal({
         queryClient.invalidateQueries({
           queryKey: linearQueryKeys.issues(projectId),
         })
+        queryClient.invalidateQueries({
+          queryKey: planeQueryKeys.workItems(projectId),
+        })
       }
       queryClient.invalidateQueries({ queryKey: ['session-context'] })
     }
@@ -282,6 +320,9 @@ export function LoadContextModal({
       })
       queryClient.invalidateQueries({
         queryKey: linearQueryKeys.loadedContexts(activeSessionId),
+      })
+      queryClient.invalidateQueries({
+        queryKey: planeQueryKeys.loadedContexts(activeSessionId),
       })
     }
 
@@ -326,7 +367,7 @@ export function LoadContextModal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="overflow-hidden p-0 !w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg font-sans flex flex-col"
+        className={`overflow-hidden p-0 !w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg font-sans flex flex-col ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
         onOpenAutoFocus={e => {
           e.preventDefault()
           searchInputRef.current?.focus()
@@ -368,6 +409,7 @@ export function LoadContextModal({
         <div className="flex flex-col flex-1 min-h-0">
           {activeTab === 'issues' && (
             <GitHubItemsTab
+              contextLinks={contextLinks}
               config={{
                 kind: 'issues',
                 loadedContexts: data.loadedIssueContexts ?? [],
@@ -404,6 +446,7 @@ export function LoadContextModal({
 
           {activeTab === 'prs' && (
             <GitHubItemsTab
+              contextLinks={contextLinks}
               config={{
                 kind: 'prs',
                 loadedContexts: data.loadedPRContexts ?? [],
@@ -440,6 +483,7 @@ export function LoadContextModal({
 
           {activeTab === 'security' && (
             <SecurityAlertsTab
+              contextLinks={contextLinks}
               loadedContexts={data.loadedSecurityContexts ?? []}
               filteredAlerts={data.filteredSecurityAlerts}
               searchQuery={searchQuery}
@@ -490,6 +534,7 @@ export function LoadContextModal({
 
           {activeTab === 'linear' && (
             <LinearItemsTab
+              contextLinks={contextLinks}
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
               searchInputRef={searchInputRef}
@@ -512,6 +557,34 @@ export function LoadContextModal({
               selectedIndex={selectedIndex}
               setSelectedIndex={setSelectedIndex}
               onSelectIssue={handlers.handleSelectLinearIssue}
+            />
+          )}
+
+          {activeTab === 'plane' && (
+            <LinearItemsTab
+              provider="plane"
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              searchInputRef={searchInputRef}
+              loadedContexts={plane.loadedContexts}
+              isLoadingContexts={plane.isLoadingContexts}
+              hasLoadedContexts={plane.hasLoadedContexts}
+              loadingLinearIds={plane.loadingIds}
+              removingLinearIds={plane.removingIds}
+              onViewLoaded={plane.viewWorkItem}
+              onRemoveLoaded={plane.removeWorkItem}
+              onRefreshLoaded={(_, identifier) =>
+                plane.loadWorkItem(identifier, true)
+              }
+              filteredIssues={plane.filteredWorkItems}
+              isLoading={plane.isLoading}
+              isRefetching={plane.isRefetching}
+              isSearching={plane.isSearching}
+              error={plane.error}
+              onRefresh={() => plane.refetch()}
+              selectedIndex={selectedIndex}
+              setSelectedIndex={setSelectedIndex}
+              onSelectIssue={plane.selectWorkItem}
             />
           )}
 
@@ -585,12 +658,13 @@ export function LoadContextModal({
             handlers.viewingContext.type === 'pr') &&
           handlers.viewingContext.number &&
           worktreePath && (
-            <IssuePreviewModal
+            <GitHubItemPanel
               open={true}
               onOpenChange={open => {
                 if (!open) handlers.setViewingContext(null)
               }}
               projectPath={worktreePath}
+              projectId={projectId}
               type={handlers.viewingContext.type}
               number={handlers.viewingContext.number}
             />
@@ -602,12 +676,15 @@ export function LoadContextModal({
             handlers.viewingContext.type === 'security' ||
             handlers.viewingContext.type === 'advisory' ||
             handlers.viewingContext.type === 'linear' ||
+            handlers.viewingContext.type === 'plane' ||
             handlers.viewingContext.type === 'sentry') && (
             <Dialog
               open={true}
               onOpenChange={() => handlers.setViewingContext(null)}
             >
-              <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg flex flex-col">
+              <DialogContent
+                className={`!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg flex flex-col ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
+              >
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2">
                     {handlers.viewingContext.type === 'security' ? (
@@ -615,7 +692,9 @@ export function LoadContextModal({
                     ) : handlers.viewingContext.type === 'advisory' ? (
                       <ShieldAlert className="h-4 w-4 text-warning" />
                     ) : handlers.viewingContext.type === 'linear' ? (
-                      <LinearIcon className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                      <LinearIcon className="h-4 w-4 text-merged" />
+                    ) : handlers.viewingContext.type === 'plane' ? (
+                      <PlaneIcon className="h-4 w-4 text-info" />
                     ) : handlers.viewingContext.type === 'sentry' ? (
                       <Sentry className="h-4 w-4 text-warning" />
                     ) : (
@@ -625,9 +704,16 @@ export function LoadContextModal({
                   </DialogTitle>
                 </DialogHeader>
                 <ScrollArea className="flex-1 min-h-0">
-                  <Markdown compact className="p-4 text-sm">
-                    {handlers.viewingContext.content}
-                  </Markdown>
+                  <MessageThreadContextMenu
+                    messageText={handlers.viewingContext.content}
+                    copyMessageLabel="Copy context"
+                  >
+                    <div>
+                      <Markdown compact className="p-4 text-sm">
+                        {handlers.viewingContext.content}
+                      </Markdown>
+                    </div>
+                  </MessageThreadContextMenu>
                 </ScrollArea>
               </DialogContent>
             </Dialog>

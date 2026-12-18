@@ -25,6 +25,7 @@ import {
 } from '@/services/sentry'
 import type { SentryProjectLink } from '@/types/projects'
 import { overrideHint } from './override-hint'
+import { PlaneProjectSection } from './PlaneProjectSection'
 
 function assignedSentryProjects(project: {
   sentry_projects?: SentryProjectLink[]
@@ -139,7 +140,10 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
 
     setIsTestingSentry(true)
     try {
-      const accessibleProjects = await testSentryAuthToken(authToken)
+      const accessibleProjects = await testSentryAuthToken(
+        authToken,
+        project?.serverId
+      )
       const onlyProject =
         assignedLinks.length === 0 && accessibleProjects.length === 1
           ? accessibleProjects[0]
@@ -179,6 +183,7 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
   }, [
     assignedLinks.length,
     localSentryAuthToken,
+    project?.serverId,
     projectId,
     queryClient,
     updateSettings,
@@ -241,7 +246,7 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
   ])
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <SettingsSection title="Linear Integration">
         <InlineField
           label="API Key"
@@ -300,7 +305,7 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
                 onValueChange={handleTeamChange}
                 disabled={teamsLoading || updateSettings.isPending}
               >
-                <SelectTrigger className="flex-1">
+                <SelectTrigger>
                   <SelectValue
                     placeholder={
                       teamsLoading ? 'Loading teams...' : 'All teams'
@@ -331,6 +336,8 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
           </InlineField>
         )}
       </SettingsSection>
+
+      <PlaneProjectSection projectId={projectId} />
 
       <SettingsSection title="Sentry Integration">
         <InlineField
@@ -390,7 +397,7 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
           layout="stacked"
         >
           {hasSentryAccess ? (
-            <>
+            <div className="space-y-2">
               <div className="flex items-start gap-2">
                 <div className="flex-1 space-y-2">
                   {sentryProjectsLoading && (
@@ -460,7 +467,7 @@ export function IntegrationsPane({ projectId }: { projectId: string }) {
                     <code>org:read</code> scope.
                   </p>
                 )}
-            </>
+            </div>
           ) : (
             <p className="text-xs text-muted-foreground">
               Add a global Sentry token in Settings → Integrations, or add an
