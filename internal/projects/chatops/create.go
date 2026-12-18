@@ -63,6 +63,14 @@ type cwJob struct {
 	autoOpen                 bool
 	createdAt                uint64
 	ctx                      worktreeContexts
+	pool                     bool // take the worktree from the project's pool
+}
+
+// cwSetupState is the setup part of a new worktree record. A script without
+// output means "setup pending".
+type cwSetupState struct {
+	script, output *string
+	success        *bool
 }
 
 func cwCreateWorktree(rt *core.Runtime, a cwCreateArgs) (projects.Worktree, error) {
@@ -115,10 +123,11 @@ func cwCreateWorktree(rt *core.Runtime, a cwCreateArgs) (projects.Worktree, erro
 		autoOpen:     a.AutoOpenInJean == nil || *a.AutoOpenInJean,
 		createdAt:    core.NowSecs(),
 		ctx:          a.worktreeContexts,
+		pool:         a.PR == nil && project.WorktreePoolSettings != nil && project.WorktreePoolSettings.Enabled,
 	}
 
 	job.emit(rt, "worktree:creating", job.creatingEvent())
-	pending := job.record(name, nil, nil, nil) // order 0: saveRecord sets the real one
+	pending := job.record(name, cwSetupState{}, nil, nil) // order 0: saveRecord sets the real one
 	go job.runRecovering(rt)
 	return pending, nil
 }
@@ -284,13 +293,22 @@ func (j *cwJob) runRecovering(rt *core.Runtime) {
 
 func (j *cwJob) run(rt *core.Runtime) {
 	startPoint := j.startPoint()
-	if cwShouldAutoResolveConflict(j.origin) && !j.resolveConflicts(rt) {
-		j.fail(rt, "Failed to auto-resolve worktree name conflict")
-		return
+	// A pooled worktree keeps its folder; only its branch is renamed.
+	var pooled *projects.PoolEntry
+	if j.pool {
+		if pooled = poolTake(rt, j.projectID, j.worktreesDir); pooled != nil {
+			j.path = pooled.Path
+		}
 	}
-	if platform.Exists(j.path) {
-		j.reportPathExists(rt)
-		return
+	if pooled == nil {
+		if cwShouldAutoResolveConflict(j.origin) && !j.resolveConflicts(rt) {
+			j.fail(rt, "Failed to auto-resolve worktree name conflict")
+			return
+		}
+		if platform.Exists(j.path) {
+			j.reportPathExists(rt)
+			return
+		}
 	}
 
 	// A PR is checked out in a worktree on a temp branch, then `gh pr
@@ -299,14 +317,35 @@ func (j *cwJob) run(rt *core.Runtime) {
 	if j.ctx.PR != nil {
 		tempBranch = fmt.Sprintf("pr-%d-temp-%s", j.ctx.PR.Number, core.NewUUID()[:8])
 		newBranch = tempBranch
+	} else if pooled != nil {
+		// An auto-fix name conflict is resolved by the rename (it adds a suffix).
+		if j.name != pooled.Branch && !cwShouldAutoResolveConflict(j.origin) && branchExists(j.projectPath, j.name) {
+			poolRelease(rt, *pooled)
+			j.reportBranchExists(rt)
+			return
+		}
 	} else if branchExists(j.projectPath, j.name) {
 		j.reportBranchExists(rt)
 		return
 	}
-	if err := createWorktree(j.projectPath, j.path, newBranch, startPoint); err != nil {
-		log.Printf("Background: Failed to create worktree: %v", err)
-		j.fail(rt, err.Error())
-		return
+
+	if pooled != nil {
+		branch, err := poolPrepareTaken(*pooled, j.name, startPoint)
+		if err != nil {
+			log.Printf("Background: Failed to prepare pooled worktree %s, creating a new one: %v", pooled.Path, err)
+			poolDiscardNow(rt, *pooled)
+			pooled = nil
+			j.path = filepath.Join(j.worktreesDir, projects.SanitizeFolderName(j.name))
+		} else {
+			j.name = branch
+		}
+	}
+	if pooled == nil {
+		if err := createWorktree(j.projectPath, j.path, newBranch, startPoint); err != nil {
+			log.Printf("Background: Failed to create worktree: %v", err)
+			j.fail(rt, err.Error())
+			return
+		}
 	}
 
 	branch := j.name
@@ -323,21 +362,55 @@ func (j *cwJob) run(rt *core.Runtime) {
 
 	j.ctx.write(rt, j.projectPath, j.projectName, j.id)
 
-	// The record carries setup_script without setup_output: "setup pending".
-	var setupScript *string
+	// A pooled worktree ran setup when the pool made it: it runs claim now.
+	// Without a claim script it keeps the pool's setup result, unless setup
+	// changed since.
+	var scripts projects.JeanScripts
 	if config := projects.ResolveJeanConfig(j.path, j.projectPath); config != nil {
-		setupScript = config.Scripts.Setup
+		scripts = config.Scripts
 	}
-	worktree, err := j.saveRecord(rt, branch, setupScript, pushRemote, pushBranch)
+	runsClaim := pooled != nil && scripts.Claim != nil
+	keepPoolSetup := pooled != nil && scripts.Claim == nil && sameStringPtr(pooled.SetupScript, scripts.Setup)
+	script, kind := scripts.Setup, "setup"
+	setup := cwSetupState{script: scripts.Setup}
+	switch {
+	case runsClaim:
+		script, kind = scripts.Claim, "claim"
+		setup = cwSetupState{script: scripts.Claim}
+	case keepPoolSetup:
+		script = nil
+		setup = cwSetupState{script: pooled.SetupScript, output: pooled.SetupOutput, success: pooled.SetupSuccess}
+	}
+
+	worktree, err := j.saveRecord(rt, branch, setup, pushRemote, pushBranch)
 	if err != nil {
+		if pooled != nil {
+			poolDiscard(rt, *pooled)
+		}
 		j.fail(rt, err.Error())
 		return
 	}
+	if pooled != nil {
+		poolForget(rt, *pooled)
+	}
 	// Emitted before the setup script so the user can start typing.
 	j.emit(rt, "worktree:created", projects.WorktreeCreatedEvent{Worktree: worktree, AutoOpenInJean: j.autoOpen})
+	if keepPoolSetup && pooled.SetupScript != nil {
+		// The pool ran setup earlier: close the frontend's setup toast now.
+		j.emit(rt, "worktree:setup_complete", projects.WorktreeSetupCompleteEvent{
+			ID:           j.id,
+			ProjectID:    j.projectID,
+			SetupOutput:  deref(pooled.SetupOutput),
+			SetupScript:  *pooled.SetupScript,
+			SetupSuccess: deref(pooled.SetupSuccess),
+		})
+	}
+	if j.pool {
+		poolRequestReconcile(rt, j.projectID)
+	}
 
-	if setupScript != nil {
-		j.runSetup(rt, branch, *setupScript)
+	if script != nil {
+		j.runSetup(rt, branch, *script, kind)
 	}
 }
 
@@ -461,7 +534,7 @@ func (j *cwJob) checkoutPR(rt *core.Runtime, tempBranch string) (string, error) 
 }
 
 // record is the worktree record for this job.
-func (j *cwJob) record(branch string, setupScript, pushRemote, pushBranch *string) projects.Worktree {
+func (j *cwJob) record(branch string, setup cwSetupState, pushRemote, pushBranch *string) projects.Worktree {
 	c := j.ctx
 	w := projects.Worktree{
 		ID:           j.id,
@@ -472,7 +545,9 @@ func (j *cwJob) record(branch string, setupScript, pushRemote, pushBranch *strin
 		BaseBranch:   core.Ptr(j.base),
 		BaseRemote:   j.baseRemote,
 		CreatedAt:    j.createdAt,
-		SetupScript:  setupScript,
+		SetupScript:  setup.script,
+		SetupOutput:  setup.output,
+		SetupSuccess: setup.success,
 		SessionType:  projects.SessionWorktree,
 		PRPushRemote: pushRemote,
 		PRPushBranch: pushBranch,
@@ -531,7 +606,7 @@ func (j *cwJob) creatingEvent() projects.WorktreeCreatingEvent {
 }
 
 // saveRecord appends the worktree after the project's last one.
-func (j *cwJob) saveRecord(rt *core.Runtime, branch string, setupScript, pushRemote, pushBranch *string) (projects.Worktree, error) {
+func (j *cwJob) saveRecord(rt *core.Runtime, branch string, setup cwSetupState, pushRemote, pushBranch *string) (projects.Worktree, error) {
 	recordsMu.Lock()
 	defer recordsMu.Unlock()
 	data, err := projects.LoadProjectsData(rt)
@@ -545,7 +620,7 @@ func (j *cwJob) saveRecord(rt *core.Runtime, branch string, setupScript, pushRem
 			maxOrder = w.Order
 		}
 	}
-	w := j.record(branch, setupScript, pushRemote, pushBranch)
+	w := j.record(branch, setup, pushRemote, pushBranch)
 	w.Order = maxOrder + 1
 	data.AddWorktree(w)
 	if err := projects.SaveProjectsData(rt, data); err != nil {
@@ -555,14 +630,14 @@ func (j *cwJob) saveRecord(rt *core.Runtime, branch string, setupScript, pushRem
 	return w, nil
 }
 
-// runSetup runs the jean.json setup script, stores its result on the
-// record and emits worktree:setup_complete. A failing script is reported,
-// not fatal.
-func (j *cwJob) runSetup(rt *core.Runtime, branch, script string) {
-	output, err := runSetupScript(j.path, j.projectPath, branch, script)
+// runSetup runs the jean.json setup (or claim, for a pooled worktree) script,
+// stores its result on the record and emits worktree:setup_complete. A
+// failing script is reported, not fatal.
+func (j *cwJob) runSetup(rt *core.Runtime, branch, script, kind string) {
+	output, err := runJeanScript(kind, j.path, j.projectPath, branch, script)
 	success := err == nil
 	if err != nil {
-		log.Printf("Background: Setup script failed (continuing): %v", err)
+		log.Printf("Background: %s script failed (continuing): %v", kind, err)
 		output = err.Error()
 	}
 	recordsMu.Lock()

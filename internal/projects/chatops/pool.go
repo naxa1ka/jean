@@ -91,7 +91,7 @@ func poolFinishOrRerun(k poolKey) bool {
 	return false
 }
 
-func poolRelease(k poolKey) {
+func poolClearFill(k poolKey) {
 	poolFillMu.Lock()
 	defer poolFillMu.Unlock()
 	delete(poolFill, k)
@@ -183,7 +183,7 @@ func poolReconcileProject(rt *core.Runtime, projectID string) {
 	finished := false
 	defer func() {
 		if !finished {
-			poolRelease(k)
+			poolClearFill(k)
 		}
 	}()
 	for {
@@ -406,6 +406,76 @@ func poolTakeEntries(rt *core.Runtime, projectID string, count int, match func(p
 		return nil
 	})
 	return taken, err
+}
+
+// poolTake marks the oldest idle entry of a project busy and returns it, or
+// nil when the pool is empty. Entries made for an earlier worktrees dir are
+// discarded on the way.
+func poolTake(rt *core.Runtime, projectID, worktreesDir string) *projects.PoolEntry {
+	for {
+		taken, err := poolTakeEntries(rt, projectID, 1, nil)
+		if err != nil {
+			log.Printf("Worktree pool: take failed for %s: %v", projectID, err)
+			return nil
+		}
+		if len(taken) == 0 {
+			return nil
+		}
+		if poolInWorktreesDir(taken[0], worktreesDir) {
+			return &taken[0]
+		}
+		poolDiscard(rt, taken[0])
+	}
+}
+
+// poolRelease puts a taken, unchanged entry back into the pool as idle.
+func poolRelease(rt *core.Runtime, entry projects.PoolEntry) {
+	err := projects.UpdateWorktreePool(rt, func(d *projects.WorktreePoolData) error {
+		for i := range d.Entries {
+			if d.Entries[i].ID == entry.ID {
+				d.Entries[i].Busy = false
+				return nil
+			}
+		}
+		entry.Busy = false
+		d.Entries = append(d.Entries, entry)
+		return nil
+	})
+	if err != nil {
+		log.Printf("Worktree pool: release failed for %s: %v", entry.ProjectID, err)
+	}
+	poolRequestReconcile(rt, entry.ProjectID)
+}
+
+// poolDiscardNow removes a taken entry that cannot be used, then refills.
+func poolDiscardNow(rt *core.Runtime, entry projects.PoolEntry) {
+	poolRetire(rt, entry, true)
+	poolRequestReconcile(rt, entry.ProjectID)
+}
+
+// poolDiscard is poolDiscardNow in the background.
+func poolDiscard(rt *core.Runtime, entry projects.PoolEntry) {
+	go poolDiscardNow(rt, entry)
+}
+
+// poolPrepareTaken resets a taken worktree to startPoint and renames its
+// branch to name. It returns the final branch name (a taken name gets a
+// suffix).
+func poolPrepareTaken(entry projects.PoolEntry, name, startPoint string) (string, error) {
+	if err := resetHard(entry.Path, startPoint); err != nil {
+		return "", err
+	}
+	if name == entry.Branch {
+		return entry.Branch, nil
+	}
+	return renameCurrentBranch(entry.Path, name)
+}
+
+func sameStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // poolForget drops an entry from the pool file (its worktree was registered or
