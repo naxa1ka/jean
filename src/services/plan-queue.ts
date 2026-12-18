@@ -18,8 +18,20 @@ export const planQueueQueryKeys = {
     [...planQueueQueryKeys.all, 'summaries', projectId] as const,
 }
 
+/** Session ids in the result are scoped like `worktreeId`. */
 export async function getPlanQueue(worktreeId: string): Promise<PlanQueue> {
-  return invoke<PlanQueue>('get_plan_queue', { worktreeId })
+  const queue = await invoke<PlanQueue>('get_plan_queue', { worktreeId })
+  if (!parseServerResourceKey(worktreeId)) return queue
+  const scope = <T extends { sessionId?: string }>(plan: T): T =>
+    plan.sessionId
+      ? { ...plan, sessionId: scopeLikeOwner(worktreeId, plan.sessionId) }
+      : plan
+  return {
+    ...queue,
+    running: queue.running.map(scope),
+    done: queue.done.map(scope),
+    failed: queue.failed.map(scope),
+  }
 }
 
 /** Worktree ids in the result are scoped like `projectId`. */
