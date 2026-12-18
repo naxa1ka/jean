@@ -204,6 +204,8 @@ import {
   type CanvasPredefinedFilterTabItem,
 } from './canvas-worktree-filters'
 import { MrRobotPanel, MrRobotProgress } from './MrRobotPanel'
+import { PlanQueueProgress } from '@/components/plan-queue/PlanQueueProgress'
+import { usePlanQueueSummariesFor } from '@/services/plan-queue'
 import { CanvasWorktreeRow, getSessionMetrics } from './CanvasWorktreeRow'
 import { ListGroupHeader } from '@/components/worktree/compact-list'
 import { CanvasServerGroupHeader } from './CanvasServerGroupHeader'
@@ -1116,6 +1118,20 @@ export function ProjectCanvasView({
         : sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
     [groupByServer, orderedWorktreeSections, sectionServerId, serverGroupIds]
   )
+  // Shown rows can belong to several projects (and servers): one query each.
+  const planQueueProjectKey = useMemo(() => {
+    const ids = new Set<string>()
+    for (const section of worktreeSections) {
+      const id = section.worktree.project_id
+      if (projectsById.get(id)?.plan_queue_settings?.enabled) ids.add(id)
+    }
+    return [...ids].sort().join('\n')
+  }, [worktreeSections, projectsById])
+  const planQueueProjectIds = useMemo(
+    () => (planQueueProjectKey ? planQueueProjectKey.split('\n') : []),
+    [planQueueProjectKey]
+  )
+  const planQueueSummaries = usePlanQueueSummariesFor(planQueueProjectIds)
   const serverGroupCounts = useMemo(() => {
     const counts = new Map<string, number>()
     if (!groupByServer) return counts
@@ -3525,6 +3541,7 @@ export function ProjectCanvasView({
                 let previousStateGroup: string | null = null
                 return worktreeSections.map(section => {
                   const currentIndex = cardIndex++
+                  const planQueue = planQueueSummaries.get(section.worktree.id)
                   const rowState =
                     canvasRowStateById.get(section.worktree.id) ?? 'idle'
                   const serverId = groupByServer
@@ -3648,6 +3665,7 @@ export function ProjectCanvasView({
                               section.deletedSessionActivityAt
                             }
                             compact={isMobile}
+                            planQueue={planQueue}
                             isSelected={selectedIndex === currentIndex}
                             rowIndex={currentIndex}
                             onRowClick={handleSectionRowClick}
@@ -3683,6 +3701,13 @@ export function ProjectCanvasView({
                                     )
                                 openWorktreeModal(worktree.id, worktree.path)
                               }}
+                            />
+                          )}
+                          {planQueue && planQueue.total > 0 && (
+                            <PlanQueueProgress
+                              worktree={section.worktree}
+                              summary={planQueue}
+                              compact={isMobile}
                             />
                           )}
                         </div>

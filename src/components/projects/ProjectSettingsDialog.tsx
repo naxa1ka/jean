@@ -6,6 +6,7 @@ import {
   FileJson,
   Cable,
   Wand2,
+  ListOrdered,
 } from '@/components/icons/reicon'
 import { ModalCloseButton } from '@/components/ui/modal-close-button'
 import { SettingsPage } from '@/components/preferences/SettingsPage'
@@ -32,6 +33,7 @@ import { GeneralPane } from './panes/GeneralPane'
 import { McpServersPane } from './panes/McpServersPane'
 import { JeanJsonPane } from './panes/JeanJsonPane'
 import { AutoFixPane } from './panes/AutoFixPane'
+import { PlanQueuePane } from './panes/PlanQueuePane'
 import { IntegrationsPane } from './panes/IntegrationsPane'
 import { MagicPromptsPane } from '@/components/preferences/panes/MagicPromptsPane'
 import { cn } from '@/lib/utils'
@@ -42,12 +44,14 @@ type ProjectSettingsPane =
   | 'mcp-servers'
   | 'jean-json'
   | 'auto-fix'
+  | 'plan-queue'
   | 'magic-prompts'
 
 const navigationItems = [
   { id: 'general' as const, name: 'General', icon: Settings },
   { id: 'integrations' as const, name: 'Integrations', icon: Cable },
   { id: 'auto-fix' as const, name: 'Mr. Robot', icon: Bot },
+  { id: 'plan-queue' as const, name: 'Plan queue', icon: ListOrdered },
   { id: 'magic-prompts' as const, name: 'Magic Prompts', icon: Wand2 },
   { id: 'mcp-servers' as const, name: 'MCP Servers', icon: Plug },
   { id: 'jean-json' as const, name: 'Jean.json', icon: FileJson },
@@ -61,6 +65,8 @@ const getPaneTitle = (pane: ProjectSettingsPane): string => {
       return 'Integrations'
     case 'auto-fix':
       return 'Mr. Robot'
+    case 'plan-queue':
+      return 'Plan queue'
     case 'magic-prompts':
       return 'Magic Prompts'
     case 'mcp-servers':
@@ -228,6 +234,9 @@ function ProjectSettingsDialogContent({
                 )}
                 {activePane === 'auto-fix' && (
                   <AutoFixPane projectId={safeProjectId} />
+                )}
+                {activePane === 'plan-queue' && (
+                  <PlanQueuePane projectId={safeProjectId} />
                 )}
                 {activePane === 'magic-prompts' && (
                   <MagicPromptsPane projectId={safeProjectId} />
