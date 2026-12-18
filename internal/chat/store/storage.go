@@ -163,6 +163,7 @@ func loadMetadataLocked(rt *core.Runtime, sessionID string) (*model.SessionMetad
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("Failed to parse metadata file %q: %v", path, err)
 	}
+	metadata.NormalizeLabels()
 	return &metadata, nil
 }
 
