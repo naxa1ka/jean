@@ -18,14 +18,17 @@ interface WorktreePrBadgeProps {
   compact?: boolean
 }
 
-/** Worktree row capsule for the linked PR. A click opens the PR. */
+/**
+ * Worktree row capsule for the linked PR. A click opens the PR. Without a PR
+ * URL it shows a plain `#N` capsule that does nothing on click.
+ */
 export const WorktreePrBadge = memo(function WorktreePrBadge({
   worktree,
   compact = false,
 }: WorktreePrBadgeProps) {
   const { pr_number: prNumber, pr_url: prUrl } = worktree
   const { data: prStatus } = usePrStatus(prUrl ? worktree.id : null)
-  if (!prNumber || !prUrl) return null
+  if (!prNumber) return null
 
   const status =
     prStatus?.display_status ??
@@ -36,13 +39,26 @@ export const WorktreePrBadge = memo(function WorktreePrBadge({
     ? `${display.label} · PR #${prNumber}`
     : `PR #${prNumber}`
 
+  const capsuleClass = cn(
+    'inline-flex shrink-0 items-center gap-0.5 rounded-full border border-current/30 px-1.5 py-0.5 text-2xs font-medium tabular-nums',
+    display?.className ?? 'text-muted-foreground'
+  )
+
+  if (!prUrl) {
+    return (
+      <span className={capsuleClass} title={compact ? undefined : label}>
+        <Icon className="size-3" />#{prNumber}
+      </span>
+    )
+  }
+
   const button = (
     <button
       type="button"
       aria-label={`Open ${label}`}
       className={cn(
-        'inline-flex shrink-0 items-center gap-0.5 rounded-full border border-current/30 px-1.5 py-0.5 text-2xs font-medium tabular-nums transition-opacity hover:opacity-70',
-        display?.className ?? 'text-muted-foreground',
+        capsuleClass,
+        'transition-opacity hover:opacity-70',
         compact && '-my-1.5 py-1.5'
       )}
       onClick={e => {

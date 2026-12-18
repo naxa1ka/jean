@@ -38,8 +38,14 @@ describe('WorktreePrBadge', () => {
     expect(onRowClick).not.toHaveBeenCalled()
   })
 
-  it('renders nothing without a linked PR URL', () => {
+  it('shows a non-clickable #N capsule without a PR URL', () => {
     renderBadge({ id: 'w1', pr_number: 42, pr_url: undefined })
     expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText(/#42/)).toBeInTheDocument()
+  })
+
+  it('renders nothing without a PR number', () => {
+    renderBadge({ id: 'w1', pr_number: undefined, pr_url: undefined })
+    expect(screen.queryByText(/#/)).toBeNull()
   })
 })
