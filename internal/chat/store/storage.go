@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/coollabsio/jean/internal/chat/model"
@@ -110,10 +111,12 @@ func WithIndexMut(rt *core.Runtime, worktreeID string, f func(*model.WorktreeInd
 	return saveIndexLocked(rt, &index)
 }
 
-// UpdateSessionIndexUnreadSummary copies the metadata's unread summary into
-// its existing index entry. A session missing from the index is left alone.
+// UpdateSessionIndexUnreadSummary copies the metadata's unread summary and
+// mark names (label_names) into its existing index entry. A session missing
+// from the index is left alone.
 func UpdateSessionIndexUnreadSummary(rt *core.Runtime, metadata *model.SessionMetadata) error {
 	summary := metadata.ToUnreadSummary()
+	names := model.IndexLabelNames(metadata.Labels)
 	lock := indexLock(metadata.WorktreeID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -122,11 +125,30 @@ func UpdateSessionIndexUnreadSummary(rt *core.Runtime, metadata *model.SessionMe
 		return err
 	}
 	entry := index.FindSession(metadata.ID)
-	if entry == nil || (entry.UnreadSummary != nil && sameSummary(*entry.UnreadSummary, summary)) {
+	if entry == nil {
+		return nil
+	}
+	sameNames := entry.LabelNames != nil && slices.Equal(*entry.LabelNames, *names)
+	if sameNames && entry.UnreadSummary != nil && sameSummary(*entry.UnreadSummary, summary) {
 		return nil
 	}
 	entry.UnreadSummary = &summary
+	entry.LabelNames = names
 	return saveIndexLocked(rt, &index)
+}
+
+// indexSnapshot is the part of the metadata that its index entry copies.
+type indexSnapshot struct {
+	summary model.SessionUnreadSummary
+	names   []string
+}
+
+func snapshotOf(m *model.SessionMetadata) indexSnapshot {
+	return indexSnapshot{summary: m.ToUnreadSummary(), names: *model.IndexLabelNames(m.Labels)}
+}
+
+func (a indexSnapshot) equal(b indexSnapshot) bool {
+	return sameSummary(a.summary, b.summary) && slices.Equal(a.names, b.names)
 }
 
 func sameSummary(a, b model.SessionUnreadSummary) bool {
@@ -361,7 +383,7 @@ func UpdatePendingRequests(rt *core.Runtime, sessionID string, f func(*model.Ses
 // metadata under its lock. It fails with "Session {id} not found" when the
 // session has no metadata.
 func WithExistingMetadataMut(rt *core.Runtime, sessionID string, f func(*model.SessionMetadata)) error {
-	var previous model.SessionUnreadSummary
+	var previous indexSnapshot
 	var metadata *model.SessionMetadata
 	err := func() error {
 		lock := metadataLock(sessionID)
@@ -374,7 +396,7 @@ func WithExistingMetadataMut(rt *core.Runtime, sessionID string, f func(*model.S
 		if m == nil {
 			return fmt.Errorf("Session %s not found", sessionID)
 		}
-		previous = m.ToUnreadSummary()
+		previous = snapshotOf(m)
 		prior := m.RunStateStamp()
 		f(m)
 		metadata = m
@@ -383,7 +405,7 @@ func WithExistingMetadataMut(rt *core.Runtime, sessionID string, f func(*model.S
 	if err != nil {
 		return err
 	}
-	if !sameSummary(previous, metadata.ToUnreadSummary()) {
+	if !previous.equal(snapshotOf(metadata)) {
 		return UpdateSessionIndexUnreadSummary(rt, metadata)
 	}
 	return nil
@@ -392,7 +414,7 @@ func WithExistingMetadataMut(rt *core.Runtime, sessionID string, f func(*model.S
 // WithMetadataMut is WithExistingMetadataMut that creates the metadata when
 // the session has none. An error from f skips the save.
 func WithMetadataMut(rt *core.Runtime, sessionID, worktreeID, sessionName string, order uint32, f func(*model.SessionMetadata) error) error {
-	var previous *model.SessionUnreadSummary
+	var previous *indexSnapshot
 	var metadata *model.SessionMetadata
 	err := func() error {
 		lock := metadataLock(sessionID)
@@ -404,9 +426,9 @@ func WithMetadataMut(rt *core.Runtime, sessionID, worktreeID, sessionName string
 		}
 		var prior *model.RunStateStamp
 		if existing != nil {
-			summary := existing.ToUnreadSummary()
+			snapshot := snapshotOf(existing)
 			stamp := existing.RunStateStamp()
-			previous, prior = &summary, &stamp
+			previous, prior = &snapshot, &stamp
 		} else {
 			m := model.NewSessionMetadata(sessionID, worktreeID, sessionName, order)
 			existing = &m
@@ -420,7 +442,7 @@ func WithMetadataMut(rt *core.Runtime, sessionID, worktreeID, sessionName string
 	if err != nil {
 		return err
 	}
-	if previous == nil || !sameSummary(*previous, metadata.ToUnreadSummary()) {
+	if previous == nil || !previous.equal(snapshotOf(metadata)) {
 		return UpdateSessionIndexUnreadSummary(rt, metadata)
 	}
 	return nil

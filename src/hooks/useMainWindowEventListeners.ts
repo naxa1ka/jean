@@ -320,6 +320,10 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['multi-server', 'projects'],
         })
+        // Worktree marks feed the bell "Tracked" tab.
+        queryClient.invalidateQueries({
+          queryKey: ['all-sessions', 'tracked'],
+        })
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         // Settings → Worktrees archived list (archive, restore, purge).
         queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
@@ -327,6 +331,10 @@ export function applyCacheInvalidationKeys(
       case 'preferences':
         queryClient.invalidateQueries({
           queryKey: ['preferences'],
+        })
+        // A mark that becomes tracked (or not) changes the tracked list.
+        queryClient.invalidateQueries({
+          queryKey: ['all-sessions', 'tracked'],
         })
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         break

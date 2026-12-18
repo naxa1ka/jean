@@ -232,7 +232,7 @@ func IndexEntryFromSession(s *Session) SessionIndexEntry {
 		MessageCount:  count,
 		ArchivedAt:    clonePtr(s.ArchivedAt),
 		UnreadSummary: &summary,
-		LabelNames:    IndexLabelNames(s.Labels),
+		LabelNames:    IndexLabelNames(sessionLabelsOf(s.Labels, s.Label)),
 	}
 }
 
