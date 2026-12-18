@@ -236,23 +236,24 @@ func listWorktreeBranches(_ context.Context, rt *core.Runtime, a projectIDArgs) 
 }
 
 type updateProjectSettingsArgs struct {
-	ProjectID              string                           `json:"projectId"`
-	Name                   *string                          `json:"name"`
-	DefaultBranch          *string                          `json:"defaultBranch"`
-	EnabledMCPServers      []string                         `json:"enabledMcpServers"`
-	KnownMCPServers        []string                         `json:"knownMcpServers"`
-	CustomSystemPrompt     *string                          `json:"customSystemPrompt"`
-	DefaultProvider        *string                          `json:"defaultProvider"`
-	DefaultBackend         *string                          `json:"defaultBackend"`
-	WorktreesDir           *string                          `json:"worktreesDir"`
-	LinearAPIKey           *string                          `json:"linearApiKey"`
-	LinearTeamID           *string                          `json:"linearTeamId"`
-	SentryAuthToken        *string                          `json:"sentryAuthToken"`
-	SentryOrganizationSlug *string                          `json:"sentryOrganizationSlug"`
-	SentryProjectSlug      *string                          `json:"sentryProjectSlug"`
-	SentryProjects         []SentryProjectLink              `json:"sentryProjects"`
-	LinkedProjectIDs       []string                         `json:"linkedProjectIds"`
-	AutoFixSettings        nullable[ProjectAutoFixSettings] `json:"autoFixSettings"`
+	ProjectID              string                             `json:"projectId"`
+	Name                   *string                            `json:"name"`
+	DefaultBranch          *string                            `json:"defaultBranch"`
+	EnabledMCPServers      []string                           `json:"enabledMcpServers"`
+	KnownMCPServers        []string                           `json:"knownMcpServers"`
+	CustomSystemPrompt     *string                            `json:"customSystemPrompt"`
+	DefaultProvider        *string                            `json:"defaultProvider"`
+	DefaultBackend         *string                            `json:"defaultBackend"`
+	WorktreesDir           *string                            `json:"worktreesDir"`
+	LinearAPIKey           *string                            `json:"linearApiKey"`
+	LinearTeamID           *string                            `json:"linearTeamId"`
+	SentryAuthToken        *string                            `json:"sentryAuthToken"`
+	SentryOrganizationSlug *string                            `json:"sentryOrganizationSlug"`
+	SentryProjectSlug      *string                            `json:"sentryProjectSlug"`
+	SentryProjects         []SentryProjectLink                `json:"sentryProjects"`
+	LinkedProjectIDs       []string                           `json:"linkedProjectIds"`
+	AutoFixSettings        nullable[ProjectAutoFixSettings]   `json:"autoFixSettings"`
+	PlanQueueSettings      nullable[ProjectPlanQueueSettings] `json:"planQueueSettings"`
 }
 
 // trimmedOrNil trims s and maps "" to nil, the rule for most text settings.
@@ -337,6 +338,9 @@ func updateProjectSettings(_ context.Context, rt *core.Runtime, a updateProjectS
 	}
 	if a.AutoFixSettings.Set {
 		project.AutoFixSettings = a.AutoFixSettings.Value
+	}
+	if a.PlanQueueSettings.Set {
+		project.PlanQueueSettings = a.PlanQueueSettings.Value
 	}
 
 	if a.LinkedProjectIDs != nil {
