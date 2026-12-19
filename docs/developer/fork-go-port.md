@@ -41,7 +41,7 @@ Each slice sets its own row to `done`.
 | 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | done |
 | 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | done |
 | 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | done |
-| 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | pending |
+| 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | done |
 | 26 | groups-canvas — design note + groups on the project canvas | 76750152 | pending |
 | 27 | groups-canvas-drag — drag between groups on the canvas, docs | 4ae27b6f | pending |
 | 28 | marks-session-go — many marks per session (Go) | c2f79fd6 | pending |
@@ -162,3 +162,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
   `src/lib/worktree-groups-activity.ts`; here only `WorktreeGroupHeader` uses that lib, and `WorktreeItem` keeps
   upstream's own logic. `MoveToGroupMenuItems` takes `ui: MenuPrimitives`, so one body serves the right-click and
   "⋯" worktree menus.
+- 2026-12-18 slice 25: the sidebar drop resolver gets `fullOrderedIds` from the sort-mode order of the
+  ungrouped list (pending rows left out), as upstream and the fork do. In manual sort this is the persisted
+  order; in other sort modes the drop switches to manual sort with the order the user sees. ESLint ignores
+  `e2e/`, so the drag spec is checked by Prettier only. The fork's e2e opened the sidebar via a "Workspace"
+  tab that upstream has no more; the spec uses `openSidebar` and has one more row-to-row step.
