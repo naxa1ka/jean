@@ -12,17 +12,20 @@ interface WorktreeContextMenuProps {
   // Computed once by the parent (WorktreeItem) and shared with its "⋯" menu.
   actions: ReturnType<typeof useWorktreeMenuActions>
   serverId?: string
+  /** Opens the worktree mark picker. Omit to hide "Marks…". */
+  onSetMarks?: () => void
   children: React.ReactNode
 }
 
 export function WorktreeContextMenu({
   actions,
   serverId,
+  onSetMarks,
   children,
 }: WorktreeContextMenuProps) {
   // No items: swallow the right-click so neither an empty menu nor the
   // sidebar's own menu opens on this row.
-  if (!actions.hasMenuItems) {
+  if (!actions.hasMenuItems && !onSetMarks) {
     return (
       <Slot
         onContextMenu={event => {
@@ -42,6 +45,7 @@ export function WorktreeContextMenu({
           ui={contextMenuPrimitives}
           actions={actions}
           serverId={serverId}
+          onSetMarks={onSetMarks}
         />
       </ContextMenuContent>
     </ContextMenu>

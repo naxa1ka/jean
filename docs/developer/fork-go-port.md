@@ -11,6 +11,8 @@ slice (slices 02–37).
 
 Read old fork code with `git show 5150c962:<path>` (Rust code was in `jean-core/src/` and `src-tauri/src/`).
 
+Feature docs of the ported fork features: [Marks](./marks.md).
+
 ## Fork features and port status
 
 Each slice sets its own row to `done`.
@@ -53,7 +55,7 @@ Each slice sets its own row to `done`.
 | 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | done    |
 | 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | done    |
 | 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | done    |
-| 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | pending |
+| 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | done    |
 | 37  | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps                | —                                 | pending |
 
 ## Persisted fork data
@@ -187,3 +189,6 @@ on save, so each key must be a typed field (slices 02–03 add them).
   stored empty list stays empty, as in the fork.
 - 2026-12-18 31b: the canvas reads one mark list per server (`useMarkDefinitionsByServer`); the fork read
   only `project.serverId`.
+- 2026-12-18 36: `useWorktreeMenuActions.test.tsx` failed since slice 24 (worktree groups: no
+  `QueryClientProvider`, no group hook mocks); slice 36 adds both so the `src/components/projects/` gate is green.
+  `useWorktreeMarkPicker.open(worktree, serverId?)` takes the canvas row's server (fork: one server per canvas).
