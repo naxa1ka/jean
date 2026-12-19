@@ -27,8 +27,19 @@ func globalPromptWithoutSecurity() string {
 	return withoutSection(previousDefaultGlobalSystemPrompt, securitySectionStart)
 }
 
+// globalPromptWithoutPlanQueue is the default before the Jean Plan Queue
+// section, the last section, was added. It is derived from the current
+// default: freeze the old text before the next default change.
+func globalPromptWithoutPlanQueue() string {
+	end := strings.Index(DefaultGlobalSystemPrompt, planQueueSectionStart)
+	if end < 0 {
+		panic("preferences: default prompt has no section " + planQueueSectionStart)
+	}
+	return DefaultGlobalSystemPrompt[:end]
+}
+
 func globalPromptWithoutLinks() string {
-	return withoutSection(DefaultGlobalSystemPrompt, linksSectionStart)
+	return withoutSection(globalPromptWithoutPlanQueue(), linksSectionStart)
 }
 
 func globalPromptWithoutSecrets() string {
@@ -60,6 +71,7 @@ func isLegacyDefaultGlobalSystemPrompt(prompt string) bool {
 		globalPromptWithoutSecrets(),
 		globalPromptWithLegacyUIVerification(),
 		globalPromptWithoutLinks(),
+		globalPromptWithoutPlanQueue(),
 	} {
 		if trimmed == strings.TrimSpace(legacy) {
 			return true

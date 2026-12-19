@@ -52,8 +52,8 @@ func TestEveryAdvertisedToolHasAHandler(t *testing.T) {
 	if !reflect.DeepEqual(advertised, handled) {
 		t.Fatalf("advertised tools %v\nhandled tools %v", advertised, handled)
 	}
-	if len(advertised) != 51 {
-		t.Fatalf("want 51 advertised tools, got %d", len(advertised))
+	if len(advertised) != 55 {
+		t.Fatalf("want 55 advertised tools, got %d", len(advertised))
 	}
 	for name := range rateLimitedTools {
 		if _, ok := tools[name]; !ok {
@@ -85,6 +85,10 @@ func TestToolRegistrySchemas(t *testing.T) {
 		"list_security_issues":                 {"projectId"},
 		"list_security_advisories":             {"projectId"},
 		"list_linear_issues":                   {"projectId"},
+		"get_plan_queue":                       {"worktreeId"},
+		"plan_queue_add":                       {"worktreeId", "name", "content"},
+		"plan_queue_action":                    {"worktreeId", "action"},
+		"set_plan_queue_enabled":               {"projectId", "enabled"},
 	}
 	for name, want := range required {
 		if got := strs(path(findTool(t, name), "inputSchema", "required")); !reflect.DeepEqual(got, want) {
@@ -118,6 +122,7 @@ func TestToolRegistrySchemas(t *testing.T) {
 		{"get_usage", "backend"}:                     {"claude", "codex", "grok", "all"},
 		{"set_session_model", "backend"}:             {"claude", "codex", "cursor", "opencode", "pi", "commandcode", "grok", "kimi", "antigravity", "muse"},
 		{"update_worktree_labels", "action"}:         {"add", "remove", "set", "clear"},
+		{"plan_queue_action", "action"}:              {"pause", "resume", "retry", "skip", "unskip", "remove", "clear_blocked"},
 		{"list_security_issues", "state"}:            {"open", "dismissed", "fixed", "auto_dismissed", "all"},
 		{"send_chat_message", "executionMode"}:       executionModes,
 		{"send_chat_message", "thinkingLevel"}:       thinkingLevels,
@@ -189,18 +194,19 @@ func TestRateLimitedTools(t *testing.T) {
 	for _, name := range []string{"add_project", "clone_project", "init_project", "remove_project", "delete_worktree", "import_worktree",
 		"create_worktree_from_existing_branch", "delete_session", "move_session", "start_run_environment", "set_session_model",
 		"set_session_settings", "create_commit", "create_pull_request", "link_worktree_pr", "merge_pull_request", "push_worktree",
-		"run_review", "unlink_worktree_pr", "send_chat_message", "set_subagent_limit"} {
+		"run_review", "unlink_worktree_pr", "send_chat_message", "set_subagent_limit",
+		"plan_queue_add", "plan_queue_action", "set_plan_queue_enabled"} {
 		if !rateLimitedTools[name] {
 			t.Errorf("%s must be rate-limited", name)
 		}
 	}
-	for _, name := range []string{"get_run_environments", "get_usage", "get_session_capabilities", "get_subagent_limits", "list_projects", ClaudePermissionPromptTool} {
+	for _, name := range []string{"get_run_environments", "get_usage", "get_session_capabilities", "get_subagent_limits", "list_projects", "get_plan_queue", ClaudePermissionPromptTool} {
 		if rateLimitedTools[name] {
 			t.Errorf("%s is read-only and must not be rate-limited", name)
 		}
 	}
-	if len(rateLimitedTools) != 25 {
-		t.Fatalf("want 25 rate-limited tools, got %d", len(rateLimitedTools))
+	if len(rateLimitedTools) != 28 {
+		t.Fatalf("want 28 rate-limited tools, got %d", len(rateLimitedTools))
 	}
 }
 
@@ -293,7 +299,7 @@ func TestHandleProtocolMessage(t *testing.T) {
 		t.Errorf("initialize: %s", init)
 	}
 	list := protocol(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, noProxy)
-	if strings.Count(list, `"inputSchema"`) != 51 {
+	if strings.Count(list, `"inputSchema"`) != 55 {
 		t.Errorf("tools/list: %d tools", strings.Count(list, `"inputSchema"`))
 	}
 	if got := protocol(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}`, noProxy); got != `{"error":{"code":-32000,"message":"missing 'name'"},"id":3,"jsonrpc":"2.0"}` {
