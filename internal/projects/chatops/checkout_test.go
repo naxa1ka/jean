@@ -79,15 +79,16 @@ func TestCOCheckoutPRWithGh(t *testing.T) {
 	p := newCOGitHubProject(t)
 	commitFile(t, p.repo, "jean.json", `{"scripts":{"setup":"echo \"on $JEAN_BRANCH\""}}`)
 	log := coFakeGh(t, p.h, coPRView(5, "feature-x", "main"), "")
-	// An active record holds the PR's name; a legacy archived record of the
-	// same PR is dropped first, so the name is -2, not -3.
-	// Records whose path is missing are dropped on load.
+	// An active record holds the PR's name; an archived record of the same
+	// PR whose folder is gone cannot be restored and is dropped first, so the
+	// name is -2, not -3. It is young, so the load keeps it despite the
+	// missing path.
 	dir := t.TempDir()
 	data := p.h.load()
 	data.Worktrees = append(data.Worktrees,
 		projects.Worktree{ID: "active", ProjectID: "p1", Name: "pr-5-feature-x", Path: dir, Branch: "x", Order: 1},
-		projects.Worktree{ID: "archived5", ProjectID: "p1", Name: "pr-5-feature-x-2", Path: dir, Branch: "y",
-			PRNumber: core.Ptr(uint32(5)), ArchivedAt: core.Ptr(uint64(1))},
+		projects.Worktree{ID: "archived5", ProjectID: "p1", Name: "pr-5-feature-x-2", Path: filepath.Join(dir, "gone"), Branch: "y",
+			PRNumber: core.Ptr(uint32(5)), ArchivedAt: core.Ptr(uint64(1)), CreatedAt: core.NowSecs()},
 		projects.Worktree{ID: "archived6", ProjectID: "p1", Name: "pr-6", Path: dir, Branch: "z",
 			PRNumber: core.Ptr(uint32(6)), ArchivedAt: core.Ptr(uint64(1))})
 	p.h.save(data)
@@ -133,6 +134,28 @@ func TestCOCheckoutPRWithGh(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(p.h.rt.DataDir, "git-context", "acme-app-pr-5.md"))
 	if err != nil || !strings.Contains(string(content), "diff --git a/f b/f") || !strings.Contains(string(content), "looks good") {
 		t.Fatalf("PR context file: %v %q", err, content)
+	}
+}
+
+func TestCOCheckoutPRRestoresArchivedWorktree(t *testing.T) {
+	// No fake gh: a GitHub call would fail the checkout.
+	p := newCWProject(t, false)
+	dir := t.TempDir()
+	data := p.h.load()
+	data.Worktrees = append(data.Worktrees, projects.Worktree{ID: "arch7", ProjectID: "p1", Name: "pr-7",
+		Path: dir, Branch: "pr-7", PRNumber: core.Ptr(uint32(7)), ArchivedAt: core.Ptr(uint64(1))})
+	p.h.save(data)
+
+	got := coCheckout(p, 7)
+	if got.ID != "arch7" || got.ArchivedAt != nil {
+		t.Fatalf("restored = %+v", got)
+	}
+	if stored := p.h.load().FindWorktree("arch7"); stored == nil || stored.ArchivedAt != nil {
+		t.Fatalf("stored = %+v", stored)
+	}
+	events := strings.Join(p.h.eventsSnapshot(), "\n")
+	if strings.Contains(events, "worktree:creating") || !strings.Contains(events, "worktree:unarchived") {
+		t.Fatalf("events: %s", events)
 	}
 }
 

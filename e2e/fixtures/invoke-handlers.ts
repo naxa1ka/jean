@@ -137,6 +137,8 @@ export const defaultResponses: Record<string, unknown> = {
   set_app_focus_state: null,
 
   // Archives
+  archive_worktree: null,
+  unarchive_worktree: null,
   list_archived_worktrees: [],
   list_unmanaged_worktrees: [
     {

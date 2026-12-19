@@ -818,6 +818,17 @@ describe('applySessionRenamedToCaches', () => {
 })
 
 describe('applyCacheInvalidationKeys', () => {
+  it('refreshes the archived worktrees list on project changes', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(['archived-worktrees'], [])
+
+    applyCacheInvalidationKeys(queryClient, ['projects'])
+
+    expect(
+      queryClient.getQueryState(['archived-worktrees'])?.isInvalidated
+    ).toBe(true)
+  })
+
   it('refreshes the multi-server sidebar project list on project changes', () => {
     const queryClient = new QueryClient()
     const multiServerKey = ['multi-server', 'projects', 'server-1:true']

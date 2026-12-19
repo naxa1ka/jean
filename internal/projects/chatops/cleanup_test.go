@@ -1,13 +1,16 @@
 package chatops
 
 import (
+	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/platform"
+	"github.com/coollabsio/jean/internal/preferences"
 	"github.com/coollabsio/jean/internal/projects"
 )
 
@@ -85,5 +88,82 @@ func TestLCCleanupDeletedItemsDrainsLegacyArchivedWorktrees(t *testing.T) {
 	}
 	if !platform.Exists(filepath.Join(f.repo, "README")) {
 		t.Error("project checkout damaged")
+	}
+}
+
+func lcSaveArchiveRetention(t *testing.T, h *harness, days uint32) {
+	t.Helper()
+	p := preferences.Default()
+	p.ArchiveRetentionDays = days
+	if err := preferences.Save(context.Background(), h.rt, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLCCleanupDeletedItemsUsesArchiveRetentionDays(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 5*86400) })
+	lcSaveArchiveRetention(t, f.h, 3)
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 1 || f.h.load().FindWorktree("wt") != nil {
+		t.Fatalf("archived worktree older than the retention kept: %+v", result)
+	}
+}
+
+func TestLCCleanupDeletedItemsKeepsArchivedWhenRetentionZero(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 365*86400) })
+	lcSaveArchiveRetention(t, f.h, 0)
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 0 || f.h.load().FindWorktree("wt") == nil || !platform.Exists(f.checkout) {
+		t.Fatalf("retention 0 must keep archived worktrees: %+v", result)
+	}
+}
+
+// A worktree restored after the purge took its snapshot is kept: record,
+// checkout and branch. Its runs are not cancelled.
+func TestLCCleanupDeletedItemsSkipsWorktreeRestoredDuringPurge(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 40*86400) })
+	var cancelled []string
+	projects.CancelWorktreeProcesses = func(_ *core.Runtime, id string) { cancelled = append(cancelled, id) }
+	lcBeforePurgeLock = func(id string) {
+		data := f.h.load()
+		data.FindWorktree(id).ArchivedAt = nil
+		f.h.save(data)
+	}
+	t.Cleanup(func() {
+		projects.CancelWorktreeProcesses = nil
+		lcBeforePurgeLock = func(string) {}
+	})
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 0 {
+		t.Fatalf("result %+v", result)
+	}
+	if f.h.load().FindWorktree("wt") == nil || !platform.Exists(f.checkout) || !f.branchExists("feature") {
+		t.Fatal("restored worktree purged")
+	}
+	if len(cancelled) != 0 {
+		t.Fatalf("cancelled %v", cancelled)
+	}
+}
+
+// A purge that deletes a worktree cancels its runs and tells clients to
+// refresh the project and archived lists.
+func TestLCCleanupDeletedItemsCancelsRunsAndInvalidates(t *testing.T) {
+	f := newLCFixture(t, func(w *projects.Worktree) { w.ArchivedAt = core.Ptr(core.NowSecs() - 40*86400) })
+	var cancelled []string
+	projects.CancelWorktreeProcesses = func(_ *core.Runtime, id string) { cancelled = append(cancelled, id) }
+	t.Cleanup(func() { projects.CancelWorktreeProcesses = nil })
+
+	result := decode[CleanupResult](t, f.h.mustCall("cleanup_deleted_items", `null`))
+	if result.DeletedWorktrees != 1 {
+		t.Fatalf("result %+v", result)
+	}
+	if !reflect.DeepEqual(cancelled, []string{"wt"}) {
+		t.Fatalf("cancelled %v, want [wt]", cancelled)
+	}
+	if ev := f.h.waitEvent("cache:invalidate"); !strings.Contains(ev, `"projects"`) {
+		t.Fatalf("event %s", ev)
 	}
 }

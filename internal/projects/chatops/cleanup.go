@@ -10,12 +10,12 @@ import (
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/integrations/github"
+	"github.com/coollabsio/jean/internal/preferences"
 	"github.com/coollabsio/jean/internal/projects"
 )
 
-// cleanup_deleted_items: the retention purge of closed sessions and legacy
-// archived worktrees, then the orphan janitors. It runs at startup and then
-// daily.
+// cleanup_deleted_items: the retention purge of closed sessions and archived
+// worktrees, then the orphan janitors. It runs at startup and then daily.
 
 // lcRetentionDays is how long a closed session stays on disk
 // (DELETED_ITEM_RETENTION_DAYS).
@@ -38,28 +38,46 @@ type CleanupResult struct {
 }
 
 func lcCleanupDeletedItems(rt *core.Runtime) (*CleanupResult, error) {
-	cutoff := uint64(0)
-	if now := core.NowSecs(); now > lcRetentionDays*86400 {
-		cutoff = now - lcRetentionDays*86400
-	}
+	now := core.NowSecs()
+	cutoff := now - min(now, lcRetentionDays*86400)
 	result := &CleanupResult{}
 
-	// Nothing archives worktrees any more: this drains the ones an older Jean
-	// archived (archived_at set) once they pass the cutoff.
+	// Archived worktrees are deleted after archive_retention_days (0 = never).
+	days := uint64(7)
+	if p, err := preferences.Load(rt); err == nil {
+		days = uint64(p.ArchiveRetentionDays)
+	} else {
+		log.Printf("Failed to load preferences, using %d archive retention days: %v", days, err)
+	}
+	archiveCutoff := now - min(now, days*86400)
 	data, err := projects.LoadProjectsData(rt)
 	if err != nil {
 		return nil, err
 	}
 	for _, w := range data.Worktrees {
-		if w.ArchivedAt == nil || *w.ArchivedAt >= cutoff {
+		if days == 0 || w.ArchivedAt == nil || *w.ArchivedAt >= archiveCutoff {
 			continue
 		}
+		lcBeforePurgeLock(w.ID)
 		recordsMu.Lock()
 		current, err := projects.LoadProjectsData(rt)
-		if err == nil {
-			current.RemoveWorktree(w.ID)
-			err = projects.SaveProjectsData(rt, current)
+		if err != nil {
+			recordsMu.Unlock()
+			return nil, err
 		}
+		// The snapshot is stale: the worktree may have been restored (or
+		// deleted) since. Purge only what is still archived past the cutoff.
+		cw := current.FindWorktree(w.ID)
+		if cw == nil || cw.ArchivedAt == nil || *cw.ArchivedAt >= archiveCutoff {
+			recordsMu.Unlock()
+			continue
+		}
+		w = *cw
+		if projects.CancelWorktreeProcesses != nil {
+			projects.CancelWorktreeProcesses(rt, w.ID)
+		}
+		current.RemoveWorktree(w.ID)
+		err = projects.SaveProjectsData(rt, current)
 		recordsMu.Unlock()
 		if err != nil {
 			return nil, err
@@ -74,6 +92,10 @@ func lcCleanupDeletedItems(rt *core.Runtime) (*CleanupResult, error) {
 		}
 		lcDeleteSessionFiles(rt, w.ID, lcSessionIDs(rt, w.ID))
 		result.DeletedWorktrees++
+	}
+
+	if result.DeletedWorktrees > 0 {
+		rt.EmitCacheInvalidation("projects")
 	}
 
 	// Sessions closed before the cutoff, in active worktrees.
@@ -109,6 +131,10 @@ func lcCleanupDeletedItems(rt *core.Runtime) (*CleanupResult, error) {
 	_, _ = store.CleanupOrphanedCombinedContexts(rt)
 	return result, nil
 }
+
+// lcBeforePurgeLock is a test seam: it runs before the purge takes
+// recordsMu for an expired archived worktree.
+var lcBeforePurgeLock = func(worktreeID string) {}
 
 // The startup-and-daily purge loop of each started runtime.
 var lcPurgeLoops sync.Map // *core.Runtime -> chan struct{}
