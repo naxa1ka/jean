@@ -29,7 +29,7 @@ Each slice sets its own row to `done`.
 | 10 | close-bypass-modifier — skip close confirmation with a modifier | e96d89cc | done |
 | 11 | middle-click-archive — modifier + middle-click archives a worktree | 77293cb4 | done |
 | 12 | close-other-tabs — Close Other Tabs / Close Tabs to the Right | ab2c974d | done |
-| 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | pending |
+| 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | done |
 | 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | pending |
 | 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | pending |
 | 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | pending |
@@ -111,3 +111,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
   write them through its own locked path, not `Save`.
 - 2026-12-18 slice 06: kept the frontend `PR_CREATED` regex (upstream prompt still prints it; harmless with the backend hook).
 - 2026-12-18 slice 07: PR capsule ported to the sidebar only; upstream canvas already has a clickable PR chip.
+- 2026-12-18 slice 13: `internal/planqueue` regexes use Go RE2, where `\d`/`\s` are ASCII (Rust: Unicode), so a
+  gate line with non-ASCII spaces or digits does not parse. On Windows `filepath.IsAbs("/x")` is false, so a
+  needs-file repo `/x` joins to the worktree (Rust `Path::join` jumps to the drive root). `moveInto` and
+  `claimAtomic` retry a rename 5x/50 ms on sharing-violation/access-denied (Windows); `moveInto` removes its
+  copy when the source delete fails, so a plan is never in two buckets.
