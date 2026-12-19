@@ -70,3 +70,19 @@ export async function fetchGitHubReleaseNotes(
 
 /** Where users of an install that cannot update itself (deb/rpm) download Jean. */
 export const JEAN_DOWNLOAD_URL = 'https://jean.build'
+
+/**
+ * Same value as the Go switch `serverupdate.SelfUpdate`
+ * (internal/serverupdate/fork.go): the fork build installs no upstream
+ * updates, so `updater_check` always returns null. Keep both in sync.
+ */
+export const SELF_UPDATE_ENABLED = false
+
+/** Toast after an update check that found no update. */
+export const NO_UPDATE_TOAST = SELF_UPDATE_ENABLED
+  ? { message: 'You are running the latest version', type: 'success' as const }
+  : {
+      message:
+        'Updates are off in this fork build. Build the fork again to update it.',
+      type: 'info' as const,
+    }

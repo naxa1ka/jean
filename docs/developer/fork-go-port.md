@@ -148,7 +148,8 @@ Slice 37 checked them on 2026-12-18 without installing anything.
    groups, pool, plan queue, archive). So the fork turns self-update off: `serverupdate.SelfUpdate`
    is `false` (`internal/serverupdate/fork.go`). `updater_check` reports no update, `updater_install`
    and `apply_server_update` refuse, and `check_server_update` returns the reason. The menu check
-   still shows "You are running the latest version". Update by building the fork again. Keep the
+   says "Updates are off in this fork build" (`SELF_UPDATE_ENABLED` in `src/lib/app-update.ts`,
+   same value as the Go switch). Update by building the fork again. Keep the
    switch when you merge upstream changes into `internal/serverupdate` or `internal/desktop/contract.go`.
 6. **MCP.** Prod builds write the MCP server name `jean` (dev builds write `jean-dev`). After the first
    start, check that the CLI configs from step 2 start the new `Jean.exe` with `--jean-mcp-stdio`.
