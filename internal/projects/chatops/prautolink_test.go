@@ -147,21 +147,27 @@ func TestPRAutolinkOneCheckPerWorktree(t *testing.T) {
 
 	prAutolinkOnEvent(h.rt, "chat:done", done)
 	waitFor(func() bool { return count.Load() == 1 }, "first detect")
+	// Another session ends during the check (it may have opened the PR after
+	// the check looked): both events collapse into one more check.
+	prAutolinkOnEvent(h.rt, "chat:done", done)
 	prAutolinkOnEvent(h.rt, "chat:done", done)
 	prAutolinkOnEvent(h.rt, "chat:error", done)
-	close(release)
-	waitFor(func() bool { return !inFlight() }, "in-flight entry to clear")
 	if n := count.Load(); n != 1 {
 		t.Fatalf("detect calls while in flight = %d, want 1", n)
 	}
+	close(release)
+	waitFor(func() bool { return !inFlight() }, "in-flight entry to clear")
+	if n := count.Load(); n != 2 {
+		t.Fatalf("detect calls after events during a check = %d, want 2", n)
+	}
 
 	prAutolinkOnEvent(h.rt, "chat:done", done)
-	waitFor(func() bool { return count.Load() == 2 }, "second detect")
+	waitFor(func() bool { return count.Load() == 3 }, "third detect")
 	waitFor(func() bool { return !inFlight() }, "in-flight entry to clear")
 
 	prAutolinkOnEvent(h.rt, "chat:error", done)
 	time.Sleep(50 * time.Millisecond)
-	if n := count.Load(); n != 2 {
-		t.Fatalf("detect calls after chat:error = %d, want 2", n)
+	if n := count.Load(); n != 3 {
+		t.Fatalf("detect calls after chat:error = %d, want 3", n)
 	}
 }

@@ -29,7 +29,10 @@ var (
 var (
 	prAutolinkMu       sync.Mutex
 	prAutolinkInFlight = map[string]bool{}
-	prAutolinkUnsub    func()
+	// prAutolinkRerun: a chat:done came while the worktree's check ran (the
+	// check may have looked before that run opened its PR): check once more.
+	prAutolinkRerun = map[string]bool{}
+	prAutolinkUnsub func()
 )
 
 func prAutolinkStart(rt *core.Runtime) {
@@ -67,7 +70,8 @@ func prAutolinkWorktreeID(payload json.RawMessage) string {
 }
 
 // prAutolinkOnEvent runs inside Emit: it only starts the check in a
-// goroutine, at most one per worktree at a time.
+// goroutine, at most one per worktree at a time. Events during a check
+// collapse into one more check after it.
 func prAutolinkOnEvent(rt *core.Runtime, event string, payload json.RawMessage) {
 	if event != "chat:done" {
 		return
@@ -78,6 +82,7 @@ func prAutolinkOnEvent(rt *core.Runtime, event string, payload json.RawMessage) 
 	}
 	prAutolinkMu.Lock()
 	if prAutolinkInFlight[id] {
+		prAutolinkRerun[id] = true
 		prAutolinkMu.Unlock()
 		return
 	}
@@ -85,14 +90,21 @@ func prAutolinkOnEvent(rt *core.Runtime, event string, payload json.RawMessage) 
 	prAutolinkMu.Unlock()
 
 	go func() {
-		defer func() {
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			prAutolinkRun(ctx, rt, id)
+			cancel()
 			prAutolinkMu.Lock()
-			delete(prAutolinkInFlight, id)
+			again := prAutolinkRerun[id]
+			delete(prAutolinkRerun, id)
+			if !again {
+				delete(prAutolinkInFlight, id)
+			}
 			prAutolinkMu.Unlock()
-		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		prAutolinkRun(ctx, rt, id)
+			if !again {
+				return
+			}
+		}
 	}()
 }
 
