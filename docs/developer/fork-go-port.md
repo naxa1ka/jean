@@ -50,7 +50,7 @@ Each slice sets its own row to `done`.
 | 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | done    |
 | 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | done    |
 | 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | done    |
-| 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | pending |
+| 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | done    |
 | 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | pending |
 | 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | pending |
 | 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | pending |

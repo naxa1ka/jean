@@ -486,6 +486,13 @@
       "worktreePath"
     ]
   },
+  "clear_tracked_marks": {
+    "args": [
+      "sessionId",
+      "worktreeId",
+      "worktreePath"
+    ]
+  },
   "clear_worktree_pr": {
     "args": [
       "worktreeId"
@@ -2112,6 +2119,9 @@
   },
   "list_ssh_tunnel_status": {
     "local": true,
+    "args": []
+  },
+  "list_tracked_items": {
     "args": []
   },
   "list_unmanaged_worktrees": {

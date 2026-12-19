@@ -16,6 +16,9 @@ export const MARK_LIST_LEVEL = 2
 /** Marks level from which a server renames and removes a mark on all its items. */
 export const MARK_EVERYWHERE_LEVEL = 3
 
+/** Marks level from which a server lists tracked items and clears them (bell). */
+export const TRACKED_MARKS_LEVEL = 4
+
 /** Stable empty list for servers without a mark list. */
 export const NO_MARK_DEFINITIONS: MarkDefinition[] = []
 
@@ -106,4 +109,11 @@ export function useMarkDefinitionsByServer(
     },
     [lists, serverIds, marksLevel]
   )
+}
+
+/** First tracked definition in list order (the "Review later" target), if any. */
+export function firstTrackedDefinition(
+  definitions: readonly MarkDefinition[]
+): MarkDefinition | undefined {
+  return definitions.find(definition => definition.tracked)
 }

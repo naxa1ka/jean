@@ -18,6 +18,8 @@ func init() {
 	core.CommandRequired("count_mark_usage", []string{"name"}, countMarkUsage)
 	core.CommandRequired("rename_mark", []string{"old_name", "new_name"}, renameMark)
 	core.CommandRequired("remove_mark_everywhere", []string{"name"}, removeMarkEverywhere)
+	core.CommandRequired("list_tracked_items", nil, listTrackedItemsCommand)
+	core.CommandRequired("clear_tracked_marks", []string{"worktree_id", "worktree_path"}, clearTrackedMarksCommand)
 	core.OnStart(func(rt *core.Runtime) {
 		go func() {
 			if err := migrateMarkDefinitions(context.Background(), rt); err != nil {
