@@ -66,7 +66,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
 - `projects.json`: `Project.worktree_groups[{id,name,order}]`,
   `Project.worktree_pool_settings{enabled,min_idle,max_idle}`,
   `Project.plan_queue_settings{enabled,default_model,fix_findings}`, `Worktree.group_id`,
-  `Worktree.archived_at`, worktree `labels[].added_at`.
+  `Worktree.archived_at`, worktree `labels[].added_at`. New in the port (slice 06 review fix, not in
+  the old fork): `Worktree.pr_autolink_ignored_number` (PR number the user unlinked; auto-link skips it).
 - `jean.json`: `scripts.claim`.
 - `<data>/worktree_pool.json`:
   `{entries:[{id,project_id,project_path,name,path,branch,base_branch,created_at,setup_script,setup_output,setup_success,busy}]}`.
