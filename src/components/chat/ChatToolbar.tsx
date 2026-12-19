@@ -3,6 +3,7 @@ import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Zap } from '@/components/icons/reicon'
 import { dismissibleToast } from '@/lib/dismissible-toast'
+import { showPushConflictToast } from '@/lib/push-conflict-toast'
 import { invoke } from '@/lib/transport'
 import { useUIStore } from '@/store/ui-store'
 import {
@@ -430,7 +431,11 @@ export const ChatToolbar = memo(function ChatToolbar({
           opToast.success('Changes pushed')
         }
       } catch (error) {
-        opToast.error(`Push failed: ${error}`)
+        if (showPushConflictToast(error, opToast.warning, onResolveConflicts)) {
+          triggerImmediateGitPoll(worktreeId)
+        } else {
+          opToast.error(`Push failed: ${error}`)
+        }
       } finally {
         clearWorktreeLoading(worktreeId)
       }
@@ -441,7 +446,14 @@ export const ChatToolbar = memo(function ChatToolbar({
     } else {
       runPush()
     }
-  }, [activeWorktreePath, worktreeId, projectId, prNumber, pickRemoteOrRun])
+  }, [
+    activeWorktreePath,
+    worktreeId,
+    projectId,
+    prNumber,
+    pickRemoteOrRun,
+    onResolveConflicts,
+  ])
 
   const executeRevertLastCommit = useCallback(async () => {
     if (!activeWorktreePath) return

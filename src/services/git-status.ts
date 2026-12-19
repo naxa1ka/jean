@@ -24,6 +24,7 @@ import type {
 } from '@/types/projects'
 import type { GitDiff, CommitHistoryResult } from '@/types/git-diff'
 import { toastActionLabel } from '@/lib/toast-action-label'
+import { showPushConflictToast } from '@/lib/push-conflict-toast'
 import { logger } from '@/lib/logger'
 import { hasLocalMachine } from '@/lib/mobile-shell'
 import {
@@ -579,25 +580,16 @@ async function runGitSync(
       toast.success('Synced with remote', { id: toastId })
     }
   } catch (error) {
-    if (String(error).includes('Merge conflicts in:')) {
-      toast.warning('Sync resulted in merge conflicts', {
-        id: toastId,
-        duration: Infinity,
-        action: {
-          label: toastActionLabel('Resolve Conflicts'),
-          onClick: () => {
-            if (pull.onMergeConflict) {
-              pull.onMergeConflict()
-              return
-            }
-            window.dispatchEvent(
-              new CustomEvent('magic-command', {
-                detail: { command: 'resolve-conflicts' },
-              })
-            )
-          },
-        },
-      })
+    if (
+      showPushConflictToast(
+        error,
+        (message, options) =>
+          toast.warning(message, { ...options, id: toastId }),
+        pull.onMergeConflict,
+        'Sync resulted in merge conflicts'
+      )
+    ) {
+      await triggerImmediateGitPoll(pull.worktreeId)
       return
     }
     toast.error(`Sync failed: ${error}`, { id: toastId })

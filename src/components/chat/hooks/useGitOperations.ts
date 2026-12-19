@@ -5,6 +5,7 @@ import { invoke, listen } from '@/lib/transport'
 import { openExternal } from '@/lib/platform'
 import { dismissibleToast } from '@/lib/dismissible-toast'
 import { toastActionLabel } from '@/lib/toast-action-label'
+import { showPushConflictToast } from '@/lib/push-conflict-toast'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { generateId } from '@/lib/uuid'
@@ -697,7 +698,11 @@ export function useGitOperations({
           opToast.success('Changes pushed')
         }
       } catch (error) {
-        opToast.error(`Push failed: ${error}`)
+        if (showPushConflictToast(error, opToast.warning)) {
+          triggerImmediateGitPoll(activeWorktreeId)
+        } else {
+          opToast.error(`Push failed: ${error}`)
+        }
       } finally {
         clearWorktreeLoading(activeWorktreeId)
       }

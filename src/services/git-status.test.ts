@@ -667,6 +667,10 @@ describe('git-status service', () => {
         expect.objectContaining({ id: 'toast-1', duration: Infinity })
       )
       expect(mockToast.error).not.toHaveBeenCalled()
+      // The conflicted merge must show up in git status right away
+      expect(mockInvoke).toHaveBeenCalledWith('trigger_immediate_git_poll', {
+        worktreeId: 'wt-conflict',
+      })
     })
 
     it('reports the worktree as syncing for the whole pull and push, then clears', async () => {

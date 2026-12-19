@@ -53,6 +53,7 @@ import { openExternal } from '@/lib/platform'
 import { notify } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
 import { toastActionLabel } from '@/lib/toast-action-label'
+import { showPushConflictToast } from '@/lib/push-conflict-toast'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import {
   afterSuccessCloseOptions,
@@ -955,7 +956,15 @@ export function MagicModal() {
                 opToast.success('Changes pushed')
               }
             } catch (error) {
-              opToast.error(`Push failed: ${error}`)
+              if (
+                showPushConflictToast(error, opToast.warning, () =>
+                  executeGitDirectly('resolve-conflicts')
+                )
+              ) {
+                triggerImmediateGitPoll(worktree.id)
+              } else {
+                opToast.error(`Push failed: ${error}`)
+              }
             }
           }
           if (worktree.pr_number) {
