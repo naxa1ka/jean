@@ -1063,6 +1063,8 @@ PR status polling (`internal/integrations/github/prstatus.go`) uses REST. It doe
 
 PR auto-link (`internal/projects/chatops/prautolink.go`): on each `chat:done` for a worktree that is not a base session and has no full PR link, the backend runs branch detection (`prDetectAndLinkPRForWorktree`). On a match it saves the link, emits `cache:invalidate` for `projects`, and refreshes the PR status. It works with no client open. The frontend `PR_CREATED` marker (`useStreamingEvents.ts`) stays as a fast path for the open-PR magic prompt.
 
+PR capsule: `WorktreePrBadge` (`src/components/projects/`) shows the linked PR on sidebar rows (status colour, click opens the PR). `usePrStatusEvents()` is mounted once in `MainWindow`, so capsule colours stay live without a chat open. Canvas rows use their own PR chip (`CanvasWorktreeRow`).
+
 ### Headless Mode
 
 The Go HTTP server (`internal/server`) runs Jean without the native window. Start it with `jean --headless` or `cmd/jean-server`:
