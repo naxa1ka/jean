@@ -10,6 +10,8 @@ import {
 } from '@/services/projects'
 import { usePreferences } from '@/services/preferences'
 import { useSessions } from '@/services/chat'
+import { isSessionBusyForClose } from '@/lib/close-session-toast-action'
+import { useChatStore } from '@/store/chat-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import { useUIStore } from '@/store/ui-store'
 import {
@@ -32,6 +34,7 @@ export function useWorktreeMenuActions({
   projectId,
 }: UseWorktreeMenuActionsProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [showArchiveConfirm, setShowArchiveConfirm] = useState(false)
   const deleteWorktree = useDeleteWorktree()
   const archiveWorktree = useArchiveWorktree()
   const openInFinder = useOpenWorktreeInFinder()
@@ -114,10 +117,21 @@ export function useWorktreeMenuActions({
     deleteWorktree.mutate({ worktreeId: worktree.id, projectId })
   }, [isBase, deleteWorktree, worktree.id, projectId])
 
+  const archiveNow = useCallback(() => {
+    setShowArchiveConfirm(false)
+    archiveWorktree.mutate({ worktreeId: worktree.id, projectId })
+  }, [archiveWorktree, worktree.id, projectId])
+
+  // Undo restores the record, not a stopped run: ask first when busy.
   const handleArchive = useCallback(() => {
     if (isBase) return
-    archiveWorktree.mutate({ worktreeId: worktree.id, projectId })
-  }, [isBase, archiveWorktree, worktree.id, projectId])
+    const sessionIds = sessionsData?.sessions?.map(s => s.id) ?? []
+    if (isWorktreeBusyForArchive(worktree.id, sessionIds)) {
+      setShowArchiveConfirm(true)
+      return
+    }
+    archiveNow()
+  }, [isBase, sessionsData?.sessions, worktree.id, archiveNow])
 
   const handleDelete = useCallback(
     (skipTeardown = false) => {
@@ -136,6 +150,8 @@ export function useWorktreeMenuActions({
     worktree,
     showDeleteConfirm,
     setShowDeleteConfirm,
+    showArchiveConfirm,
+    setShowArchiveConfirm,
     isBase,
     canNewWorktreeFromBranch,
     hasMenuItems,
@@ -153,6 +169,21 @@ export function useWorktreeMenuActions({
     handleOpenInEditor,
     handleClose,
     handleArchive,
+    handleConfirmArchive: archiveNow,
     handleDelete,
   }
+}
+
+/**
+ * Archive stops the worktree's agent runs. A sending session, or one that
+ * waits for an answer, makes the archive ask first.
+ */
+export function isWorktreeBusyForArchive(
+  worktreeId: string,
+  sessionIds: readonly string[]
+): boolean {
+  return (
+    useChatStore.getState().isWorktreeRunning(worktreeId) ||
+    sessionIds.some(isSessionBusyForClose)
+  )
 }

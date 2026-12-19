@@ -20,6 +20,7 @@ import { WorktreeContextMenu } from './WorktreeContextMenu'
 import { useWorktreeMenuActions } from './useWorktreeMenuActions'
 import { WorktreeMenuItems } from './WorktreeMenuItems'
 import { DeleteWorktreeDialog } from './DeleteWorktreeDialog'
+import { ArchiveWorktreeDialog } from './ArchiveWorktreeDialog'
 import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
 import {
   CloseWorktreeDialog,
@@ -1065,6 +1066,12 @@ export const WorktreeItem = memo(function WorktreeItem({
         onOpenChange={menuActions.setShowDeleteConfirm}
         worktree={worktree}
         onDelete={menuActions.handleDelete}
+      />
+      <ArchiveWorktreeDialog
+        open={menuActions.showArchiveConfirm}
+        onOpenChange={menuActions.setShowArchiveConfirm}
+        onConfirm={menuActions.handleConfirmArchive}
+        branchName={worktree.branch}
       />
 
       {/* Expandable session list grouped by status. Only mounted while

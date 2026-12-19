@@ -68,6 +68,7 @@ import type { GhAuthStatus } from '@/types/gh-cli'
 import type { PackageScript } from '@/services/projects'
 import { useWorktreeMenuActions } from './useWorktreeMenuActions'
 import { DeleteWorktreeDialog } from './DeleteWorktreeDialog'
+import { ArchiveWorktreeDialog } from './ArchiveWorktreeDialog'
 
 interface WorktreeDropdownMenuProps {
   worktree: Worktree
@@ -128,6 +129,9 @@ export function WorktreeDropdownMenu({
     handleOpenInTerminal,
     handleOpenInEditor,
     handleArchive,
+    handleConfirmArchive,
+    showArchiveConfirm,
+    setShowArchiveConfirm,
     handleDelete,
   } = useWorktreeMenuActions({ worktree, projectId })
   const isMobile = useIsMobile()
@@ -609,6 +613,12 @@ export function WorktreeDropdownMenu({
         onOpenChange={setShowDeleteConfirm}
         worktree={worktree}
         onDelete={handleDelete}
+      />
+      <ArchiveWorktreeDialog
+        open={showArchiveConfirm}
+        onOpenChange={setShowArchiveConfirm}
+        onConfirm={handleConfirmArchive}
+        branchName={worktree.branch}
       />
     </>
   )
