@@ -78,7 +78,7 @@ func exCreateFromExistingBranchCmd(_ context.Context, rt *core.Runtime, a exArgs
 	}
 
 	job.emit(rt, "worktree:creating", job.creatingEvent())
-	pending := job.record(name, nil, nil, nil) // order 0: exSaveRecord sets the real one
+	pending := job.record(name, cwSetupState{}, nil, nil) // order 0: exSaveRecord sets the real one
 	go exRecovering(rt, job, "Internal error: worktree creation failed unexpectedly", func() {
 		exRun(rt, job, checkout)
 	})
@@ -179,7 +179,7 @@ func exSaveRecord(rt *core.Runtime, j *cwJob, branch string, finish func(*projec
 		log.Printf("Background: Failed to load projects data for saving: %v", err)
 		return projects.Worktree{}, errors.New("Failed to load projects data")
 	}
-	w := j.record(branch, nil, nil, nil)
+	w := j.record(branch, cwSetupState{}, nil, nil)
 	finish(&w)
 	w.Order = exNextOrder(data, j.projectID)
 	data.AddWorktree(w)

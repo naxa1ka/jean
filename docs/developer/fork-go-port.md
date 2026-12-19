@@ -37,7 +37,7 @@ Each slice sets its own row to `done`.
 | 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | done |
 | 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | done |
 | 20 | pool-backend — pool storage, maintainer, status command | b010f28b | done |
-| 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | pending |
+| 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | done |
 | 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | pending |
 | 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | pending |
 | 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | pending |
@@ -151,3 +151,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
 - 2026-12-18 slice 19: the plan queue settings are in their own Project Settings pane "Plan queue"
   (`PlanQueuePane`, id `plan-queue`), not in General as in the fork: upstream gives each background runner
   its own pane (Mr. Robot) and keeps `GeneralPane` small. Direct link: `openProjectSettings(projectId, 'plan-queue')`.
+- 2026-12-18 slice 21: `create_worktree` takes the pool worktree in the background job (`cwJob.run`), after the
+  name was chosen, so the pending row shows the final name at once. The pooled branch is renamed to the new
+  name, but the folder keeps its pool name (folder and worktree name may differ, as after `rename_worktree`).
+  The fill-state helper `poolRelease(poolKey)` from slice 20 is renamed `poolClearFill`; `poolRelease` now puts a
+  taken entry back.

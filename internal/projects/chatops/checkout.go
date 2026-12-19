@@ -111,7 +111,7 @@ func coCheckoutPRCmd(_ context.Context, rt *core.Runtime, a coArgs) (projects.Wo
 	creating := job.creatingEvent()
 	creating.Branch = detail.HeadRefName
 	job.emit(rt, "worktree:creating", creating)
-	pending := job.record(detail.HeadRefName, nil, nil, nil)
+	pending := job.record(detail.HeadRefName, cwSetupState{}, nil, nil)
 	pending.PRURL = prURL
 	go exRecovering(rt, job, "Internal error: PR checkout failed unexpectedly", func() {
 		coRun(rt, job, prURL)
