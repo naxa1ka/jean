@@ -1,9 +1,15 @@
 import {
   effectiveGroupId,
   groupWorktrees,
+  persistedWorktreeOrder,
   worktreeGroupCollapseKey,
 } from '@/lib/worktree-groups'
-import type { Worktree, WorktreeGroup } from '@/types/projects'
+import { compareWorktreesForCanvasSort } from '@/components/projects/worktree-sort-utils'
+import type {
+  Worktree,
+  WorktreeGroup,
+  WorktreeSortMode,
+} from '@/types/projects'
 import { sortByCanvasRowState, type CanvasRowState } from './canvas-row-state'
 
 interface CanvasSectionLike {
@@ -170,4 +176,41 @@ export function findGroupedKeyboardMoveTarget({
   }
   if (rowStateById.get(activeId) !== rowStateById.get(targetId)) return null
   return targetId
+}
+
+/**
+ * Full ordered ids a grouped canvas drop resolves against. Manual sort: the
+ * persisted order. Other sort modes: the same ids in the order the user sees
+ * (as the sidebar does), so a drop that switches to manual sort keeps every
+ * other row in place. Visible rows keep their exact shown order; rows hidden
+ * by search or a tab keep their sort-mode position.
+ */
+export function canvasDropFullOrder({
+  worktrees,
+  sortMode,
+  visibleIds,
+  latestActivityByWorktreeId,
+}: {
+  /** The project's worktrees (all of them, not search or tab filtered) */
+  worktrees: readonly Worktree[]
+  sortMode: WorktreeSortMode
+  /** Canvas rows in sort-mode order (before grouping and state sort) */
+  visibleIds: readonly string[]
+  latestActivityByWorktreeId: ReadonlyMap<string, number>
+}): string[] {
+  const persisted = persistedWorktreeOrder(worktrees)
+  if (sortMode === 'manual') return persisted
+  const byId = new Map(worktrees.map(w => [w.id, w]))
+  const sorted = persisted
+    .map(id => byId.get(id))
+    .filter((w): w is Worktree => w != null)
+    .sort((a, b) =>
+      compareWorktreesForCanvasSort(a, b, latestActivityByWorktreeId, sortMode)
+    )
+    .map(w => w.id)
+  const sortedSet = new Set(sorted)
+  const shown = visibleIds.filter(id => sortedSet.has(id))
+  const shownSet = new Set(shown)
+  let next = 0
+  return sorted.map(id => (shownSet.has(id) ? (shown[next++] ?? id) : id))
 }

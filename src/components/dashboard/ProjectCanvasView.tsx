@@ -275,7 +275,6 @@ import { useCanvasServerMembers } from './useCanvasServerMembers'
 import {
   effectiveGroupId,
   moveToGroupEndOrder,
-  persistedWorktreeOrder,
   worktreeGroupCollapseKey,
 } from '@/lib/worktree-groups'
 import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
@@ -287,6 +286,7 @@ import {
 import { CanvasWorktreeGroupHeader } from './CanvasWorktreeGroupHeader'
 import {
   buildCanvasGroupedList,
+  canvasDropFullOrder,
   findGroupedKeyboardMoveTarget,
   nearestVisibleWorktreeId,
 } from './canvas-worktree-groups'
@@ -1444,8 +1444,9 @@ export function ProjectCanvasView({
     ]
   )
 
-  // Grouped canvas: drops go through the shared resolver against the
-  // persisted order (base session and rows of collapsed groups included).
+  // Grouped canvas: drops go through the shared resolver against the full
+  // order (base session and rows of collapsed groups included): the persisted
+  // order in manual sort, else the order the user sees, like the sidebar.
   // Grouping and the state sort are derived and must not leak into it.
   const isWorktreeGroupMutating =
     useIsMutating({ mutationKey: WORKTREE_GROUP_MUTATION_KEY }) > 0
@@ -1454,15 +1455,38 @@ export function ProjectCanvasView({
     !canvasReorderEnabled ||
     reorderWorktrees.isPending ||
     isWorktreeGroupMutating
-  const canvasFullOrderedIds = useMemo(
-    () =>
-      userGroupsActive
-        ? persistedWorktreeOrder(
-            worktrees.filter(wt => wt.project_id === projectId)
+  const canvasFullOrderedIds = useMemo(() => {
+    if (!userGroupsActive) return []
+    const projectWorktrees = worktrees.filter(wt => wt.project_id === projectId)
+    const latestActivityByWorktreeId = new Map<string, number>()
+    if (worktreeSortMode !== 'manual') {
+      for (const wt of projectWorktrees) {
+        const sessionData = sessionsByWorktreeId.get(wt.id)
+        latestActivityByWorktreeId.set(
+          wt.id,
+          getWorktreeLastActivity(
+            sessionData?.sessions ?? [],
+            Math.max(wt.created_at, sessionData?.deletedSessionActivityAt ?? 0),
+            storeState.sendingSessionIds
           )
-        : [],
-    [userGroupsActive, worktrees, projectId]
-  )
+        )
+      }
+    }
+    return canvasDropFullOrder({
+      worktrees: projectWorktrees,
+      sortMode: worktreeSortMode,
+      visibleIds: orderedWorktreeSections.map(section => section.worktree.id),
+      latestActivityByWorktreeId,
+    })
+  }, [
+    userGroupsActive,
+    worktrees,
+    projectId,
+    worktreeSortMode,
+    sessionsByWorktreeId,
+    storeState.sendingSessionIds,
+    orderedWorktreeSections,
+  ])
   const canvasSourceFor = useCallback(
     (kind: CanvasDraggingKind, id: string): WorktreeGroupDropSource =>
       kind === 'group'
