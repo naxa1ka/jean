@@ -99,17 +99,36 @@ func GetServerPreferences(rt *core.Runtime) (ServerPreferencesEnvelope, error) {
 
 // UpdateServerPreferences backs the update_server_preferences command: optimistic
 // concurrency on the revision, then a patch of server-wide keys only.
+// The check and the write run under writeMu, so no other write can land
+// between them.
 func UpdateServerPreferences(ctx context.Context, rt *core.Runtime, patch json.RawMessage, expectedRevision string) (ServerPreferencesEnvelope, error) {
-	current, err := GetServerPreferences(rt)
-	if err != nil {
+	if err := updateServerPreferencesLocked(ctx, rt, patch, expectedRevision); err != nil {
 		return ServerPreferencesEnvelope{}, err
 	}
-	if current.Revision != expectedRevision {
-		return ServerPreferencesEnvelope{}, errors.New("Server preferences changed; reload settings and try again")
+	return GetServerPreferences(rt)
+}
+
+func updateServerPreferencesLocked(ctx context.Context, rt *core.Runtime, patch json.RawMessage, expectedRevision string) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	current, err := Load(rt)
+	if err != nil {
+		return err
+	}
+	value, err := serverPreferencesValue(current)
+	if err != nil {
+		return err
+	}
+	revision, err := preferencesRevision(value)
+	if err != nil {
+		return err
+	}
+	if revision != expectedRevision {
+		return errors.New("Server preferences changed; reload settings and try again")
 	}
 	patchObj, ok := asObject(patch)
 	if !ok {
-		return ServerPreferencesEnvelope{}, errors.New("Preference patch must be an object")
+		return errors.New("Preference patch must be an object")
 	}
 	keys := make([]string, 0, len(patchObj))
 	for k := range patchObj {
@@ -118,13 +137,14 @@ func UpdateServerPreferences(ctx context.Context, rt *core.Runtime, patch json.R
 	sort.Strings(keys) // the first client-only key in key order is reported
 	for _, k := range keys {
 		if clientOnlyPreferenceKeys[k] {
-			return ServerPreferencesEnvelope{}, fmt.Errorf("'%s' is a client-only preference", k)
+			return fmt.Errorf("'%s' is a client-only preference", k)
 		}
 	}
-	if err := Patch(ctx, rt, patch); err != nil {
-		return ServerPreferencesEnvelope{}, err
+	merged, err := mergePreferencesPatch(current, patch)
+	if err != nil {
+		return err
 	}
-	return GetServerPreferences(rt)
+	return saveLocked(ctx, rt, merged, &current)
 }
 
 // --- Capabilities ---
@@ -193,7 +213,7 @@ func GetServerCapabilities() ServerCapabilitiesEnvelope {
 		AppVersion:     appVersion,
 		APIProtocol:    1,
 		APIProtocolMin: 1,
-		Capabilities:   map[string]uint32{"multiServerTransport": 1, "cross_server_worktrees": 1, "project_env_files": 1, "worktreeGroups": 1, "marks": 1},
+		Capabilities:   map[string]uint32{"multiServerTransport": 1, "cross_server_worktrees": 1, "project_env_files": 1, "worktreeGroups": 1, "marks": 2},
 		MagicPrompts:   prompts,
 		MachineName:    MachineName(),
 	}

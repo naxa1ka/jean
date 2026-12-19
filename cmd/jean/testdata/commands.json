@@ -2292,6 +2292,11 @@
       "worktreePath"
     ]
   },
+  "merge_mark_definitions": {
+    "args": [
+      "definitions"
+    ]
+  },
   "merge_worktree_to_base": {
     "args": [
       "mergeType",
@@ -3124,6 +3129,11 @@
     "args": [
       "email",
       "name"
+    ]
+  },
+  "set_mark_definitions": {
+    "args": [
+      "definitions"
     ]
   },
   "set_pr_worktrees_for_polling": {

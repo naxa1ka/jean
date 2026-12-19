@@ -96,6 +96,8 @@ export const defaultResponses: Record<string, unknown> = {
   // Preferences
   load_preferences: mockPreferences,
   save_preferences: null,
+  set_mark_definitions: mockPreferences.mark_definitions,
+  merge_mark_definitions: mockPreferences.mark_definitions,
   patch_preferences: null,
 
   // UI State
