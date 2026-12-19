@@ -24,6 +24,7 @@ import type {
 } from '@/types/projects'
 import type { GitDiff, CommitHistoryResult } from '@/types/git-diff'
 import { toastActionLabel } from '@/lib/toast-action-label'
+import { showPushConflictToast } from '@/lib/push-conflict-toast'
 import { logger } from '@/lib/logger'
 import { hasLocalMachine } from '@/lib/mobile-shell'
 import {
@@ -579,13 +580,26 @@ async function runGitSync(
       toast.success('Synced with remote', { id: toastId })
     }
   } catch (error) {
+    if (
+      showPushConflictToast(
+        error,
+        (message, options) =>
+          toast.warning(message, { ...options, id: toastId }),
+        pull.onMergeConflict,
+        'Sync resulted in merge conflicts'
+      )
+    ) {
+      await triggerImmediateGitPoll(pull.worktreeId)
+      return
+    }
     toast.error(`Sync failed: ${error}`, { id: toastId })
   }
 }
 
 /**
  * Push current branch to remote. If prNumber is provided, uses PR-aware push
- * that handles fork remotes and uses --force-with-lease.
+ * that handles fork remotes, merges new commits from the PR branch, and never
+ * force pushes.
  * Falls back to creating a new branch if pushing to the PR branch fails.
  *
  * @param worktreePath - Path to the worktree/repository

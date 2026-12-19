@@ -230,6 +230,133 @@ esac`)
 	}
 }
 
+// newFeatureRepos sets up origin with a `feature` branch, the clone on it,
+// and a second clone `theirs` (a colleague) on the same branch.
+func newFeatureRepos(t *testing.T) (prRepos, string) {
+	t.Helper()
+	r := newPRRepos(t)
+	gitT(t, r.clone, "checkout", "-q", "-b", "feature")
+	gitT(t, r.clone, "push", "-q", "-u", "origin", "feature")
+	theirs := filepath.Join(r.root, "theirs")
+	gitT(t, r.root, "clone", "-q", r.origin, theirs)
+	gitT(t, theirs, "config", "user.email", "colleague@example.com")
+	gitT(t, theirs, "config", "user.name", "Colleague")
+	gitT(t, theirs, "config", "commit.gpgsign", "false")
+	gitT(t, theirs, "checkout", "-q", "feature")
+	return r, theirs
+}
+
+func TestPRPushHeadToBranchMergesNewRemoteCommits(t *testing.T) {
+	r, theirs := newFeatureRepos(t)
+	commitFile(t, theirs, "theirs.txt", "theirs\n")
+	gitT(t, theirs, "push", "-q", "origin", "feature")
+	commitFile(t, r.clone, "mine.txt", "mine\n")
+	gitT(t, r.clone, "fetch", "-q", "origin", "feature") // the background poll does this
+
+	res, err := prPushHeadToBranch(r.clone, "origin", "feature", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.fellBack || res.permissionDenied || res.pushedRemote != "origin" || res.pushedBranch != "feature" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := gitT(t, r.origin, "ls-tree", "--name-only", "feature"); got != "README\nmine.txt\ntheirs.txt" {
+		t.Fatalf("origin feature files %q", got)
+	}
+}
+
+// The remote's fetch refspec does not cover the branch (single-branch
+// clone): the merge still gets the remote commits.
+func TestPRPushHeadToBranchMergesWhenRefspecMissesBranch(t *testing.T) {
+	r, theirs := newFeatureRepos(t)
+	gitT(t, r.clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	gitT(t, r.clone, "update-ref", "-d", "refs/remotes/origin/feature")
+	commitFile(t, theirs, "theirs.txt", "theirs\n")
+	gitT(t, theirs, "push", "-q", "origin", "feature")
+	commitFile(t, r.clone, "mine.txt", "mine\n")
+
+	res, err := prPushHeadToBranch(r.clone, "origin", "feature", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.fellBack || res.pushedBranch != "feature" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := gitT(t, r.origin, "ls-tree", "--name-only", "feature"); got != "README\nmine.txt\ntheirs.txt" {
+		t.Fatalf("origin feature files %q", got)
+	}
+}
+
+func TestPRPushHeadToBranchConflictPushesNothing(t *testing.T) {
+	r, theirs := newFeatureRepos(t)
+	commitFile(t, theirs, "README", "theirs\n")
+	gitT(t, theirs, "push", "-q", "origin", "feature")
+	before := gitT(t, r.origin, "rev-parse", "feature")
+	commitFile(t, r.clone, "README", "mine\n")
+
+	_, err := prPushHeadToBranch(r.clone, "origin", "feature", "x")
+	if err == nil || !strings.HasPrefix(err.Error(), "Merge conflicts in: README.") {
+		t.Fatalf("err = %v", err)
+	}
+	if after := gitT(t, r.origin, "rev-parse", "feature"); after != before {
+		t.Fatalf("origin feature moved: %s -> %s", before, after)
+	}
+}
+
+func TestPRPushHeadToBranchPushesToANewRemoteName(t *testing.T) {
+	r := newPRRepos(t)
+	gitT(t, r.clone, "checkout", "-q", "-b", "local-name")
+	commitFile(t, r.clone, "a.txt", "a\n")
+	head := gitT(t, r.clone, "rev-parse", "HEAD")
+
+	res, err := prPushHeadToBranch(r.clone, "origin", "pr-head", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.fellBack || res.pushedBranch != "pr-head" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := gitT(t, r.origin, "rev-parse", "pr-head"); got != head {
+		t.Fatalf("origin pr-head %s, want %s", got, head)
+	}
+	if after := gitT(t, r.clone, "rev-parse", "HEAD"); after != head {
+		t.Fatal("a merge commit was created")
+	}
+}
+
+func TestPRGitPushToSameRepoPRMergesColleagueCommits(t *testing.T) {
+	h := newHarness(t)
+	r := newPRRepos(t)
+	gitT(t, r.clone, "checkout", "-q", "-b", "local-name")
+	gitT(t, r.clone, "push", "-q", "origin", "HEAD:pr-head")
+	theirs := filepath.Join(r.root, "theirs")
+	gitT(t, r.root, "clone", "-q", "--branch", "pr-head", r.origin, theirs)
+	gitT(t, theirs, "config", "user.email", "colleague@example.com")
+	gitT(t, theirs, "config", "user.name", "Colleague")
+	gitT(t, theirs, "config", "commit.gpgsign", "false")
+	commitFile(t, theirs, "theirs.txt", "theirs\n")
+	gitT(t, theirs, "push", "-q", "origin", "pr-head")
+	commitFile(t, r.clone, "a.txt", "a\n")
+	h.savePRWorktree(r.clone, func(w *projects.Worktree) {
+		w.PRNumber, w.PRURL = core.Ptr(uint32(7)), core.Ptr("https://github.com/acme/app/pull/7")
+	})
+	fakeGh(t, h, `case "$1 $2" in
+"pr view") echo '{"headRefName":"pr-head","isCrossRepository":false}' ;;
+*) exit 1 ;;
+esac`)
+
+	got := decode[prGitPushResponse](t, h.mustCall("git_push", fmt.Sprintf(`{"worktreePath":%q,"prNumber":7}`, r.clone)))
+	if got.FellBack || got.PermissionDenied {
+		t.Fatalf("response %+v", got)
+	}
+	if files := gitT(t, r.origin, "ls-tree", "--name-only", "pr-head"); files != "README\na.txt\ntheirs.txt" {
+		t.Fatalf("origin pr-head files %q", files)
+	}
+	if wt := h.load().FindWorktree("wt1"); deref(wt.PRPushBranch) != "pr-head" {
+		t.Fatalf("push branch %v", wt.PRPushBranch)
+	}
+}
+
 func TestPRGitPushToForkPRUsesForkRemote(t *testing.T) {
 	h := newHarness(t)
 	r := newPRRepos(t)

@@ -21,7 +21,7 @@ Each slice sets its own row to `done`.
 | 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | done |
 | 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | done |
 | 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | done |
-| 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | pending |
+| 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | done |
 | 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | pending |
 | 07 | pr-badge — clickable PR capsule on sidebar rows | d982ab53 | pending |
 | 08 | archive-backend — archive/unarchive/list commands, retention, checkout restore | 8b310b36 | pending |
