@@ -135,6 +135,12 @@
   ],
   "last_run_status": "completed",
   "last_run_started_at": 110,
+  "labels": [
+    {
+      "name": "legacy label",
+      "color": "#eab308"
+    }
+  ],
   "label": {
     "name": "legacy label",
     "color": "#eab308"
@@ -216,7 +222,9 @@
     "updated_at": 115,
     "has_unread_activity": true
   },
-  "label_names": []
+  "label_names": [
+    "legacy label"
+  ]
 }
 === update_from_session
 {
@@ -301,10 +309,12 @@
       "markdown": "|a|"
     }
   ],
-  "label": {
-    "name": "legacy label",
-    "color": "#eab308"
-  },
+  "labels": [
+    {
+      "name": "legacy label",
+      "color": "#eab308"
+    }
+  ],
   "queued_messages": [
     {
       "id": "q1"

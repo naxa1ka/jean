@@ -155,6 +155,7 @@ func (m *SessionMetadata) ToUnreadSummary() SessionUnreadSummary {
 func (m *SessionMetadata) ToSession() Session {
 	last := m.lastRun()
 	planWaiting := m.HasPendingPlanWaiting()
+	labels := sessionLabelsOf(m.Labels, m.Label)
 
 	var lastMessageAt *uint64
 	var lastRunStatus *RunStatus
@@ -262,8 +263,8 @@ func (m *SessionMetadata) ToSession() Session {
 		LastRunStatus:                       lastRunStatus,
 		LastRunExecutionMode:                lastRunExecutionMode,
 		LastRunStartedAt:                    lastRunStartedAt,
-		Labels:                              slices.Clone(m.Labels),
-		Label:                               clonePtr(m.Label),
+		Labels:                              slices.Clone(labels),
+		Label:                               firstLabel(labels),
 		QueuedMessages:                      slices.Clone(m.QueuedMessages),
 		TotalRuns:                           uint64(len(m.Runs)),
 		LoadedRunStartIndex:                 uint64(len(m.Runs)),
@@ -335,8 +336,8 @@ func (m *SessionMetadata) UpdateFromSession(s *Session) {
 	m.TableCheckedRows = cloneRows(s.TableCheckedRows)
 	m.HiddenTableChecklists = slices.Clone(s.HiddenTableChecklists)
 	m.PinnedTables = slices.Clone(s.PinnedTables)
-	m.Labels = slices.Clone(s.Labels)
-	m.Label = clonePtr(s.Label)
+	m.Labels = slices.Clone(sessionLabelsOf(s.Labels, s.Label))
+	m.Label = nil
 	m.ScheduledWakeup = clonePtr(s.ScheduledWakeup)
 }
 
