@@ -17,46 +17,46 @@ Feature docs of the ported fork features: [Marks](./marks.md).
 
 Each slice sets its own row to `done`.
 
-| NN  | Slice                                                                                               | Ports fork commit(s)              | Status  |
-| --- | --------------------------------------------------------------------------------------------------- | --------------------------------- | ------- |
-| 01  | upstream-base — merge commit with tree = upstream v1.1.6; this file                                 | —                                 | done    |
-| 02  | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim                     | data of #10–#37                   | done    |
-| 03  | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18       | done    |
-| 04  | small-fixes — Chromium paste dedupe; `request_secret` tool text                                     | 8169c657, 770f456c                | done    |
-| 05  | pr-push-merge — merge on PR push instead of force-push                                              | 5150c962                          | done    |
-| 06  | pr-autolink — backend PR auto-link after each run                                                   | fd0489fa                          | done    |
-| 07  | pr-badge — clickable PR capsule on sidebar rows                                                     | d982ab53                          | done    |
-| 08  | archive-backend — archive/unarchive/list commands, retention, checkout restore                      | 8b310b36                          | done    |
-| 09  | archive-ui — archive menu, Archived worktrees field, retention input                                | 8b310b36, ff09bd58                | done    |
-| 10  | close-bypass-modifier — skip close confirmation with a modifier                                     | e96d89cc                          | done    |
-| 11  | middle-click-archive — modifier + middle-click archives a worktree                                  | 77293cb4                          | done    |
-| 12  | close-other-tabs — Close Other Tabs / Close Tabs to the Right                                       | ab2c974d                          | done    |
-| 13  | plan-queue-core — pure core: outcome, gates, sid file, file buckets                                 | 243fec75                          | done    |
-| 14  | plan-queue-commands — project setting + queue commands + cache key                                  | 16ae5f23 (backend)                | done    |
-| 15  | plan-queue-runner — scheduler, session start, outcome, recovery                                     | 01dd90fa                          | done    |
-| 16  | plan-queue-mcp-prompt — MCP tools + default prompt section                                          | 65cdc7b8, 117d9d38                | done    |
-| 17  | plan-queue-findings — review and fix reported findings                                              | 59a8602c                          | done    |
-| 18  | plan-queue-dialog — TS types/service, queue dialog, menu entry                                      | 16ae5f23 (TS), a13ef522           | done    |
-| 19  | plan-queue-settings-canvas — settings switch, canvas progress, docs                                 | a13ef522, ba4d9c3f                | done    |
-| 20  | pool-backend — pool storage, maintainer, status command                                             | b010f28b                          | done    |
-| 21  | pool-take-claim — take from pool in create_worktree, claim script                                   | 22fc932f                          | done    |
-| 22  | pool-ui — pool settings UI, claim field, wizard keeps scripts                                       | e439555a                          | done    |
-| 23  | groups-backend — group commands, capability, TS hooks/libs                                          | 986198be                          | done    |
-| 24  | groups-sidebar — sidebar group headers, collapse, move menu                                         | e10e01a7                          | done    |
-| 25  | groups-sidebar-drag — drag between groups, reorder groups                                           | 33a08a16                          | done    |
-| 26  | groups-canvas — design note + groups on the project canvas                                          | 76750152                          | done    |
-| 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | done    |
-| 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | done    |
-| 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | done    |
-| 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | done    |
-| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | done    |
-| 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | done    |
-| 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | done    |
-| 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | done    |
-| 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | done    |
-| 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | done    |
-| 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | done    |
-| 37  | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps                | —                                 | pending |
+| NN  | Slice                                                                                               | Ports fork commit(s)              | Status |
+| --- | --------------------------------------------------------------------------------------------------- | --------------------------------- | ------ |
+| 01  | upstream-base — merge commit with tree = upstream v1.1.6; this file                                 | —                                 | done   |
+| 02  | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim                     | data of #10–#37                   | done   |
+| 03  | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18       | done   |
+| 04  | small-fixes — Chromium paste dedupe; `request_secret` tool text                                     | 8169c657, 770f456c                | done   |
+| 05  | pr-push-merge — merge on PR push instead of force-push                                              | 5150c962                          | done   |
+| 06  | pr-autolink — backend PR auto-link after each run                                                   | fd0489fa                          | done   |
+| 07  | pr-badge — clickable PR capsule on sidebar rows                                                     | d982ab53                          | done   |
+| 08  | archive-backend — archive/unarchive/list commands, retention, checkout restore                      | 8b310b36                          | done   |
+| 09  | archive-ui — archive menu, Archived worktrees field, retention input                                | 8b310b36, ff09bd58                | done   |
+| 10  | close-bypass-modifier — skip close confirmation with a modifier                                     | e96d89cc                          | done   |
+| 11  | middle-click-archive — modifier + middle-click archives a worktree                                  | 77293cb4                          | done   |
+| 12  | close-other-tabs — Close Other Tabs / Close Tabs to the Right                                       | ab2c974d                          | done   |
+| 13  | plan-queue-core — pure core: outcome, gates, sid file, file buckets                                 | 243fec75                          | done   |
+| 14  | plan-queue-commands — project setting + queue commands + cache key                                  | 16ae5f23 (backend)                | done   |
+| 15  | plan-queue-runner — scheduler, session start, outcome, recovery                                     | 01dd90fa                          | done   |
+| 16  | plan-queue-mcp-prompt — MCP tools + default prompt section                                          | 65cdc7b8, 117d9d38                | done   |
+| 17  | plan-queue-findings — review and fix reported findings                                              | 59a8602c                          | done   |
+| 18  | plan-queue-dialog — TS types/service, queue dialog, menu entry                                      | 16ae5f23 (TS), a13ef522           | done   |
+| 19  | plan-queue-settings-canvas — settings switch, canvas progress, docs                                 | a13ef522, ba4d9c3f                | done   |
+| 20  | pool-backend — pool storage, maintainer, status command                                             | b010f28b                          | done   |
+| 21  | pool-take-claim — take from pool in create_worktree, claim script                                   | 22fc932f                          | done   |
+| 22  | pool-ui — pool settings UI, claim field, wizard keeps scripts                                       | e439555a                          | done   |
+| 23  | groups-backend — group commands, capability, TS hooks/libs                                          | 986198be                          | done   |
+| 24  | groups-sidebar — sidebar group headers, collapse, move menu                                         | e10e01a7                          | done   |
+| 25  | groups-sidebar-drag — drag between groups, reorder groups                                           | 33a08a16                          | done   |
+| 26  | groups-canvas — design note + groups on the project canvas                                          | 76750152                          | done   |
+| 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | done   |
+| 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | done   |
+| 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | done   |
+| 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | done   |
+| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | done   |
+| 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | done   |
+| 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | done   |
+| 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | done   |
+| 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | done   |
+| 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | done   |
+| 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | done   |
+| 37  | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps                | —                                 | done   |
 
 ## Persisted fork data
 
@@ -66,7 +66,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
 - `projects.json`: `Project.worktree_groups[{id,name,order}]`,
   `Project.worktree_pool_settings{enabled,min_idle,max_idle}`,
   `Project.plan_queue_settings{enabled,default_model,fix_findings}`, `Worktree.group_id`,
-  `Worktree.archived_at`, worktree `labels[].added_at`.
+  `Worktree.archived_at`, worktree `labels[].added_at`. New in the port (slice 06 review fix, not in
+  the old fork): `Worktree.pr_autolink_ignored_number` (PR number the user unlinked; auto-link skips it).
 - `jean.json`: `scripts.claim`.
 - `<data>/worktree_pool.json`:
   `{entries:[{id,project_id,project_path,name,path,branch,base_branch,created_at,setup_script,setup_output,setup_success,busy}]}`.
@@ -102,6 +103,62 @@ on save, so each key must be a typed field (slices 02–03 add them).
   `go test -json` with a temp home and app-data folder, and fails only on tests that are not in the
   92-test Windows baseline (`baseline.txt` next to the script) or on a package build error.
 - Do not regenerate preferences golden files on Windows; edit them by hand.
+
+## Cutover
+
+Steps to switch the installed Jean on Windows from the old fork (Rust/Tauri, Jean 1.0) to this Go port.
+Slice 37 checked them on 2026-12-18 without installing anything.
+
+1. **Check result.**
+   - `bun run build` and the prod desktop build both pass. The build makes
+     `build/windows-amd64/Jean.exe` (42.7 MB), the installer `jean-setup-1.1.6-amd64.exe` (11.1 MB) and
+     `install.ps1`. MyGo got NSIS by itself.
+   - Round trip on a copy of the real data dir (`projects.json`, `preferences.json`, `ui-state.json`,
+     `worktree_pool.json`, session index, 30 session `metadata.json`). The headless server ran isolated:
+     `JEAN_DATA_DIR` = the copy, `USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA` = a temp home, `PATH` =
+     `C:\Windows\System32` only. Load + save of preferences, projects (`update_worktree_labels`), a marked
+     session (`update_session_state`) and UI state passed. **No fork key was lost** in projects,
+     preferences, session index or session metadata.
+   - Keys that went away are all upstream removals: `agents_enabled`, `sidebar_hover_open_enabled`,
+     the browser/terminal dock keys in `ui-state.json`, and `browser_modal_height`,
+     `browser_modal_width`, `modal_terminal_height`, `modal_terminal_pinned`, `modal_terminal_width`.
+   - The copy's `worktree_pool.json` came back empty. This is expected: the copy had the pool turned off,
+     and a pool that is off retires its idle entries (same as the fork). The fork pool format round trip is
+     covered by `TestWorktreePoolForkFormatRoundTrip` (green).
+   - The real data dir was protected by `JEAN_DATA_DIR` and the isolated env. File times were not used as
+     proof: the installed Jean rewrites `projects.json` all the time.
+2. **Back up.** Close Jean. Copy the data dir to a dated folder:
+   `Copy-Item -Recurse "$env:APPDATA\com.jean.desktop" "$env:USERPROFILE\jean-backup-<date>\com.jean.desktop"`.
+   Also back up the CLI configs that hold the `jean` MCP entry: `~/.claude.json`, `~/.codex/config.toml`,
+   `~/.cursor/mcp.json`, `~/.gemini/config/mcp_config.json`, `~/.grok/config.toml`, `~/.kimi-code/mcp.json`,
+   `~/.config/opencode/opencode.json`, `~/.config/muse/settings.json`, `%APPDATA%\devin\mcp_config.json`.
+3. **Optional side-by-side trial.** Build with a separate data dir to try the port before the switch:
+   `MYGO_LDFLAGS='-X github.com/coollabsio/jean/internal/jeanmcp.BuildMode=prod -X github.com/coollabsio/jean/internal/core.DataDirName=com.jean.desktop.go' go tool mygo build`.
+   It uses `%APPDATA%\com.jean.desktop.go` (empty at first). It still writes the `jean` MCP entry
+   into the CLI configs, so back them up first (step 2).
+4. **Install.** Build with
+   `MYGO_LDFLAGS='-X github.com/coollabsio/jean/internal/jeanmcp.BuildMode=prod' go tool mygo build`, then
+   run `build/windows-amd64/jean-setup-1.1.6-amd64.exe`. It installs per user in
+   `%LOCALAPPDATA%\Programs\Jean` and removes Jean 1.0 first (NSIS silently; the MSI kind asks for UAC).
+   Neither removes user data. Do not use `install.ps1`: it downloads from `coollabsio/jean` releases.
+   The WebView2 runtime is required. The port uses the same data dir `%APPDATA%\com.jean.desktop`
+   (identifier `com.jean.desktop`).
+5. **Never accept the in-app update.** `mygo.json` `updates.github` is `coollabsio/jean`, so the update
+   prompt installs upstream Jean. Upstream drops the fork keys on its next save (marks, groups, pool,
+   plan queue, archive). Update by building the fork again.
+6. **MCP.** Prod builds write the MCP server name `jean` (dev builds write `jean-dev`). After the first
+   start, check that the CLI configs from step 2 start the new `Jean.exe` with `--jean-mcp-stdio`.
+7. **Rollback.** Close Jean. Uninstall it (Settings → Apps). Restore the data backup. Install the old fork
+   build (Tauri installer). Restore the CLI config backups.
+8. **Windows limits** (checked in the code):
+   - Claude runs are detached and survive a Jean restart. Codex, PI, Kimi and Muse runs are attached: they
+     do not survive, and a quit waits while one runs (`registry.HasNonsurvivableRunningSessions`).
+   - Mid-turn steering is off for Claude and PI (`useHost` in `internal/chat/claude/args.go`,
+     `hostSupported` in `internal/chat/pi`): a prompt sent during a run is queued and runs after it.
+   - Terminals use ConPTY (`internal/terminal/pty_windows.go`).
+   - 92 Go tests fail on Windows on clean upstream (baseline); upstream CI runs Go tests on Linux only.
+9. **Failed or missing slices:** none. Slices 01–36 (with 31a and 31b) each have a PR
+   ([#38](https://github.com/naxa1ka/jean/pull/38) … [#74](https://github.com/naxa1ka/jean/pull/74)).
 
 ## Notes
 
@@ -192,3 +249,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
 - 2026-12-18 36: `useWorktreeMenuActions.test.tsx` failed since slice 24 (worktree groups: no
   `QueryClientProvider`, no group hook mocks); slice 36 adds both so the `src/components/projects/` gate is green.
   `useWorktreeMarkPicker.open(worktree, serverId?)` takes the canvas row's server (fork: one server per canvas).
+- 2026-12-18 37: `ui-state.json` also loses `browser_modal_height`, `browser_modal_width`, `modal_terminal_height`,
+  `modal_terminal_pinned` and `modal_terminal_width`: upstream v1.1.6 removed them (not fork keys).
+- 2026-12-18 37: open risk: `mygo.json` `updates.github` is `coollabsio/jean`, so the in-app update and
+  `install.ps1` install upstream Jean, which drops the fork keys on save. A human must decide: point updates at
+  `naxa1ka/jean` (with its own signing key) or turn updates off in fork builds.
