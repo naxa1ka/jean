@@ -62,6 +62,9 @@ import {
 } from './worktree-row-status'
 import { getCanvasRowAttention } from './canvas-row-state'
 import { getCanvasDiffRequest } from './canvas-diff-request'
+import { PlanQueueMenuItem } from '@/components/plan-queue/PlanQueueProgress'
+import { planQueueCanToggle } from '@/components/plan-queue/plan-queue-utils'
+import type { PlanQueueSummary } from '@/types/plan-queue'
 
 function useCanvasRowVisibility() {
   const elementRef = useRef<HTMLDivElement | null>(null)
@@ -168,6 +171,7 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   cards,
   deletedSessionActivityAt = 0,
   compact = false,
+  planQueue,
   isSelected,
   rowIndex = 0,
   onRowClick,
@@ -189,6 +193,8 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   deletedSessionActivityAt?: number
   /** Mobile layout: taller rows, label dots, no branch or chips. */
   compact?: boolean
+  /** Plan queue summary; compact rows get Pause/Resume in the long-press menu. */
+  planQueue?: PlanQueueSummary
   isSelected?: boolean
   rowIndex?: number
   onRowClick?: (worktree: Worktree, rowIndex: number) => void
@@ -592,7 +598,10 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   const showDiffDetails =
     compact && !!onDiffClick && (diffAdded > 0 || diffRemoved > 0)
   const showSyncDetails = compact && (behindCount > 0 || unpushedCount > 0)
-  const hasCompactDetails = showPrDetails || showDiffDetails || showSyncDetails
+  const showPlanQueueToggle =
+    compact && !!planQueue && planQueueCanToggle(planQueue)
+  const hasCompactDetails =
+    showPrDetails || showDiffDetails || showSyncDetails || showPlanQueueToggle
 
   const showNewWorktreeFromBranch =
     !!onNewWorktreeFromBranch && canCreateWorktreeFromBranch(worktree)
@@ -634,6 +643,7 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
             </span>
           </ContextMenuItem>
         )}
+        {showPlanQueueToggle && <PlanQueueMenuItem summary={planQueue} />}
         {(onSetLabels || showNewWorktreeFromBranch) && hasCompactDetails && (
           <ContextMenuSeparator />
         )}

@@ -23,4 +23,14 @@ describe('ProjectSettingsDialog structure', () => {
     expect(integrations).toContain('Linear Integration')
     expect(integrations).toContain('Sentry Integration')
   })
+
+  it('gives the plan queue its own sidebar pane', () => {
+    const dialog = readFileSync(
+      'src/components/projects/ProjectSettingsDialog.tsx',
+      'utf8'
+    )
+
+    expect(dialog).toContain("id: 'plan-queue' as const")
+    expect(dialog).toContain('<PlanQueuePane projectId={safeProjectId} />')
+  })
 })
