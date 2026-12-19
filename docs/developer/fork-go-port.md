@@ -33,7 +33,7 @@ Each slice sets its own row to `done`.
 | 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | done |
 | 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | done |
 | 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | done |
-| 17 | plan-queue-findings — review and fix reported findings | 59a8602c | pending |
+| 17 | plan-queue-findings — review and fix reported findings | 59a8602c | done |
 | 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | pending |
 | 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | pending |
 | 20 | pool-backend — pool storage, maintainer, status command | b010f28b | pending |
@@ -146,3 +146,5 @@ on save, so each key must be a typed field (slices 02–03 add them).
   first; the fork sentence "Needs user approval." is removed from the description.
 - 2026-12-18 slice 16: known exposure kept from the fork design: `needs-file` accepts an absolute repo path, so a
   queued plan can test whether a file in another local git repo contains a text.
+- 2026-12-18 slice 17: the Go-only "model X is not a Claude model" failure (slice 15) gets the phase reason prefix too
+  (`findings triage: ` / `findings fix: `), as `set_session_model` failures do in the fork.

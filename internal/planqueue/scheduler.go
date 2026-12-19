@@ -20,11 +20,13 @@ import (
 	"github.com/coollabsio/jean/internal/projects"
 )
 
-// Background runner (port of the fork's scheduler.rs, without the findings
-// phases). Every tickInterval, for each worktree of each project with
+// Background runner (port of the fork's scheduler.rs). Every tickInterval, for each worktree of each project with
 // plan_queue_settings.enabled, it starts the next ready plan in a new Claude
 // session in yolo mode, then moves the plan to done/, failed/ or back to
-// pending when the run ends. Plans in running/ that the runner does not own
+// pending when the run ends. With plan_queue_settings.fix_findings on, a
+// plan that reports findings gets a triage session and maybe one fix session
+// first (findings.go); the plan stays in running/ and owned meanwhile. Plans
+// in running/ that the runner does not own
 // (left by a restart or by jean-queue) are adopted, reclaimed or left as
 // orphans the first time the runner sees the worktree.
 //
@@ -395,7 +397,8 @@ func startPlan(rt *core.Runtime, settings projects.ProjectPlanQueueSettings, w *
 		return
 	}
 
-	sid := sidFile{sessionID: sessionID, at: formatAt(time.Now()), worktree: w.Path, head: startHead}
+	at := formatAt(time.Now())
+	sid := sidFile{sessionID: sessionID, at: at, worktree: w.Path, head: startHead}
 	if err := os.WriteFile(sidPath(planPath), []byte(sid.String()), 0o644); err != nil {
 		log.Printf("plan queue: write %s.sid.txt failed: %v", name, err)
 	}
@@ -409,6 +412,11 @@ func startPlan(rt *core.Runtime, settings projects.ProjectPlanQueueSettings, w *
 		plansDir:     plansDir,
 		planPath:     planPath,
 		startHead:    startHead,
+		phase:        phasePlan,
+		planSid:      sessionID,
+		at:           at,
+		planText:     text,
+		fixFindings:  settings.FixFindings,
 		send:         sendInFlight,
 		model:        resolveModel(text, defaultModel),
 	}
@@ -418,7 +426,97 @@ func startPlan(rt *core.Runtime, settings projects.ProjectPlanQueueSettings, w *
 	st.mu.Unlock()
 	log.Printf("plan queue: CLAIM %s -> running/ (session %s)", name, sessionID)
 	emitChanged(rt)
-	launchPhase(rt, sessionID, &snapshot, text)
+
+	// A findings file or fix plan of an earlier run must not start a phase.
+	_ = os.Remove(findingsPath(w.Path, name))
+	_ = os.Remove(fixPlanPath(w.Path, name))
+	message := text
+	if settings.FixFindings {
+		message = text + "\n\n" + reportInstruction(name)
+	}
+	launchPhase(rt, sessionID, &snapshot, message)
+}
+
+// startPhase starts the triage or fix session of a plan that stays in
+// running/ and owned. Caller holds queueMu.
+func startPhase(rt *core.Runtime, oldSid string, r *ownedRun, p phase) {
+	name := filepath.Base(r.planPath)
+	prefix := p.reasonPrefix()
+	fixFile := fixPlanPath(r.worktreePath, name)
+	var message string
+	if p == phaseFix {
+		b, err := os.ReadFile(fixFile)
+		if err != nil || strings.TrimSpace(string(b)) == "" {
+			finishPlan(rt, oldSid, r, bucketFailed, prefix+"fix plan file is empty", false)
+			return
+		}
+		message = string(b)
+	} else {
+		// A fix plan left by an earlier try must not start a fix run.
+		_ = os.Remove(fixFile)
+		message = triagePrompt(r.planText, name, r.startHead)
+	}
+
+	sessionName := planStem(name) + "-" + p.String()
+	raw, err := dispatch(rt, "create_session", map[string]any{
+		"worktreeId": r.worktreeID, "worktreePath": r.worktreePath, "name": sessionName, "backend": "claude",
+	})
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err == nil && (json.Unmarshal(raw, &created) != nil || created.ID == "") {
+		err = fmt.Errorf("no session id returned")
+	}
+	if err != nil {
+		finishPlan(rt, oldSid, r, bucketFailed, fmt.Sprintf("%screate_session: %v", prefix, err), false)
+		return
+	}
+	newSid := created.ID
+	// Keep the name stable: automatic session naming must not replace it.
+	if _, err := dispatch(rt, "rename_session", map[string]any{
+		"worktreeId": r.worktreeID, "worktreePath": r.worktreePath, "sessionId": newSid, "newName": sessionName,
+	}); err != nil {
+		log.Printf("plan queue: rename session %s failed: %v", newSid, err)
+	}
+
+	newRun := &ownedRun{
+		worktreeID:   r.worktreeID,
+		worktreePath: r.worktreePath,
+		plansDir:     r.plansDir,
+		planPath:     r.planPath,
+		startHead:    r.startHead,
+		phase:        p,
+		planSid:      r.planSid,
+		at:           r.at,
+		planText:     r.planText,
+		fixFindings:  r.fixFindings,
+		send:         sendInFlight,
+		model:        r.model,
+	}
+	sid := sidFile{
+		sessionID: r.planSid,
+		at:        r.at,
+		worktree:  r.worktreePath,
+		head:      r.startHead,
+		phase:     p.String(),
+		phaseSid:  newSid,
+	}
+	if p == phaseFix {
+		newRun.startHead = gitHead(r.worktreePath)
+		sid.phaseHead = newRun.startHead
+	}
+	if err := os.WriteFile(sidPath(r.planPath), []byte(sid.String()), 0o644); err != nil {
+		log.Printf("plan queue: write %s.sid.txt failed: %v", name, err)
+	}
+	// One lock scope: the plan is never seen without an owner.
+	st.mu.Lock()
+	delete(st.owned, oldSid)
+	st.owned[newSid] = newRun
+	snapshot := *newRun
+	st.mu.Unlock()
+	log.Printf("plan queue: PHASE %s -> %s (session %s)", name, p, newSid)
+	emitChanged(rt)
+	launchPhase(rt, newSid, &snapshot, message)
 }
 
 // launchPhase sets the model and yolo mode of the session, then sends the
@@ -429,8 +527,9 @@ func launchPhase(rt *core.Runtime, sessionID string, r *ownedRun, message string
 	session := map[string]any{"worktreeId": r.worktreeID, "worktreePath": r.worktreePath, "sessionId": sessionID}
 	if r.model != "" {
 		// Never send a plan on another model or backend than its pin.
+		prefix := r.phase.reasonPrefix()
 		if isNonClaudeModel(r.model) {
-			finishPlan(rt, sessionID, r, bucketFailed, fmt.Sprintf("model %s is not a Claude model", r.model), false)
+			finishPlan(rt, sessionID, r, bucketFailed, fmt.Sprintf("%smodel %s is not a Claude model", prefix, r.model), false)
 			return
 		}
 		args := map[string]any{"model": r.model}
@@ -438,7 +537,7 @@ func launchPhase(rt *core.Runtime, sessionID string, r *ownedRun, message string
 			args[k] = v
 		}
 		if _, err := dispatch(rt, "set_session_model", args); err != nil {
-			finishPlan(rt, sessionID, r, bucketFailed, fmt.Sprintf("set_session_model %s: %v", r.model, err), false)
+			finishPlan(rt, sessionID, r, bucketFailed, fmt.Sprintf("%sset_session_model %s: %v", prefix, r.model, err), false)
 			return
 		}
 		log.Printf("plan queue: MODEL %s -> %s (session %s)", name, r.model, sessionID)
@@ -450,7 +549,7 @@ func launchPhase(rt *core.Runtime, sessionID string, r *ownedRun, message string
 	_, _ = dispatch(rt, "broadcast_session_setting", map[string]any{
 		"sessionId": sessionID, "key": "executionMode", "value": "yolo",
 	})
-	log.Printf("plan queue: START %s plan (session %s, yolo)", name, sessionID)
+	log.Printf("plan queue: START %s %s (session %s, yolo)", name, r.phase, sessionID)
 
 	mode, claude := "yolo", "claude"
 	req := backend.SendRequest{
@@ -576,27 +675,58 @@ func settled(r *ownedRun, view *runView, now time.Time) bool {
 	return now.Sub(r.observedAt) >= settleDelay
 }
 
-// advanceRun applies the end of a run. reclaim = startup recovery of a run
-// that ended while the runner was away (seenRunning unknown).
-func advanceRun(rt *core.Runtime, sessionID string, r *ownedRun, end runEnd, reclaim bool) {
+// phaseOutcome is the outcome of the phase that just ended. reclaim =
+// startup recovery of a run that ended while the runner was away
+// (seenRunning unknown).
+func phaseOutcome(r *ownedRun, end runEnd, reclaim bool) (bucket, string) {
 	var seen *bool
 	if !reclaim {
 		s := r.seenRunning
 		seen = &s
 	}
-	key := filepath.Join(r.plansDir, filepath.Base(r.planPath))
-	st.mu.Lock()
-	tries := st.tries[key]
-	st.mu.Unlock()
-	b, reason := decideOutcome(runFacts{
+	blocked := hasBlockerMarker(r.worktreePath)
+	if r.phase == phaseTriage {
+		return triageOutcome(end, blocked, seen)
+	}
+	tries := 0
+	if r.phase == phasePlan {
+		key := filepath.Join(r.plansDir, filepath.Base(r.planPath))
+		st.mu.Lock()
+		tries = st.tries[key]
+		st.mu.Unlock()
+	}
+	return decideOutcome(runFacts{
 		status:      end,
-		blocked:     hasBlockerMarker(r.worktreePath),
+		blocked:     blocked,
 		head:        gitHead(r.worktreePath),
 		startHead:   r.startHead,
 		seenRunning: seen,
 		tries:       tries,
 	})
-	finishPlan(rt, sessionID, r, b, reason, reclaim)
+}
+
+// advanceRun applies the end of a run: it moves the plan, or starts the next
+// findings phase. The ended run stays owned until then, so the plan never
+// looks orphaned. A reclaimed run never starts a phase.
+func advanceRun(rt *core.Runtime, sessionID string, r *ownedRun, end runEnd, reclaim bool) {
+	b, reason := phaseOutcome(r, end, reclaim)
+	name := filepath.Base(r.planPath)
+	n := afterPhase(r.phase, b, reason, r.fixFindings,
+		isFile(findingsPath(r.worktreePath, name)), isFile(fixPlanPath(r.worktreePath, name)))
+	switch {
+	case n.start && !reclaim:
+		startPhase(rt, sessionID, r, n.phase)
+	case n.start:
+		// A reclaimed run ended while Jean was closed: finish it, start nothing.
+		finishPlan(rt, sessionID, r, bucketDone, "", true)
+	default:
+		finishPlan(rt, sessionID, r, n.bucket, n.reason, reclaim)
+	}
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func finishPlan(rt *core.Runtime, sessionID string, r *ownedRun, b bucket, reason string, reclaim bool) {
@@ -652,6 +782,11 @@ func movePlan(r *ownedRun, sessionID string, b bucket, reason, verb string) {
 		head:      gitHead(r.worktreePath),
 		reason:    reason,
 	}
+	// After a later phase sessionId stays the plan session, and phase /
+	// phaseSid name the session of the last phase.
+	if r.phase != phasePlan {
+		sid.sessionID, sid.phase, sid.phaseSid = r.planSid, r.phase.String(), sessionID
+	}
 	if err := os.WriteFile(sidPath(dest), []byte(sid.String()), 0o644); err != nil {
 		log.Printf("plan queue: write %s.sid.txt failed: %v", name, err)
 	}
@@ -680,23 +815,33 @@ func recoverWorktree(rt *core.Runtime, settings projects.ProjectPlanQueueSetting
 			continue
 		}
 		sid, _ := readSid(planPath)
+		// The session to check is the one of the current phase.
+		id, p := recoveryTarget(sid)
 		var view runView
 		statusOK := false
-		if sid.sessionID != "" {
-			view, statusOK = loadRunState(rt, sid.sessionID)
+		if id != "" {
+			view, statusOK = loadRunState(rt, id)
 		}
 		text, _ := os.ReadFile(planPath)
+		startHead := sid.head
+		if p == phaseFix {
+			startHead = sid.phaseHead
+		}
 		r := &ownedRun{
 			worktreeID:   w.ID,
 			worktreePath: w.Path,
 			plansDir:     plansDir,
 			planPath:     planPath,
-			startHead:    sid.head,
+			startHead:    startHead,
+			phase:        p,
+			planSid:      sid.sessionID,
+			at:           sid.at,
+			planText:     string(text),
+			fixFindings:  settings.FixFindings,
 			seenRunning:  true,
 			send:         sendAdopted,
 			model:        resolveModel(string(text), defaultModel),
 		}
-		id := sid.sessionID
 		switch rec := recoveryAction(id, view.status, statusOK); rec.kind {
 		case recoverAdopt:
 			log.Printf("plan queue: ADOPT %s (session %s) still running", name, id)

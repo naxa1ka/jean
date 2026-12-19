@@ -41,6 +41,8 @@ type runnerHarness struct {
 	sessions      []sessionView
 	handlers      map[string]func(args map[string]any) (any, error)
 	invalidations int
+	// onSend runs in the fake send (without h.mu), as the session's work.
+	onSend func(req backend.SendRequest)
 }
 
 func newRunnerHarness(t *testing.T) *runnerHarness {
@@ -114,7 +116,11 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 	sendTurn = func(_ context.Context, _ *core.Runtime, req backend.SendRequest) (model.ChatMessage, error) {
 		h.mu.Lock()
 		h.sends = append(h.sends, req)
+		onSend := h.onSend
 		h.mu.Unlock()
+		if onSend != nil {
+			onSend(req)
+		}
 		return model.ChatMessage{}, nil
 	}
 	loadRunState = func(_ *core.Runtime, id string) (runView, bool) {
