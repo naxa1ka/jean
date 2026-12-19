@@ -205,6 +205,36 @@ func TestUpdateProjectSettings(t *testing.T) {
 	}
 }
 
+func TestUpdateProjectSettingsPlanQueue(t *testing.T) {
+	h := newHarness(t)
+	h.save(&ProjectsData{Projects: []Project{
+		{ID: "a", Name: "A", DefaultBranch: "main"},
+		{ID: "f", Name: "F", IsFolder: true},
+	}})
+
+	h.mustCall("update_project_settings", `{"projectId":"a","planQueueSettings":{"enabled":true,"default_model":"m","fix_findings":true}}`)
+	want := &ProjectPlanQueueSettings{Enabled: true, DefaultModel: new("m"), FixFindings: true}
+	if got := h.load().FindProject("a").PlanQueueSettings; !reflect.DeepEqual(got, want) {
+		t.Fatalf("set: got %+v", got)
+	}
+
+	h.mustCall("update_project_settings", `{"projectId":"a","name":"A2"}`)
+	if got := h.load().FindProject("a").PlanQueueSettings; !reflect.DeepEqual(got, want) {
+		t.Fatalf("absent must keep: got %+v", got)
+	}
+
+	h.mustCall("update_project_settings", `{"projectId":"a","planQueueSettings":null}`)
+	if got := h.load().FindProject("a").PlanQueueSettings; got != nil {
+		t.Fatalf("null must clear: got %+v", got)
+	}
+
+	// The runner skips folder projects, but the setting still saves.
+	h.mustCall("update_project_settings", `{"projectId":"f","planQueueSettings":{"enabled":true,"default_model":null,"fix_findings":false}}`)
+	if got := h.load().FindProject("f").PlanQueueSettings; got == nil || !got.Enabled || got.DefaultModel != nil {
+		t.Fatalf("folder project: got %+v", got)
+	}
+}
+
 func TestUpdateProjectSettingsLegacySentrySlugs(t *testing.T) {
 	h := newHarness(t)
 	seedSettings(h)
