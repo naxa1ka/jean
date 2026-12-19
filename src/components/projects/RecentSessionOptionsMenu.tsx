@@ -22,7 +22,6 @@ import { copyToClipboard } from '@/lib/clipboard'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { cancelChatMessage } from '@/services/chat'
 import { setRecentSessionPinned } from '@/services/recent-session-pins'
-import { useChatStore } from '@/store/chat-store'
 import { useProjectsStore } from '@/store/projects-store'
 import type { RecentWorktreeItem } from '@/types/projects'
 
@@ -79,7 +78,6 @@ function RecentSessionMenuItems({
 }: Omit<RecentSessionOptionsMenuProps, 'triggerClassName'>) {
   const queryClient = useQueryClient()
   const sessionId = row.session.id
-  const hasLabel = useChatStore(state => !!state.sessionLabels[sessionId])
   const setSnoozed = useProjectsStore(state => state.setRecentSessionSnoozed)
 
   return (
@@ -113,7 +111,7 @@ function RecentSessionMenuItems({
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={onLabel}>
         <Tag />
-        {hasLabel ? 'Remove label' : 'Add label'}
+        Marks…
       </DropdownMenuItem>
       <DropdownMenuItem
         onSelect={() => {

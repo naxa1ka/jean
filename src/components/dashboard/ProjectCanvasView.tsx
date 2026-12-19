@@ -77,16 +77,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -146,17 +136,15 @@ import { getSessionLabels } from '@/types/chat'
 import { countUnreadFailedWorkflowRuns } from '@/components/shared/workflow-run-utils'
 
 import { LabelModal } from '@/components/chat/LabelModal'
+import { MARK_LIST_LEVEL, useMarkDefinitionsByServer } from '@/lib/marks'
+import { useMarksLevelLookup } from '@/lib/marks-level'
 import {
-  countWorktreesWithLabel,
-  deleteLabelFromRegistry,
   getWorktreeLabels,
   getPinnedWorktreeLabelTabs,
   mergeLabelRegistry,
   mergePinnedLabels,
-  removeLabelFromLabels,
   setLabelPinned,
   type PinnedWorktreeLabelTab,
-  updateWorktreeLabelsByName,
 } from '@/lib/worktree-labels'
 import {
   type SessionCardData,
@@ -838,8 +826,9 @@ export function ProjectCanvasView({
     return labels
   }, [readyWorktrees, pendingWorktrees])
 
-  // All worktree labels (unfiltered by search) for the label modal
-  const allWorktreeLabels = useMemo(
+  // Picker labels of servers without a mark list (marks level < 2): the client
+  // registry, the project pins and the labels in use (unfiltered by search).
+  const legacyWorktreeLabels = useMemo(
     () =>
       mergeLabelRegistry(
         mergeLabelRegistry(projectLabels, projectPinnedLabels),
@@ -1152,6 +1141,13 @@ export function ProjectCanvasView({
       projectServerId(projectsById.get(section.worktree.project_id) ?? project),
     [projectsById, project]
   )
+  // One mark list per server shown on the canvas.
+  const markServerIds = useMemo(
+    () => [...new Set(orderedWorktreeSections.map(sectionServerId))],
+    [orderedWorktreeSections, sectionServerId]
+  )
+  const markDefinitionsFor = useMarkDefinitionsByServer(markServerIds)
+  const marksLevelFor = useMarksLevelLookup()
   const serverGroupIds = useMemo(
     () =>
       groupByServer
@@ -2772,17 +2768,18 @@ export function ProjectCanvasView({
   const [worktreeLabelModalOpen, setWorktreeLabelModalOpen] = useState(false)
   const [worktreeLabelTarget, setWorktreeLabelTarget] = useState<{
     worktreeId: string
+    /** Server of the worktree: the picker uses its mark list. */
+    serverId: string
     currentLabels: LabelData[]
-  } | null>(null)
-  const [labelDeleteTarget, setLabelDeleteTarget] = useState<{
-    label: LabelData
-    assignedCount: number
   } | null>(null)
 
   const openWorktreeLabelModal = useCallback(
     (worktree: Worktree) => {
       setWorktreeLabelTarget({
         worktreeId: worktree.id,
+        serverId: projectServerId(
+          projectsById.get(worktree.project_id) ?? project
+        ),
         currentLabels: mergePinnedLabels(
           getWorktreeLabels(worktree),
           projectPinnedLabels
@@ -2790,7 +2787,28 @@ export function ProjectCanvasView({
       })
       setWorktreeLabelModalOpen(true)
     },
-    [projectPinnedLabels]
+    [projectPinnedLabels, projectsById, project]
+  )
+
+  // Picker labels: the target server's mark list plus the project pins.
+  // Servers without a list keep the client registry and the labels in use.
+  const pickerServerId = worktreeLabelTarget?.serverId
+  const pickerMarkDefinitions = markDefinitionsFor(pickerServerId)
+  const pickerHasMarkList = marksLevelFor(pickerServerId) >= MARK_LIST_LEVEL
+  const pickerExtraLabels = useMemo(
+    () =>
+      pickerHasMarkList
+        ? mergePinnedLabels(
+            pickerMarkDefinitions.map(({ name, color }) => ({ name, color })),
+            projectPinnedLabels
+          )
+        : legacyWorktreeLabels,
+    [
+      pickerHasMarkList,
+      pickerMarkDefinitions,
+      projectPinnedLabels,
+      legacyWorktreeLabels,
+    ]
   )
 
   // Listen for toggle-session-label event — open label modal for worktree
@@ -2889,18 +2907,6 @@ export function ProjectCanvasView({
           worktreeId: worktreeLabelTarget.worktreeId,
           labels,
         })
-        useProjectsStore
-          .getState()
-          .setProjectCanvasLabels(
-            projectId,
-            mergeLabelRegistry(
-              mergeLabelRegistry(
-                projectLabels,
-                worktreeLabelTarget.currentLabels
-              ),
-              labels
-            )
-          )
         setWorktreeLabelTarget(target =>
           target ? { ...target, currentLabels: labels } : target
         )
@@ -2910,10 +2916,10 @@ export function ProjectCanvasView({
           ),
         })
       } catch (error) {
-        toast.error(`Failed to update labels: ${error}`)
+        toast.error(`Failed to update marks: ${error}`)
       }
     },
-    [worktreeLabelTarget, queryClient, projectId, projectLabels, rowProjectId]
+    [worktreeLabelTarget, queryClient, rowProjectId]
   )
 
   const handleLabelPinnedChange = useCallback(
@@ -2927,12 +2933,6 @@ export function ProjectCanvasView({
       useProjectsStore
         .getState()
         .setProjectCanvasPinnedLabels(projectId, nextPinnedLabels)
-      useProjectsStore
-        .getState()
-        .setProjectCanvasLabels(
-          projectId,
-          mergeLabelRegistry(projectLabels, [{ ...label, pinned }])
-        )
 
       const worktreesToUpdate = worktreeSections.flatMap(s => {
         const wt = s.worktree
@@ -2983,163 +2983,11 @@ export function ProjectCanvasView({
           : target
       )
     },
-    [
-      invalidateWorktreeLists,
-      projectId,
-      projectLabels,
-      projectPinnedLabels,
-      worktreeSections,
-    ]
+    [invalidateWorktreeLists, projectId, projectPinnedLabels, worktreeSections]
   )
-
-  const handleLabelColorChange = useCallback(
-    async (labelName: string, newColor: string) => {
-      useProjectsStore
-        .getState()
-        .setProjectCanvasLabels(
-          projectId,
-          updateWorktreeLabelsByName(projectLabels, labelName, newColor)
-        )
-
-      if (
-        projectPinnedLabels.some(
-          label => label.name.toLowerCase() === labelName.toLowerCase()
-        )
-      ) {
-        useProjectsStore.getState().setProjectCanvasPinnedLabels(
-          projectId,
-          projectPinnedLabels.map(label =>
-            label.name.toLowerCase() === labelName.toLowerCase()
-              ? { ...label, color: newColor }
-              : label
-          )
-        )
-      }
-
-      const worktreesToUpdate = worktreeSections.flatMap(s => {
-        const wt = s.worktree
-        return getWorktreeLabels(wt).some(
-          label => label.name.toLowerCase() === labelName.toLowerCase()
-        )
-          ? [wt]
-          : []
-      })
-
-      if (worktreesToUpdate.length === 0) return
-
-      const results = await Promise.allSettled(
-        worktreesToUpdate.map(wt =>
-          invoke('update_worktree_labels', {
-            worktreeId: wt.id,
-            labels: updateWorktreeLabelsByName(
-              getWorktreeLabels(wt),
-              labelName,
-              newColor
-            ),
-          })
-        )
-      )
-
-      const failures = results.filter(r => r.status === 'rejected')
-      if (failures.length > 0) {
-        toast.error(`Failed to update color for ${failures.length} worktree(s)`)
-      }
-
-      invalidateWorktreeLists(worktreesToUpdate)
-    },
-    [
-      invalidateWorktreeLists,
-      projectId,
-      projectLabels,
-      projectPinnedLabels,
-      worktreeSections,
-    ]
-  )
-
-  const handleDeleteLabelRequest = useCallback(
-    (label: LabelData) => {
-      const allWorktrees = [...readyWorktrees, ...pendingWorktrees]
-      setLabelDeleteTarget({
-        label,
-        assignedCount: countWorktreesWithLabel(allWorktrees, label.name),
-      })
-    },
-    [readyWorktrees, pendingWorktrees]
-  )
-
-  const handleConfirmDeleteLabel = useCallback(async () => {
-    if (!labelDeleteTarget) return
-
-    const labelName = labelDeleteTarget.label.name
-    const allWorktrees = [...readyWorktrees, ...pendingWorktrees]
-    const worktreesToUpdate = allWorktrees.filter(wt =>
-      getWorktreeLabels(wt).some(
-        label => label.name.toLowerCase() === labelName.toLowerCase()
-      )
-    )
-
-    useProjectsStore
-      .getState()
-      .setProjectCanvasLabels(
-        projectId,
-        deleteLabelFromRegistry(projectLabels, labelName)
-      )
-    useProjectsStore
-      .getState()
-      .setProjectCanvasPinnedLabels(
-        projectId,
-        deleteLabelFromRegistry(projectPinnedLabels, labelName)
-      )
-
-    if (worktreesToUpdate.length > 0) {
-      const results = await Promise.allSettled(
-        worktreesToUpdate.map(wt =>
-          invoke('update_worktree_labels', {
-            worktreeId: wt.id,
-            labels: removeLabelFromLabels(getWorktreeLabels(wt), labelName),
-          })
-        )
-      )
-
-      const failures = results.filter(r => r.status === 'rejected')
-      if (failures.length > 0) {
-        toast.error(
-          `Failed to delete label from ${failures.length} worktree(s)`
-        )
-      } else {
-        toast.success(`Deleted label "${labelName}"`)
-      }
-
-      invalidateWorktreeLists(worktreesToUpdate)
-    } else {
-      toast.success(`Deleted label "${labelName}"`)
-    }
-
-    setWorktreeLabelTarget(target =>
-      target
-        ? {
-            ...target,
-            currentLabels: removeLabelFromLabels(
-              target.currentLabels,
-              labelName
-            ),
-          }
-        : target
-    )
-    setLabelDeleteTarget(null)
-  }, [
-    invalidateWorktreeLists,
-    labelDeleteTarget,
-    pendingWorktrees,
-    projectId,
-    projectLabels,
-    projectPinnedLabels,
-    readyWorktrees,
-  ])
 
   // Keyboard navigation - disable when any modal/dialog is open
-  const isModalOpen =
-    !!selectedWorktreeModal || worktreeLabelModalOpen || !!labelDeleteTarget
+  const isModalOpen = !!selectedWorktreeModal || worktreeLabelModalOpen
   const { cardRefs } = useCanvasKeyboardNav({
     cards: flatCards,
     selectedIndex,
@@ -4069,6 +3917,9 @@ export function ProjectCanvasView({
                             }
                             openPRs={openPRs}
                             cards={section.cards}
+                            markDefinitions={markDefinitionsFor(
+                              sectionServerId(section)
+                            )}
                             deletedSessionActivityAt={
                               section.deletedSessionActivityAt
                             }
@@ -4233,7 +4084,7 @@ export function ProjectCanvasView({
         </div>
       </div>
 
-      {/* Worktree Label Modal */}
+      {/* Worktree mark picker */}
       <LabelModal
         key={worktreeLabelTarget?.worktreeId ?? 'wt-label'}
         isOpen={worktreeLabelModalOpen}
@@ -4244,44 +4095,11 @@ export function ProjectCanvasView({
         sessionId={null}
         currentLabels={worktreeLabelTarget?.currentLabels ?? []}
         target="worktree"
+        serverId={worktreeLabelTarget?.serverId}
         onApplyLabels={handleWorktreeLabelApply}
-        onColorChange={handleLabelColorChange}
         onPinnedChange={handleLabelPinnedChange}
-        onDeleteLabel={handleDeleteLabelRequest}
-        extraLabels={allWorktreeLabels}
+        extraLabels={pickerExtraLabels}
       />
-
-      <AlertDialog
-        open={!!labelDeleteTarget}
-        onOpenChange={open => {
-          if (!open) setLabelDeleteTarget(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete label?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Deleting <strong>{labelDeleteTarget?.label.name}</strong> will
-              remove it from the label list
-              {labelDeleteTarget?.assignedCount
-                ? ` and from ${labelDeleteTarget.assignedCount} worktree${
-                    labelDeleteTarget.assignedCount === 1 ? '' : 's'
-                  }`
-                : ''}
-              . This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={handleConfirmDeleteLabel}
-            >
-              Delete label
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       {/* Session Chat Modal */}
       {sessionModalMounted && (
