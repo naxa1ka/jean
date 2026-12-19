@@ -336,6 +336,9 @@ func applyDesktopHostUpdate(ctx context.Context, rt *core.Runtime) (ServerUpdate
 // has its own MCP name and data dir; a release binary in its place would
 // use the release ones and fight the user's release install.
 func devBuildRefusal() string {
+	if reason := ForkRefusal(); reason != "" {
+		return reason
+	}
 	if jeanmcp.CurrentMode() == jeanmcp.ModeProd {
 		return ""
 	}

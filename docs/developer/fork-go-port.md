@@ -143,9 +143,13 @@ Slice 37 checked them on 2026-12-18 without installing anything.
    Neither removes user data. Do not use `install.ps1`: it downloads from `coollabsio/jean` releases.
    The WebView2 runtime is required. The port uses the same data dir `%APPDATA%\com.jean.desktop`
    (identifier `com.jean.desktop`).
-5. **Never accept the in-app update.** `mygo.json` `updates.github` is `coollabsio/jean`, so the update
-   prompt installs upstream Jean. Upstream drops the fork keys on its next save (marks, groups, pool,
-   plan queue, archive). Update by building the fork again.
+5. **Updates are off.** All update channels read upstream `coollabsio/jean` releases (`mygo.json`
+   `updates.github`, `server-latest.json`), and upstream drops the fork keys on its next save (marks,
+   groups, pool, plan queue, archive). So the fork turns self-update off: `serverupdate.SelfUpdate`
+   is `false` (`internal/serverupdate/fork.go`). `updater_check` reports no update, `updater_install`
+   and `apply_server_update` refuse, and `check_server_update` returns the reason. The menu check
+   still shows "You are running the latest version". Update by building the fork again. Keep the
+   switch when you merge upstream changes into `internal/serverupdate` or `internal/desktop/contract.go`.
 6. **MCP.** Prod builds write the MCP server name `jean` (dev builds write `jean-dev`). After the first
    start, check that the CLI configs from step 2 start the new `Jean.exe` with `--jean-mcp-stdio`.
 7. **Rollback.** Close Jean. Uninstall it (Settings → Apps). Restore the data backup. Install the old fork
