@@ -135,7 +135,7 @@ func applyToAllMarks(rt *core.Runtime, apply labelsFunc) (MarkUsage, error) {
 			continue
 		}
 		changed := false
-		err = store.WithExistingMetadataMut(rt, id, func(m *model.SessionMetadata) {
+		err = store.WithExistingMetadataMutIndexed(rt, id, func(m *model.SessionMetadata) {
 			next, ok := apply(m.Labels)
 			if !ok {
 				return
