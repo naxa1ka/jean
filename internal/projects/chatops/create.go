@@ -346,27 +346,32 @@ func (j *cwJob) run(rt *core.Runtime) {
 // uses the local branch. Otherwise origin/<base> wins over a possibly stale
 // local branch, after a fetch when auto-pull is on.
 func (j *cwJob) startPoint() string {
-	if j.baseRemote != nil {
-		remote := *j.baseRemote
-		if err := gitFetch(j.projectPath, j.base, remote); err != nil {
-			log.Printf("Failed to fetch %s/%s: %v", remote, j.base, err)
+	return cwStartPoint(j.projectPath, j.base, j.baseRemote, j.localBase, j.autoPull)
+}
+
+// cwStartPoint is the commit-ish a new worktree branch starts from.
+func cwStartPoint(projectPath, base string, baseRemote *string, localBase, autoPull bool) string {
+	if baseRemote != nil {
+		remote := *baseRemote
+		if err := gitFetch(projectPath, base, remote); err != nil {
+			log.Printf("Failed to fetch %s/%s: %v", remote, base, err)
 		}
-		return remote + "/" + j.base
+		return remote + "/" + base
 	}
-	if j.localBase && branchExists(j.projectPath, j.base) {
-		return j.base
+	if localBase && branchExists(projectPath, base) {
+		return base
 	}
-	if j.autoPull {
-		err := gitFetch(j.projectPath, j.base, "")
+	if autoPull {
+		err := gitFetch(projectPath, base, "")
 		if err == nil {
-			return "origin/" + j.base
+			return "origin/" + base
 		}
-		log.Printf("Failed to fetch base branch %s: %v", j.base, err)
+		log.Printf("Failed to fetch base branch %s: %v", base, err)
 	}
-	if remoteBranchExists(j.projectPath, j.base) || !branchExists(j.projectPath, j.base) {
-		return "origin/" + j.base
+	if remoteBranchExists(projectPath, base) || !branchExists(projectPath, base) {
+		return "origin/" + base
 	}
-	return j.base
+	return base
 }
 
 // resolveConflicts renames an auto-fix worktree (up to 10 times) until
