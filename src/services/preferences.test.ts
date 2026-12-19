@@ -658,6 +658,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
       vi.mocked(invoke).mockResolvedValueOnce(mockPreferences)
 
@@ -829,6 +830,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
       vi.mocked(invoke).mockResolvedValueOnce(prefsWithOldBinding)
 
@@ -1021,6 +1023,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
       vi.mocked(invoke).mockResolvedValueOnce(prefsWithDeprecatedFastModel)
 
@@ -1160,6 +1163,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -1301,6 +1305,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -1484,6 +1489,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -1623,6 +1629,7 @@ describe('preferences service', () => {
         jean_mcp_rate_limit_per_minute: 20,
         commandcode_max_turns: 30,
         agent_browser_enabled: false,
+        close_confirm_bypass_modifier: 'none',
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
