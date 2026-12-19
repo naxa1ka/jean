@@ -498,17 +498,20 @@ func updateWorktreeLabel(_ context.Context, rt *core.Runtime, a updateWorktreeLa
 
 func setWorktreeLabels(rt *core.Runtime, worktreeID string, labels []LabelData) error {
 	labels = DedupeLabelsByName(labels)
-	data, err := LoadProjectsData(rt)
+	err := UpdateProjectsData(rt, func(data *ProjectsData) error {
+		worktree := data.FindWorktree(worktreeID)
+		if worktree == nil {
+			return errWorktreeNotFound(worktreeID)
+		}
+		worktree.Labels = labels
+		worktree.Label = nil
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	worktree := data.FindWorktree(worktreeID)
-	if worktree == nil {
-		return errWorktreeNotFound(worktreeID)
-	}
-	worktree.Labels = labels
-	worktree.Label = nil
-	return SaveProjectsData(rt, data)
+	rt.EmitCacheInvalidation("projects")
+	return nil
 }
 
 func hasUncommittedChangesCmd(_ context.Context, rt *core.Runtime, a worktreeIDArgs) (bool, error) {
