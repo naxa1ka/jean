@@ -468,6 +468,10 @@ type Worktree struct {
 	Label        *LabelData `json:"-"`
 	ArchivedAt   *uint64    `json:"archived_at,omitempty"`
 	LastOpenedAt *uint64    `json:"last_opened_at,omitempty"`
+
+	// PRAutolinkIgnoredNumber is the PR the user unlinked: automatic PR
+	// detection never links it again. Any later link clears it.
+	PRAutolinkIgnoredNumber *uint32 `json:"pr_autolink_ignored_number,omitempty"`
 }
 
 // UnmarshalJSON also reads the legacy "label" field, which Worktree never writes.
