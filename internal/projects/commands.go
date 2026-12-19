@@ -540,6 +540,7 @@ func saveWorktreePR(_ context.Context, rt *core.Runtime, a saveWorktreePRArgs) (
 	}
 	worktree.PRNumber = &a.PRNumber
 	worktree.PRURL = &a.PRURL
+	worktree.PRAutolinkIgnoredNumber = nil
 	if err := SaveProjectsData(rt, data); err != nil {
 		return nil, err
 	}
@@ -548,26 +549,32 @@ func saveWorktreePR(_ context.Context, rt *core.Runtime, a saveWorktreePRArgs) (
 }
 
 // clearWorktreePR unlinks the worktree's PR and removes the fork remotes the
-// PR brought in, unless another worktree still uses them.
+// PR brought in, unless another worktree still uses them. It remembers the
+// unlinked number, so PR auto-detection does not link the same PR again.
 func clearWorktreePR(_ context.Context, rt *core.Runtime, a worktreeIDArgs) (any, error) {
-	data, err := LoadProjectsData(rt)
-	if err != nil {
-		return nil, err
-	}
-	worktree := data.FindWorktree(a.WorktreeID)
-	if worktree == nil {
-		return nil, errWorktreeNotFound(a.WorktreeID)
-	}
-	projectID, worktreePath, branch := worktree.ProjectID, worktree.Path, worktree.Branch
-	prPushRemote := deref(worktree.PRPushRemote)
+	var data *ProjectsData
+	var projectID, worktreePath, branch, prPushRemote string
+	err := UpdateProjectsData(rt, func(d *ProjectsData) error {
+		worktree := d.FindWorktree(a.WorktreeID)
+		if worktree == nil {
+			return errWorktreeNotFound(a.WorktreeID)
+		}
+		data = d
+		projectID, worktreePath, branch = worktree.ProjectID, worktree.Path, worktree.Branch
+		prPushRemote = deref(worktree.PRPushRemote)
 
-	worktree.PRNumber = nil
-	worktree.PRURL = nil
-	worktree.PRPushRemote = nil
-	worktree.PRPushBranch = nil
-	worktree.CachedPRStatus = nil
-	worktree.CachedCheckStatus = nil
-	if err := SaveProjectsData(rt, data); err != nil {
+		if worktree.PRNumber != nil {
+			worktree.PRAutolinkIgnoredNumber = worktree.PRNumber
+		}
+		worktree.PRNumber = nil
+		worktree.PRURL = nil
+		worktree.PRPushRemote = nil
+		worktree.PRPushBranch = nil
+		worktree.CachedPRStatus = nil
+		worktree.CachedCheckStatus = nil
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 

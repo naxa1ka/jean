@@ -258,6 +258,7 @@ func prLinkWorktreePRCmd(ctx context.Context, rt *core.Runtime, a prLinkArgs) (d
 	}
 	wt.PRNumber, wt.PRURL = core.Ptr(link.PRNumber), core.Ptr(link.PRURL)
 	wt.PRPushRemote, wt.PRPushBranch = nil, nil
+	wt.PRAutolinkIgnoredNumber = nil
 	if err := projects.SaveProjectsData(rt, data); err != nil {
 		return detectPRResponse{}, err
 	}
@@ -320,6 +321,7 @@ func prSaveWorktreePRLink(rt *core.Runtime, worktreeID string, prNumber uint32, 
 			return projects.ErrNoChanges
 		}
 		wt.PRNumber, wt.PRURL = core.Ptr(prNumber), core.Ptr(prURL)
+		wt.PRAutolinkIgnoredNumber = nil
 		return nil
 	})
 }
@@ -353,15 +355,20 @@ func prDetectAndLinkPRCmd(ctx context.Context, rt *core.Runtime, a prDetectAndLi
 	return link, nil
 }
 
+// prFindOpenPR is a test seam.
+var prFindOpenPR = findOpenPRForBranch
+
 // prDetectAndLinkPRForWorktree keeps an intentional link: a full link is
-// left alone, a number without URL is completed by exact number only, and a
-// branch match never replaces a different linked number.
+// left alone, a number without URL is completed by exact number only, a
+// branch match never replaces a different linked number, and a PR the user
+// unlinked (clear_worktree_pr) is not linked again.
 func prDetectAndLinkPRForWorktree(ctx context.Context, rt *core.Runtime, worktreeID, worktreePath string) (*detectPRResponse, error) {
-	var existingNumber *uint32
+	var existingNumber, ignoredNumber *uint32
 	var existingURL *string
 	if data, err := projects.LoadProjectsData(rt); err == nil {
 		if wt := data.FindWorktree(worktreeID); wt != nil {
 			existingNumber, existingURL = wt.PRNumber, wt.PRURL
+			ignoredNumber = wt.PRAutolinkIgnoredNumber
 		}
 	}
 	if existingNumber != nil && existingURL != nil {
@@ -376,9 +383,12 @@ func prDetectAndLinkPRForWorktree(ctx context.Context, rt *core.Runtime, worktre
 		return link, nil
 	}
 
-	link, err := findOpenPRForBranch(ctx, rt, worktreePath)
+	link, err := prFindOpenPR(ctx, rt, worktreePath)
 	if err != nil || link == nil {
 		return nil, err
+	}
+	if ignoredNumber != nil && *ignoredNumber == link.PRNumber {
+		return nil, nil
 	}
 	_ = prSaveWorktreePRLink(rt, worktreeID, link.PRNumber, link.PRURL)
 	return link, nil

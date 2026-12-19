@@ -171,3 +171,56 @@ func TestPRAutolinkOneCheckPerWorktree(t *testing.T) {
 		t.Fatalf("detect calls after chat:error = %d, want 3", n)
 	}
 }
+
+func TestPRAutolinkSkipsTheUnlinkedPR(t *testing.T) {
+	h := newHarness(t)
+	path := t.TempDir()
+	h.savePRWorktree(path, func(w *projects.Worktree) {
+		w.PRNumber, w.PRURL = core.Ptr(uint32(7)), core.Ptr("https://github.com/o/r/pull/7")
+	})
+	open := &detectPRResponse{PRNumber: 7, PRURL: "https://github.com/o/r/pull/7"}
+	oldFind := prFindOpenPR
+	t.Cleanup(func() { prFindOpenPR = oldFind })
+	prFindOpenPR = func(context.Context, *core.Runtime, string) (*detectPRResponse, error) { return open, nil }
+	stored := func() *projects.Worktree {
+		t.Helper()
+		data, err := projects.LoadProjectsData(h.rt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data.FindWorktree("wt1")
+	}
+	detect := func() *detectPRResponse {
+		t.Helper()
+		link, err := prDetectAndLinkPRForWorktree(context.Background(), h.rt, "wt1", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link
+	}
+
+	// The user unlinks #7 (UI or MCP unlink_worktree_pr): the open #7 stays unlinked.
+	h.mustCall("clear_worktree_pr", `{"worktreeId":"wt1"}`)
+	if link := detect(); link != nil {
+		t.Fatalf("detect after unlink = %+v, want nil", link)
+	}
+	if w := stored(); w.PRNumber != nil || w.PRAutolinkIgnoredNumber == nil || *w.PRAutolinkIgnoredNumber != 7 {
+		t.Fatalf("stored after unlink: pr=%v ignored=%v", w.PRNumber, w.PRAutolinkIgnoredNumber)
+	}
+
+	// A different PR on the branch still links, and clears the marker.
+	open = &detectPRResponse{PRNumber: 8, PRURL: "https://github.com/o/r/pull/8"}
+	if link := detect(); link == nil || link.PRNumber != 8 {
+		t.Fatalf("detect of a new PR = %+v, want #8", link)
+	}
+	if w := stored(); w.PRNumber == nil || *w.PRNumber != 8 || w.PRAutolinkIgnoredNumber != nil {
+		t.Fatalf("stored after new PR: pr=%v ignored=%v", w.PRNumber, w.PRAutolinkIgnoredNumber)
+	}
+
+	// A manual link clears the marker.
+	h.mustCall("clear_worktree_pr", `{"worktreeId":"wt1"}`)
+	h.mustCall("save_worktree_pr", `{"worktreeId":"wt1","prNumber":8,"prUrl":"https://github.com/o/r/pull/8"}`)
+	if w := stored(); w.PRNumber == nil || *w.PRNumber != 8 || w.PRAutolinkIgnoredNumber != nil {
+		t.Fatalf("stored after manual link: pr=%v ignored=%v", w.PRNumber, w.PRAutolinkIgnoredNumber)
+	}
+}
