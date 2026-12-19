@@ -50,6 +50,8 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { openSessionInWorktree } from '@/components/chat/open-session'
 import { cn } from '@/lib/utils'
+import { isNativeApp } from '@/lib/environment'
+import { isClientLinux } from '@/lib/platform'
 import {
   useAddPlan,
   usePlanQueue,
@@ -465,6 +467,9 @@ function AddPlanForm({ worktreeId }: { worktreeId: string }) {
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
   const [dragging, setDragging] = useState(false)
+  // WebKitGTK gives the page no File objects on drop: Go takes OS drops in
+  // the native Linux app (useLinuxFileDrop). Offer only the file picker there.
+  const canDropFiles = !(isNativeApp() && isClientLinux)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const addFiles = useCallback(
@@ -504,20 +509,29 @@ function AddPlanForm({ worktreeId }: { worktreeId: string }) {
   return (
     <div
       className={cn(
-        'shrink-0 space-y-2 rounded-md border border-dashed p-2',
+        'shrink-0 space-y-2 rounded-md border p-2',
+        canDropFiles && 'border-dashed',
         dragging && 'border-primary bg-primary/5'
       )}
-      onDragOver={event => {
-        if (!event.dataTransfer.types.includes('Files')) return
-        event.preventDefault()
-        setDragging(true)
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={event => {
-        event.preventDefault()
-        setDragging(false)
-        void addFiles(Array.from(event.dataTransfer.files))
-      }}
+      onDragOver={
+        canDropFiles
+          ? event => {
+              if (!event.dataTransfer.types.includes('Files')) return
+              event.preventDefault()
+              setDragging(true)
+            }
+          : undefined
+      }
+      onDragLeave={canDropFiles ? () => setDragging(false) : undefined}
+      onDrop={
+        canDropFiles
+          ? event => {
+              event.preventDefault()
+              setDragging(false)
+              void addFiles(Array.from(event.dataTransfer.files))
+            }
+          : undefined
+      }
     >
       {open && (
         <div className="space-y-2">
@@ -566,9 +580,11 @@ function AddPlanForm({ worktreeId }: { worktreeId: string }) {
             <Upload className="h-4 w-4" />
             Choose .md files
           </Button>
-          <span className="text-xs text-muted-foreground">
-            or drop .md files here
-          </span>
+          {canDropFiles && (
+            <span className="text-xs text-muted-foreground">
+              or drop .md files here
+            </span>
+          )}
         </div>
       )}
       <input
