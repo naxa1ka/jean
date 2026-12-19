@@ -574,6 +574,7 @@ Each major system has focused documentation:
 - **[Keyboard Shortcuts](./keyboard-shortcuts.md)** - Native event handling
 - **[Native Menus](./menus.md)** - Cross-platform menu integration
 - **[Data Persistence](./data-persistence.md)** - Disk storage patterns
+- **[Worktree Groups](./worktree-groups.md)** - Group data model, commands, drop resolver, sidebar and canvas rules
 - **[State Management](./state-management.md)** - Zustand + TanStack Query patterns
 - **[Notifications](./notifications.md)** - Toast and native notifications
 - **[Logging](./logging.md)** - Go and TypeScript logging
@@ -903,6 +904,8 @@ A project can keep ready worktrees (`git worktree add` and the `jean.json`
 
 **ProjectCanvasView** (`src/components/dashboard/ProjectCanvasView.tsx`) shows sessions across all worktrees in a project, grouped by worktree with section headers. Sessions are opened via `SessionChatModal` overlay.
 
+When the project has worktree groups, the canvas shows group headers instead of row-state headers; see [Worktree Groups](./worktree-groups.md).
+
 Shared infrastructure in `src/components/chat/`:
 
 - `session-card-utils.tsx` - `computeSessionCardData()` and `SessionCardData` type
@@ -925,11 +928,11 @@ Keep Jean Chat for runs that must work with no open client (backend-owned backgr
 
 Magic prompt settings have three layers. `preferences.MergeMagic` (`internal/preferences/magic.go`) merges them per key; an absent or empty value inherits the next layer:
 
-| Setting | Precedence |
-|---|---|
-| Prompt text (`magic_prompts` keys) | project (`projects.json` `magic`) > `jean.json` `magic` > global preferences > built-in default |
-| Models, backends, providers, efforts, modes, review runners | project > global > default |
-| Custom commands (`custom_magic_commands`) | merged by `id`: project > `jean.json` > global |
+| Setting                                                     | Precedence                                                                                      |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Prompt text (`magic_prompts` keys)                          | project (`projects.json` `magic`) > `jean.json` `magic` > global preferences > built-in default |
+| Models, backends, providers, efforts, modes, review runners | project > global > default                                                                      |
+| Custom commands (`custom_magic_commands`)                   | merged by `id`: project > `jean.json` > global                                                  |
 
 - `jean.json` comes from the repo, so Jean does not trust it. Its `magic` block (`preferences.JeanMagic`) holds prompt text and commands only. Its commands always run in `plan` mode with the default backend and model. A project command with the same `id` replaces it, so the user can pick another mode locally.
 - `projects.ResolveEffectiveMagic(rt, worktreeID, projectID)` loads the three layers. It reads `jean.json` with `projects.ResolveJeanConfig`, the same worktree-or-project copy selection the run scripts use. It runs no git commands when no copy has a `magic` block.

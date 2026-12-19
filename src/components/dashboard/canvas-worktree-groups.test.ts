@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Worktree, WorktreeGroup } from '@/types/projects'
 import type { CanvasRowState } from './canvas-row-state'
+import { resolveWorktreeGroupDrop } from '@/lib/drag-and-drop/worktree-group-drop'
 import {
   buildCanvasGroupedList,
+  canvasDropFullOrder,
+  findGroupedKeyboardMoveTarget,
   nearestVisibleWorktreeId,
   type CanvasGroupedItem,
 } from './canvas-worktree-groups'
@@ -176,5 +179,113 @@ describe('nearestVisibleWorktreeId', () => {
         'a'
       )
     ).toBe('c')
+  })
+})
+
+describe('findGroupedKeyboardMoveTarget', () => {
+  const worktrees = [
+    worktree('a', { group_id: 'g1' }),
+    worktree('b', { group_id: 'g1' }),
+    worktree('c', { group_id: 'g1' }),
+    worktree('d', { group_id: 'g2' }),
+  ]
+  const worktreesById = new Map(worktrees.map(w => [w.id, w]))
+  const rowStateById = new Map<string, CanvasRowState>([
+    ['a', 'idle'],
+    ['b', 'idle'],
+    ['c', 'running'],
+    ['d', 'running'],
+  ])
+  const find = (activeId: string, direction: -1 | 1) =>
+    findGroupedKeyboardMoveTarget({
+      visibleIds: ['a', 'b', 'c', 'd'],
+      activeId,
+      direction,
+      worktreesById,
+      groups,
+      rowStateById,
+    })
+
+  it('moves next to a neighbour with the same group and state', () => {
+    expect(find('a', 1)).toBe('b')
+    expect(find('b', -1)).toBe('a')
+  })
+
+  it('does not cross a row state or a group', () => {
+    expect(find('b', 1)).toBeNull()
+    expect(find('c', 1)).toBeNull()
+    expect(find('a', -1)).toBeNull()
+  })
+
+  it('returns null for an unknown or hidden active row', () => {
+    expect(find('x', 1)).toBeNull()
+  })
+})
+
+describe('canvasDropFullOrder', () => {
+  // Stale manual order base, a, b, c, d; last activity shows d, c, b, a.
+  const worktrees = [
+    worktree('base', { session_type: 'base', order: 0, created_at: 1 }),
+    worktree('a', { order: 1, created_at: 10 }),
+    worktree('b', { order: 2, created_at: 20 }),
+    worktree('c', { order: 3, created_at: 30 }),
+    worktree('d', { order: 4, created_at: 40 }),
+    worktree('pending', { status: 'pending', order: 5, created_at: 50 }),
+  ]
+  const activity = new Map([
+    ['a', 100],
+    ['b', 200],
+    ['c', 300],
+    ['d', 400],
+  ])
+  const order = (sortMode: 'manual' | 'last_activity', visibleIds: string[]) =>
+    canvasDropFullOrder({
+      worktrees,
+      sortMode,
+      visibleIds,
+      latestActivityByWorktreeId: activity,
+    })
+
+  it('uses the persisted order in manual sort', () => {
+    expect(order('manual', ['base', 'd', 'c', 'b', 'a'])).toEqual([
+      'base',
+      'a',
+      'b',
+      'c',
+      'd',
+    ])
+  })
+
+  it('uses the shown order in other sort modes, same ids as manual', () => {
+    expect(
+      order('last_activity', ['pending', 'base', 'd', 'c', 'b', 'a'])
+    ).toEqual(['base', 'd', 'c', 'b', 'a'])
+  })
+
+  it('keeps the shown order of visible rows and sorts hidden rows', () => {
+    // Search hides c; b shows above d (its matching sessions are newer).
+    expect(order('last_activity', ['base', 'b', 'd', 'a'])).toEqual([
+      'base',
+      'b',
+      'c',
+      'd',
+      'a',
+    ])
+  })
+
+  it('a drop in last-activity sort keeps the other rows in place', () => {
+    const fullOrderedIds = order('last_activity', ['base', 'd', 'c', 'b', 'a'])
+    const result = resolveWorktreeGroupDrop({
+      projectId: 'p1',
+      fullOrderedIds,
+      worktreesById: new Map(worktrees.map(w => [w.id, w])),
+      groups,
+      source: { kind: 'worktree', projectId: 'p1', worktreeId: 'a' },
+      target: { kind: 'row', projectId: 'p1', worktreeId: 'c', edge: 'top' },
+    })
+    expect(result).toEqual({
+      kind: 'reorder',
+      worktreeIds: ['base', 'd', 'a', 'c', 'b'],
+    })
   })
 })
