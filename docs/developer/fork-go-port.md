@@ -45,7 +45,7 @@ Each slice sets its own row to `done`.
 | 26  | groups-canvas — design note + groups on the project canvas                                          | 76750152                          | done    |
 | 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | done    |
 | 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | done    |
-| 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | pending |
+| 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | done    |
 | 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | pending |
 | 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | pending |
 | 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | pending |
