@@ -39,7 +39,7 @@ Each slice sets its own row to `done`.
 | 20 | pool-backend — pool storage, maintainer, status command | b010f28b | done |
 | 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | done |
 | 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | done |
-| 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | pending |
+| 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | done |
 | 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | pending |
 | 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | pending |
 | 26 | groups-canvas — design note + groups on the project canvas | 76750152 | pending |
@@ -156,3 +156,5 @@ on save, so each key must be a typed field (slices 02–03 add them).
   name, but the folder keeps its pool name (folder and worktree name may differ, as after `rename_worktree`).
   The fill-state helper `poolRelease(poolKey)` from slice 20 is renamed `poolClearFill`; `poolRelease` now puts a
   taken entry back.
+- 2026-12-18 slice 23: e2e runs as web access, so group specs must override `get_server_capabilities` with
+  `worktreeGroupsCapabilities` (`e2e/fixtures/invoke-handlers.ts`). `list_projects` is now always a stateful mock.

@@ -335,3 +335,16 @@ func TestFKForkResponseJSONShape(t *testing.T) {
 		t.Fatalf("response = %s", raw)
 	}
 }
+
+func TestFKWorktreeRecordCopiesGroupID(t *testing.T) {
+	project := &projects.Project{ID: "p", DefaultBranch: "main"}
+	source := &projects.Worktree{ID: "a", ProjectID: "p"}
+	if got := fkWorktreeRecord(source, project, "n", "name", "/tmp/n", 1).GroupID; got != nil {
+		t.Fatalf("GroupID = %q, want nil", *got)
+	}
+	source.GroupID = core.Ptr("g1")
+	got := fkWorktreeRecord(source, project, "n", "name", "/tmp/n", 1).GroupID
+	if got == nil || *got != "g1" {
+		t.Fatalf("GroupID = %v, want g1", got)
+	}
+}

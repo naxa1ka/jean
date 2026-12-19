@@ -6,7 +6,8 @@
   "capabilities": {
     "cross_server_worktrees": 1,
     "multiServerTransport": 1,
-    "project_env_files": 1
+    "project_env_files": 1,
+    "worktreeGroups": 1
   },
   "magicPrompts": [
     {
