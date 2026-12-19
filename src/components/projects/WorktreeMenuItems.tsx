@@ -1,4 +1,5 @@
 import {
+  Archive,
   Code,
   FolderOpen,
   GitBranchPlus,
@@ -30,6 +31,7 @@ export function WorktreeMenuItems({
 }: WorktreeMenuItemsProps) {
   const {
     setShowDeleteConfirm,
+    handleArchive,
     isBase,
     canNewWorktreeFromBranch,
     runScripts,
@@ -104,6 +106,10 @@ export function WorktreeMenuItems({
       {!isBase && (
         <>
           <ui.Separator />
+          <ui.Item onClick={handleArchive}>
+            <Archive className="mr-2 h-4 w-4" />
+            Archive Worktree
+          </ui.Item>
           <ui.Item onClick={() => setShowDeleteConfirm(true)}>
             <Trash2 className="mr-2 h-4 w-4 text-destructive" />
             Delete Worktree

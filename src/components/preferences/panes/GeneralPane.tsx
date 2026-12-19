@@ -267,6 +267,7 @@ import {
 } from '@/lib/cli-update'
 import { SettingsSection } from '../SettingsSection'
 import { InlineField } from '../InlineField'
+import { ArchivedWorktreesField } from './ArchivedWorktreesField'
 import { MaxSubagentsInput } from './MaxSubagentsInput'
 import { CliAuthActions } from '../CliAuthActions'
 import {
@@ -3920,6 +3921,40 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
                 }}
               />
             </InlineField>
+
+            <InlineField
+              label="Auto-delete archived worktrees"
+              description="Days before the folder and local branch are deleted. 0 = keep forever."
+            >
+              <Input
+                // Remount when the saved value changes (late load, other clients).
+                key={preferences?.archive_retention_days ?? 7}
+                type="number"
+                min={0}
+                max={3650}
+                defaultValue={preferences?.archive_retention_days ?? 7}
+                aria-label="Days before archived worktrees are deleted"
+                className="h-8 w-24"
+                onBlur={event => {
+                  const saved = preferences?.archive_retention_days ?? 7
+                  const parsed = Number.parseInt(event.target.value, 10)
+                  if (!Number.isFinite(parsed)) {
+                    event.target.value = String(saved)
+                    return
+                  }
+                  const next = Math.min(Math.max(parsed, 0), 3650)
+                  event.target.value = String(next)
+                  if (preferences && next !== saved) {
+                    patchPreferences.mutate({ archive_retention_days: next })
+                  }
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') event.currentTarget.blur()
+                }}
+              />
+            </InlineField>
+
+            <ArchivedWorktreesField />
           </SettingsSection>
 
           <SettingsSection
