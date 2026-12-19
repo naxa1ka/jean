@@ -6,6 +6,7 @@ import {
   useOpenWorktreeInFinder,
   useOpenWorktreeInTerminal,
   useOpenWorktreeInEditor,
+  useProjects,
   useRunScripts,
 } from '@/services/projects'
 import { usePreferences } from '@/services/preferences'
@@ -46,12 +47,16 @@ export function useWorktreeMenuActions({
   const isBase = isBaseSession(worktree)
   const newWorktreeFromBranch = useNewWorktreeFromBranch()
   const canNewWorktreeFromBranch = canCreateWorktreeFromBranch(worktree)
+  const { data: projects } = useProjects()
+  const project = projects?.find(p => p.id === projectId)
+  const planQueueEnabled = Boolean(project?.plan_queue_settings?.enabled)
 
   // Mirrors WorktreeMenuItems: without any item the sidebar menus would
   // open empty (web access base session).
   const hasMenuItems =
     canNewWorktreeFromBranch ||
     runScripts.length > 0 ||
+    planQueueEnabled ||
     canOpenInEditor() ||
     canOpenInTerminal() ||
     canOpenInFinder(worktree.serverId) ||
@@ -78,6 +83,15 @@ export function useWorktreeMenuActions({
     },
     [worktree.id]
   )
+
+  const handleOpenPlanQueue = useCallback(() => {
+    useUIStore.getState().setPlanQueueTarget({
+      id: worktree.id,
+      path: worktree.path,
+      project_id: worktree.project_id,
+      name: worktree.name,
+    })
+  }, [worktree.id, worktree.path, worktree.project_id, worktree.name])
 
   const handleOpenTerminalPanel = useCallback(() => {
     useTerminalStore.getState().addTerminal(worktree.id)
@@ -156,6 +170,7 @@ export function useWorktreeMenuActions({
     canNewWorktreeFromBranch,
     hasMenuItems,
     hasMessages,
+    planQueueEnabled,
     runScripts,
     preferences,
 
@@ -163,6 +178,7 @@ export function useWorktreeMenuActions({
     handleRun,
     handleRunCommand,
     handleNewWorktreeFromBranch,
+    handleOpenPlanQueue,
     handleOpenTerminalPanel,
     handleOpenInFinder,
     handleOpenInTerminal,

@@ -511,3 +511,27 @@ describe('right panel tabs', () => {
     expect(useUIStore.getState().fileBrowserVisible).toBe(false)
   })
 })
+
+describe('setPlanQueueTarget', () => {
+  const target = {
+    id: 'wt-1',
+    path: '/tmp/wt-1',
+    project_id: 'project-1',
+    name: 'wt-1',
+  }
+
+  beforeEach(() => {
+    useUIStore.setState({ planQueueTarget: null })
+  })
+
+  it('keeps the same state object when the target id does not change', () => {
+    useUIStore.getState().setPlanQueueTarget(target)
+    const before = useUIStore.getState()
+
+    useUIStore.getState().setPlanQueueTarget({ ...target })
+    expect(useUIStore.getState()).toBe(before)
+
+    useUIStore.getState().setPlanQueueTarget(null)
+    expect(useUIStore.getState().planQueueTarget).toBeNull()
+  })
+})
