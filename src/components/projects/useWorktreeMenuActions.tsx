@@ -1,7 +1,14 @@
 import { useState, useCallback } from 'react'
-import { isBaseSession, type Worktree } from '@/types/projects'
+import { useQueryClient } from '@tanstack/react-query'
 import {
+  isBaseSession,
+  type Worktree,
+  type WorktreeGroup,
+} from '@/types/projects'
+import {
+  projectsQueryKeys,
   useArchiveWorktree,
+  useMoveWorktreeToGroup,
   useDeleteWorktree,
   useOpenWorktreeInFinder,
   useOpenWorktreeInTerminal,
@@ -15,6 +22,13 @@ import { isSessionBusyForClose } from '@/lib/close-session-toast-action'
 import { useChatStore } from '@/store/chat-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import { useUIStore } from '@/store/ui-store'
+import { useProjectsStore } from '@/store/projects-store'
+import {
+  canGroupWorktree,
+  effectiveGroupId,
+  moveToGroupEndOrder,
+} from '@/lib/worktree-groups'
+import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
 import {
   canOpenInEditor,
   canOpenInFinder,
@@ -24,6 +38,9 @@ import {
   canCreateWorktreeFromBranch,
   useNewWorktreeFromBranch,
 } from './useNewWorktreeFromBranch'
+import { useCreateWorktreeGroupAndRename } from './useCreateWorktreeGroupAndRename'
+
+const NO_GROUPS: readonly WorktreeGroup[] = []
 
 interface UseWorktreeMenuActionsProps {
   worktree: Worktree
@@ -51,12 +68,65 @@ export function useWorktreeMenuActions({
   const project = projects?.find(p => p.id === projectId)
   const planQueueEnabled = Boolean(project?.plan_queue_settings?.enabled)
 
+  // Worktree groups ("Move to group" submenu)
+  const queryClient = useQueryClient()
+  const moveToGroup = useMoveWorktreeToGroup()
+  const createGroupAndRename = useCreateWorktreeGroupAndRename()
+  const groupsSupported = useWorktreeGroupsSupported(
+    project?.serverId ?? worktree.serverId
+  )
+  const groups = project?.worktree_groups ?? NO_GROUPS
+  const canMoveToGroup = groupsSupported && canGroupWorktree(worktree)
+  const currentGroupId = effectiveGroupId(worktree, groups)
+
+  const moveWorktreeToGroup = useCallback(
+    (groupId: string | null, knownGroups: readonly WorktreeGroup[]) => {
+      // Manual order: land at the end of the target group (full order).
+      // Other sort modes: position follows the sort.
+      const sortMode =
+        useProjectsStore.getState().projectCanvasSettings[projectId]
+          ?.worktreeSortMode ?? 'created'
+      let worktreeIds: string[] | undefined
+      if (sortMode === 'manual') {
+        const cached =
+          queryClient.getQueryData<Worktree[]>(
+            projectsQueryKeys.worktrees(projectId)
+          ) ?? []
+        worktreeIds = moveToGroupEndOrder(
+          cached,
+          worktree.id,
+          groupId,
+          knownGroups
+        )
+      }
+      moveToGroup.mutate({
+        projectId,
+        worktreeId: worktree.id,
+        groupId,
+        ...(worktreeIds ? { worktreeIds } : {}),
+        switchToManualSort: false,
+      })
+    },
+    [moveToGroup, projectId, queryClient, worktree.id]
+  )
+
+  const handleMoveToGroup = useCallback(
+    (groupId: string | null) => moveWorktreeToGroup(groupId, groups),
+    [groups, moveWorktreeToGroup]
+  )
+
+  const handleMoveToNewGroup = useCallback(async () => {
+    const group = await createGroupAndRename(projectId)
+    if (group) moveWorktreeToGroup(group.id, [...groups, group])
+  }, [createGroupAndRename, groups, moveWorktreeToGroup, projectId])
+
   // Mirrors WorktreeMenuItems: without any item the sidebar menus would
   // open empty (web access base session).
   const hasMenuItems =
     canNewWorktreeFromBranch ||
     runScripts.length > 0 ||
     planQueueEnabled ||
+    canMoveToGroup ||
     canOpenInEditor() ||
     canOpenInTerminal() ||
     canOpenInFinder(worktree.serverId) ||
@@ -173,12 +243,17 @@ export function useWorktreeMenuActions({
     planQueueEnabled,
     runScripts,
     preferences,
+    groups,
+    canMoveToGroup,
+    currentGroupId,
 
     // Handlers
     handleRun,
     handleRunCommand,
     handleNewWorktreeFromBranch,
     handleOpenPlanQueue,
+    handleMoveToGroup,
+    handleMoveToNewGroup,
     handleOpenTerminalPanel,
     handleOpenInFinder,
     handleOpenInTerminal,

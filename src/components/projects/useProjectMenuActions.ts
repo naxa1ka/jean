@@ -15,6 +15,8 @@ import { usePreferences } from '@/services/preferences'
 import { useProjectsStore } from '@/store/projects-store'
 import { closeLeftSidebarOnMobile, useUIStore } from '@/store/ui-store'
 import { requestImportExistingWorktree } from '@/lib/import-existing-worktree'
+import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
+import { useCreateWorktreeGroupAndRename } from './useCreateWorktreeGroupAndRename'
 
 /** Sidebar project actions, computed once per row for both of its menus. */
 export function useProjectMenuActions(project: Project) {
@@ -27,6 +29,8 @@ export function useProjectMenuActions(project: Project) {
   const openInTerminal = useOpenWorktreeInTerminal()
   const openInEditor = useOpenWorktreeInEditor()
   const queryClient = useQueryClient()
+  const worktreeGroupsSupported = useWorktreeGroupsSupported(project.serverId)
+  const createWorktreeGroup = useCreateWorktreeGroupAndRename()
   const cachedWorktrees = queryClient.getQueryData<Worktree[]>(
     projectsQueryKeys.worktrees(project.id)
   )
@@ -58,6 +62,8 @@ export function useProjectMenuActions(project: Project) {
       setNewWorktreeModalOpen(true)
     },
     handleImportWorktree: () => requestImportExistingWorktree(project.id),
+    worktreeGroupsSupported,
+    handleNewWorktreeGroup: () => void createWorktreeGroup(project.id),
     handleNewBaseSession: () => {
       closeLeftSidebarOnMobile()
       createBaseSession.mutate(project.id)
