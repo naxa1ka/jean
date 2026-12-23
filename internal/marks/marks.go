@@ -15,6 +15,9 @@ type definitionsArgs struct {
 func init() {
 	core.CommandRequired("set_mark_definitions", []string{"definitions"}, setMarkDefinitions)
 	core.CommandRequired("merge_mark_definitions", []string{"definitions"}, mergeMarkDefinitions)
+	core.CommandRequired("count_mark_usage", []string{"name"}, countMarkUsage)
+	core.CommandRequired("rename_mark", []string{"old_name", "new_name"}, renameMark)
+	core.CommandRequired("remove_mark_everywhere", []string{"name"}, removeMarkEverywhere)
 	core.OnStart(func(rt *core.Runtime) {
 		go func() {
 			if err := migrateMarkDefinitions(context.Background(), rt); err != nil {

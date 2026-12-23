@@ -542,6 +542,11 @@
       "worktreeId"
     ]
   },
+  "count_mark_usage": {
+    "args": [
+      "name"
+    ]
+  },
   "create_ai_checkpoint": {
     "args": [
       "runId",
@@ -2602,6 +2607,11 @@
       "sessionId"
     ]
   },
+  "remove_mark_everywhere": {
+    "args": [
+      "name"
+    ]
+  },
   "remove_mcp_server": {
     "args": [
       "backend",
@@ -2687,6 +2697,12 @@
     "args": [
       "folderId",
       "name"
+    ]
+  },
+  "rename_mark": {
+    "args": [
+      "newName",
+      "oldName"
     ]
   },
   "rename_saved_context": {

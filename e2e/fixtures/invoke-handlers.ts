@@ -98,6 +98,9 @@ export const defaultResponses: Record<string, unknown> = {
   save_preferences: null,
   set_mark_definitions: mockPreferences.mark_definitions,
   merge_mark_definitions: mockPreferences.mark_definitions,
+  count_mark_usage: { worktrees: 0, sessions: 0 },
+  rename_mark: { worktrees: 0, sessions: 0 },
+  remove_mark_everywhere: { worktrees: 0, sessions: 0 },
   patch_preferences: null,
 
   // UI State

@@ -5,7 +5,7 @@
   "apiProtocolMin": 1,
   "capabilities": {
     "cross_server_worktrees": 1,
-    "marks": 2,
+    "marks": 3,
     "multiServerTransport": 1,
     "project_env_files": 1,
     "worktreeGroups": 1
