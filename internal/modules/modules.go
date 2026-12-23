@@ -61,6 +61,7 @@ import (
 	_ "github.com/coollabsio/jean/internal/integrations/plane"
 	_ "github.com/coollabsio/jean/internal/integrations/sentry"
 	_ "github.com/coollabsio/jean/internal/jeanmcp"
+	_ "github.com/coollabsio/jean/internal/marks"
 	_ "github.com/coollabsio/jean/internal/mcpserver"
 	_ "github.com/coollabsio/jean/internal/opencodeserver"
 	_ "github.com/coollabsio/jean/internal/opinionated"

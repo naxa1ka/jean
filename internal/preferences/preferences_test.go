@@ -182,6 +182,61 @@ func TestLoadForcesJeanMCPOnAndRewritesFile(t *testing.T) {
 	}
 }
 
+func TestLoadSkipsTheResaveWhileAWriterHoldsTheLock(t *testing.T) {
+	rt := newRuntime(t)
+	path := writePrefsFile(t, rt, map[string]any{"branch_naming_model": "haiku"})
+	onDiskModel := func() string {
+		var onDisk AppPreferences
+		mustDecode(t, readFile(t, path), &onDisk)
+		return onDisk.BranchNamingModel
+	}
+
+	writeMu.Lock()
+	p, err := Load(rt)
+	writeMu.Unlock()
+	if err != nil || p.BranchNamingModel != "sonnet" {
+		t.Fatalf("Load = %q, %v; want the migrated value", p.BranchNamingModel, err)
+	}
+	if got := onDiskModel(); got != "haiku" {
+		t.Fatalf("Load wrote the file while writeMu was held: %q", got)
+	}
+
+	if _, err := Load(rt); err != nil {
+		t.Fatal(err)
+	}
+	if got := onDiskModel(); got != "sonnet" {
+		t.Fatalf("migration was not saved once the lock was free: %q", got)
+	}
+}
+
+func TestLoadResaveKeepsANewerSave(t *testing.T) {
+	rt := newRuntime(t)
+	path := writePrefsFile(t, rt, map[string]any{"branch_naming_model": "haiku"})
+	stale, _, err := readMigrated(rt, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A save lands between Load's read and its resave.
+	writePrefsFile(t, rt, map[string]any{
+		"branch_naming_model": "haiku",
+		"marks_migrated":      true,
+		"mark_definitions":    []map[string]any{{"name": "QA", "color": "#22c55e", "icon": nil, "tracked": false}},
+	})
+
+	got := resaveMigrated(rt, path, stale)
+
+	var onDisk AppPreferences
+	mustDecode(t, readFile(t, path), &onDisk)
+	for name, p := range map[string]AppPreferences{"returned": got, "on disk": onDisk} {
+		if !p.MarksMigrated || len(p.MarkDefinitions) != 1 || p.MarkDefinitions[0].Name != "QA" {
+			t.Errorf("%s: the newer marks were lost: %+v", name, p.MarkDefinitions)
+		}
+		if p.BranchNamingModel != "sonnet" {
+			t.Errorf("%s: migration missing: %q", name, p.BranchNamingModel)
+		}
+	}
+}
+
 func TestLoadMigratesRetiredModelsAndModes(t *testing.T) {
 	rt := newRuntime(t)
 	writePrefsFile(t, rt, map[string]any{
@@ -655,8 +710,65 @@ func TestSaveKeepsServerManagedMarkKeys(t *testing.T) {
 	}
 	mustDispatch(t, rt, "save_preferences", map[string]any{"preferences": map[string]any{"theme": "dark"}})
 	check("save_preferences")
-	mustDispatch(t, rt, "patch_preferences", map[string]any{"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false}})
+	mustDispatch(t, rt, "patch_preferences", map[string]any{"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false, "theme": "light"}})
 	check("patch_preferences")
+	if p, _ := Load(rt); p.Theme != "light" {
+		t.Fatalf("patch_preferences lost the theme: %q", p.Theme)
+	}
+	var env ServerPreferencesEnvelope
+	mustDecode(t, mustDispatch(t, rt, "get_server_preferences", nil), &env)
+	mustDispatch(t, rt, "update_server_preferences", map[string]any{
+		"patch": map[string]any{"mark_definitions": []any{}, "marks_migrated": false}, "expectedRevision": env.Revision,
+	})
+	check("update_server_preferences")
+}
+
+func TestMutateSerializesWritesAndWritesNothingOnError(t *testing.T) {
+	rt := newRuntime(t)
+	var wg sync.WaitGroup
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				if _, err := Mutate(context.Background(), rt, func(p *AppPreferences) error {
+					p.KnownMCPServers = append(p.KnownMCPServers, "s")
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	p, err := Load(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.KnownMCPServers) != 30 {
+		t.Fatalf("lost writes: %d of 30", len(p.KnownMCPServers))
+	}
+	path, _ := preferencesPath(rt)
+	before := readFile(t, path)
+	if _, err := Mutate(context.Background(), rt, func(p *AppPreferences) error {
+		p.Theme = "light"
+		return errors.New("stop")
+	}); err == nil || err.Error() != "stop" {
+		t.Fatalf("Mutate error = %v", err)
+	}
+	if string(readFile(t, path)) != string(before) {
+		t.Fatal("Mutate wrote after an error")
+	}
+	// Mutate may change the server-managed keys.
+	if _, err := Mutate(context.Background(), rt, func(p *AppPreferences) error {
+		p.MarksMigrated = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := Load(rt); !p.MarksMigrated {
+		t.Fatal("Mutate did not keep marks_migrated")
+	}
 }
 
 func TestCloseConfirmModifierIsClientOnly(t *testing.T) {

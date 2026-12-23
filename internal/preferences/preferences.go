@@ -128,16 +128,43 @@ func Load(rt *core.Runtime) (AppPreferences, error) {
 	if err != nil {
 		return AppPreferences{}, err
 	}
+	p, needsResave, err := readMigrated(rt, path)
+	if err != nil || !needsResave {
+		return p, err
+	}
+	return resaveMigrated(rt, path, p), nil
+}
+
+// resaveMigrated writes the migrated preferences under writeMu. Load must not
+// wait for writeMu (see writeMu), so it skips the write when the lock is
+// busy: the writer that holds it (often Load's caller) saves the migrated
+// values, or the next Load does. Under the lock it reads the file again, so
+// it never writes over a newer save (marks of the startup migration, for one).
+func resaveMigrated(rt *core.Runtime, path string, p AppPreferences) AppPreferences {
+	if !writeMu.TryLock() {
+		return p
+	}
+	defer writeMu.Unlock()
+	fresh, needsResave, err := readMigrated(rt, path)
+	if err != nil {
+		return p
+	}
+	if needsResave {
+		_ = writePreferencesFile(path, fresh)
+	}
+	return fresh
+}
+
+// readMigrated reads preferences.json and applies every migration. It
+// reports whether a migration changed something that the file should keep.
+func readMigrated(rt *core.Runtime, path string) (AppPreferences, bool, error) {
 	p, raw, found, err := readPreferencesFile(path)
 	if err != nil {
-		return AppPreferences{}, err
+		return AppPreferences{}, false, err
 	}
 	if !found {
 		p = Default()
-		if autoSelectSystemCLISources(rt, &p, nil) {
-			_ = writePreferencesFile(path, p)
-		}
-		return p, nil
+		return p, autoSelectSystemCLISources(rt, &p, nil), nil
 	}
 
 	needsResave := p.MagicPrompts.migrateDefaults()
@@ -169,11 +196,7 @@ func Load(rt *core.Runtime) (AppPreferences, error) {
 		needsResave = true
 	}
 	needsResave = loadCLIProfileSettings(&p) || needsResave
-
-	if needsResave {
-		_ = writePreferencesFile(path, p)
-	}
-	return p, nil
+	return p, needsResave, nil
 }
 
 // Read loads preferences for other modules. It applies the in-memory
@@ -319,8 +342,53 @@ func validateTheme(theme string) error {
 	return errors.New("Invalid theme: must be 'light', 'dark', or 'system'")
 }
 
-// Save backs the save_preferences command.
+// writeMu serializes every preferences write (Save, Patch, Mutate,
+// UpdateServerPreferences). Load and Read stay lock-free: a projects-lock
+// holder may call Load while a writer holds writeMu and the Sentry before-save
+// hook takes the projects lock.
+var writeMu sync.Mutex
+
+// serverManagedPreferenceKeys change only through Mutate (mark commands and
+// the mark migration). Client saves and patches never overwrite them.
+var serverManagedPreferenceKeys = map[string]bool{"mark_definitions": true, "marks_migrated": true}
+
+// Save backs the save_preferences command. The server-managed keys keep their
+// stored values: a stale or older client must not reset them.
 func Save(ctx context.Context, rt *core.Runtime, p AppPreferences) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	var old *AppPreferences
+	if stored, err := Load(rt); err == nil {
+		old = &stored
+		p.MarkDefinitions = stored.MarkDefinitions
+		p.MarksMigrated = stored.MarksMigrated
+	}
+	return saveLocked(ctx, rt, p, old)
+}
+
+// Mutate is the only way server code changes preferences on disk: it loads
+// the stored preferences, lets fn change a copy and saves it, all under
+// writeMu. When fn returns an error nothing is written.
+func Mutate(ctx context.Context, rt *core.Runtime, fn func(*AppPreferences) error) (AppPreferences, error) {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	current, err := Load(rt)
+	if err != nil {
+		return AppPreferences{}, err
+	}
+	next := current
+	if err := fn(&next); err != nil {
+		return AppPreferences{}, err
+	}
+	if err := saveLocked(ctx, rt, next, &current); err != nil {
+		return AppPreferences{}, err
+	}
+	return next, nil
+}
+
+// saveLocked validates and writes p and runs the save hooks. old is the stored
+// preferences, or nil when they cannot be loaded. The caller holds writeMu.
+func saveLocked(ctx context.Context, rt *core.Runtime, p AppPreferences, old *AppPreferences) error {
 	if err := validateTheme(p.Theme); err != nil {
 		return err
 	}
@@ -330,16 +398,6 @@ func Save(ctx context.Context, rt *core.Runtime, p AppPreferences) error {
 	}
 	p.BrowserDefaultHost = host
 
-	var old *AppPreferences
-	if stored, err := Load(rt); err == nil {
-		old = &stored
-	}
-	// Server-managed: only the mark commands (slice 30) change these. A stale
-	// or older client must not reset them.
-	if old != nil {
-		p.MarkDefinitions = old.MarkDefinitions
-		p.MarksMigrated = old.MarksMigrated
-	}
 	hooksMu.RLock()
 	before, after := beforeSave, afterSave
 	hooksMu.RUnlock()
@@ -392,6 +450,8 @@ func generateToken() string {
 // Patch backs the patch_preferences command: load from disk, merge the patch on top,
 // save. patch keys replace whole top-level fields.
 func Patch(ctx context.Context, rt *core.Runtime, patch json.RawMessage) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	current, err := Load(rt)
 	if err != nil {
 		return err
@@ -400,7 +460,7 @@ func Patch(ctx context.Context, rt *core.Runtime, patch json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	return Save(ctx, rt, merged)
+	return saveLocked(ctx, rt, merged, &current)
 }
 
 // renamedPreferenceKeys maps old keys (the fieldSpec aliases) to current keys. A
@@ -425,6 +485,9 @@ func mergePreferencesPatch(current AppPreferences, patch json.RawMessage) (AppPr
 		for key, value := range patchObj {
 			if renamed, ok := renamedPreferenceKeys[key]; ok {
 				key = renamed
+			}
+			if serverManagedPreferenceKeys[key] {
+				continue
 			}
 			base[key] = value
 		}
