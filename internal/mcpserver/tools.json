@@ -1287,5 +1287,111 @@
    ],
    "additionalProperties": false
   }
+ },
+ {
+  "name": "get_plan_queue",
+  "description": "Read the plan queue of a worktree: enabled flag of the project, pending, running, done, failed and skipped plans, pause and blocker state.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "worktreeId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "worktreeId"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "plan_queue_add",
+  "description": "Add one slice plan (markdown) to the plan queue of a worktree. One slice = one PR with one goal. The slice runs unattended in a new full-access session with no history, so the content must be a cold-start plan (repo paths, files to read, branch and base, exact verification commands, a 'Done when' list, a stop rule). Call once per slice, in run order. Returns the queued file name. Ask the user before you add slices.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "worktreeId": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string",
+     "description": "Plan name, for example fix-login.md. The queue adds a NNN- prefix."
+    },
+    "content": {
+     "type": "string",
+     "description": "Markdown content of the slice plan. Limit 1 MB."
+    }
+   },
+   "required": [
+    "worktreeId",
+    "name",
+    "content"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "plan_queue_action",
+  "description": "Change the plan queue of a worktree: pause or resume the queue, retry a failed plan, skip or unskip a pending plan, remove a plan, or clear blocker markers. `name` is the queued file name from `get_plan_queue` or `plan_queue_add` (for example `003-fix-login.md`); it is necessary for retry, skip, unskip and remove. Do not resume a paused queue or clear blocker markers unless the user asked.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "worktreeId": {
+     "type": "string"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "pause",
+      "resume",
+      "retry",
+      "skip",
+      "unskip",
+      "remove",
+      "clear_blocked"
+     ]
+    },
+    "name": {
+     "type": "string",
+     "description": "Queued file name, for example 003-fix-login.md. Required for retry, skip, unskip and remove."
+    }
+   },
+   "required": [
+    "worktreeId",
+    "action"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "set_plan_queue_enabled",
+  "description": "Turn the plan queue runner on or off for a project. When on, Jean starts each pending plan in an unattended full-access session. Ask the user before you turn it on. Optional fixFindings makes a separate session triage the findings of each plan and apply one fix round.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "projectId": {
+     "type": "string"
+    },
+    "enabled": {
+     "type": "boolean"
+    },
+    "fixFindings": {
+     "type": "boolean",
+     "description": "Review and fix reported findings after each plan. Omit to keep."
+    },
+    "defaultModel": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Model for plans with no model pin. Omit to keep; an empty string or null clears it."
+    }
+   },
+   "required": [
+    "projectId",
+    "enabled"
+   ],
+   "additionalProperties": false
+  }
  }
 ]

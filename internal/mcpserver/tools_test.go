@@ -46,6 +46,9 @@ func TestUnknownIdsAreRejectedBeforeDispatch(t *testing.T) {
 		"cancel_session_run":    `{"sessionId":"nope"}`,
 		"link_session_issue":    `{"sessionId":"nope","issueNumber":1}`,
 		"move_session":          `{"sessionId":"nope","targetWorktreeId":"wt-1"}`,
+		"get_plan_queue":        `{"worktreeId":"nope"}`,
+		"plan_queue_add":        `{"worktreeId":"nope","name":"a.md","content":"# A"}`,
+		"plan_queue_action":     `{"worktreeId":"nope","action":"pause"}`,
 	}
 	for name, a := range cases {
 		terr := f.mustFail(t, "anon", name, a)
