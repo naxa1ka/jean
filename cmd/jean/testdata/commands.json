@@ -3672,6 +3672,7 @@
       "fixedFindings",
       "hiddenTableChecklists",
       "isReviewing",
+      "labels",
       "pendingCodexCommandApprovalRequests",
       "pendingCodexDynamicToolCallRequests",
       "pendingCodexMcpElicitationRequests",

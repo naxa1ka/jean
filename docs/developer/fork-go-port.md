@@ -44,7 +44,7 @@ Each slice sets its own row to `done`.
 | 25  | groups-sidebar-drag — drag between groups, reorder groups                                           | 33a08a16                          | done    |
 | 26  | groups-canvas — design note + groups on the project canvas                                          | 76750152                          | done    |
 | 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | done    |
-| 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | pending |
+| 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | done    |
 | 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | pending |
 | 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | pending |
 | 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | pending |
@@ -175,3 +175,8 @@ on save, so each key must be a typed field (slices 02–03 add them).
   On an "All servers" canvas with copies on several servers user groups do not show (the sidebar still shows them);
   choose "This server" to see them. The header status comes from the member rows' states (same signal as each row),
   not from a second chat-store subscription with `getWorktreeGroupActivity`.
+- 2026-12-18 28: the legacy `label` arg of `update_session_state` is validated like `labels` (hex color,
+  1–64 chars); `TestUpdateSessionStateNullRules` now uses `#ef4444`. Session mark `added_at` is in
+  milliseconds (upstream timestamps are seconds). The methods goldens also changed in
+  `session_index_entry.label_names`: it is built from the wire session's `labels`, so a legacy-only label
+  now shows in it.

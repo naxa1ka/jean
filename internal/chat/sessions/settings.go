@@ -8,6 +8,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
@@ -22,6 +23,8 @@ import (
 // UpdateSessionStateArgs are update_session_state's arguments. A nil field
 // is not changed. Most fields read null as absent, so null leaves them
 // unchanged too; only StatusOverride and Label tell null (clear) from absent.
+// Labels replaces the whole mark list and wins over Label and ClearLabel,
+// which change only the first mark.
 type UpdateSessionStateArgs struct {
 	WorktreeID   string `json:"worktreeId"`
 	WorktreePath string `json:"worktreePath"`
@@ -46,6 +49,7 @@ type UpdateSessionStateArgs struct {
 	PlanFilePath                        *string                              `json:"planFilePath"`
 	PendingPlanMessageID                *string                              `json:"pendingPlanMessageId"`
 	ClearLabel                          *bool                                `json:"clearLabel"`
+	Labels                              *[]model.LabelData                   `json:"labels"`
 	ReviewResults                       *model.Value                         `json:"reviewResults"`
 	EnabledMCPServers                   *[]string                            `json:"enabledMcpServers"`
 	SelectedExecutionMode               *string                              `json:"selectedExecutionMode"`
@@ -195,11 +199,18 @@ func UpdateSessionState(rt *core.Runtime, a UpdateSessionStateArgs) error {
 		if a.PendingPlanMessageID != nil {
 			s.PendingPlanMessageID = a.PendingPlanMessageID
 		}
-		if a.Label.Set {
-			s.Label = clonePtr(a.Label.Value)
-		}
-		if a.ClearLabel != nil && *a.ClearLabel {
+		clearLabel := a.ClearLabel != nil && *a.ClearLabel
+		if a.Labels != nil || a.Label.Set || clearLabel {
+			next, err := model.ApplySessionLabelUpdate(s.Labels, a.Labels, a.Label.Set, a.Label.Value, clearLabel, uint64(time.Now().UnixMilli()))
+			if err != nil {
+				return err
+			}
+			s.Labels = next
 			s.Label = nil
+			if len(next) > 0 {
+				first := next[0]
+				s.Label = &first
+			}
 		}
 		setIf(&s.ReviewResults, a.ReviewResults)
 		if a.EnabledMCPServers != nil {

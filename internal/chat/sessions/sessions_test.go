@@ -291,7 +291,7 @@ func TestUpdateSessionStateNullRules(t *testing.T) {
 	h.takeEvents()
 
 	h.mustCall("update_session_state", wt(merge(id, map[string]any{
-		"label":                  map[string]any{"name": "Bug", "color": "red"},
+		"label":                  map[string]any{"name": "Bug", "color": "#ef4444"},
 		"planFilePath":           "/plan.md",
 		"isReviewing":            true,
 		"selectedPermissionMode": "auto",
@@ -335,6 +335,56 @@ func TestUpdateSessionStateNullRules(t *testing.T) {
 	}
 	// A session that is gone is skipped without error.
 	h.mustCall("update_session_state", wt(map[string]any{"sessionId": "gone", "isReviewing": true}), nil)
+}
+
+func TestUpdateSessionStateLabels(t *testing.T) {
+	h := newHarness(t)
+	var created model.Session
+	h.mustCall("create_session", wt(nil), &created)
+	id := map[string]any{"sessionId": created.ID}
+	names := func(labels []model.LabelData) []string {
+		out := []string{}
+		for _, l := range labels {
+			out = append(out, l.Name)
+		}
+		return out
+	}
+
+	h.mustCall("update_session_state", wt(merge(id, map[string]any{
+		"labels": []map[string]any{{"name": "A", "color": "#22c55e"}, {"name": "B", "color": "#ef4444"}},
+	})), nil)
+	var got model.Session
+	h.mustCall("get_session", wt(id), &got)
+	if !slices.Equal(names(got.Labels), []string{"A", "B"}) || got.Label == nil || got.Label.Name != "A" ||
+		got.Labels[0].AddedAt == nil || got.Labels[1].AddedAt == nil {
+		t.Fatalf("after labels: %+v label %+v", got.Labels, got.Label)
+	}
+	addedB := *got.Labels[1].AddedAt
+
+	h.mustCall("update_session_state", wt(merge(id, map[string]any{"label": map[string]any{"name": "C", "color": "#000"}})), nil)
+	h.mustCall("get_session", wt(id), &got)
+	if !slices.Equal(names(got.Labels), []string{"C", "B"}) || got.Labels[1].AddedAt == nil || *got.Labels[1].AddedAt != addedB {
+		t.Fatalf("after legacy label: %+v", got.Labels)
+	}
+
+	h.mustCall("update_session_state", wt(merge(id, map[string]any{"clearLabel": true})), nil)
+	h.mustCall("get_session", wt(id), &got)
+	if !slices.Equal(names(got.Labels), []string{"B"}) || got.Label == nil || got.Label.Name != "B" {
+		t.Fatalf("after clearLabel: %+v label %+v", got.Labels, got.Label)
+	}
+
+	h.mustCall("update_session_state", wt(merge(id, map[string]any{"labels": []any{}})), nil)
+	h.mustCall("get_session", wt(id), &got)
+	if len(got.Labels) != 0 || got.Label != nil {
+		t.Fatalf("after empty labels: %+v label %+v", got.Labels, got.Label)
+	}
+
+	err := h.call("update_session_state", wt(merge(id, map[string]any{
+		"labels": []map[string]any{{"name": "A", "color": "red"}},
+	})), nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "Mark color must be") {
+		t.Fatalf("bad color: %v", err)
+	}
 }
 
 func TestSummaryAndStatusShapes(t *testing.T) {
