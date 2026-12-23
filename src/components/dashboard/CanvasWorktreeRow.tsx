@@ -46,6 +46,11 @@ import { pushNeedsRemotePicker, useRemotePicker } from '@/hooks/useRemotePicker'
 import { getLabelTextColor } from '@/lib/label-colors'
 import { getWorktreeLabels } from '@/lib/worktree-labels'
 import {
+  NO_MARK_DEFINITIONS,
+  resolveMark,
+  type ResolvedMark,
+} from '@/lib/marks'
+import {
   openWorktreePr,
   useGitHubItemPanelStore,
   type GitHubItemRef,
@@ -60,7 +65,7 @@ import {
 import { MoveToGroupMenuItems } from '@/components/projects/MoveToGroupMenuItems'
 import { contextMenuPrimitives } from '@/components/projects/menu-primitives'
 import { canGroupWorktree, effectiveGroupId } from '@/lib/worktree-groups'
-import type { LabelData } from '@/types/chat'
+import type { MarkDefinition } from '@/types/preferences'
 import type { DiffRequest } from '@/types/git-diff'
 import type { CheckStatus, PrDisplayStatus } from '@/types/pr-status'
 import {
@@ -177,6 +182,7 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   serverProject,
   openPRs,
   cards,
+  markDefinitions = NO_MARK_DEFINITIONS,
   deletedSessionActivityAt = 0,
   compact = false,
   planQueue,
@@ -199,6 +205,8 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   serverProject?: Project
   openPRs?: { number: number; headRefName: string }[]
   cards?: SessionCardData[]
+  /** Mark list of the worktree's server; the definition wins for color and icon. */
+  markDefinitions?: readonly MarkDefinition[]
   /** Latest activity of deleted sessions; keeps the row age after a delete */
   deletedSessionActivityAt?: number
   /** Mobile layout: taller rows, label dots, no branch or chips. */
@@ -333,16 +341,17 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   const uniqueSessionLabels = useMemo(() => {
     if (!cards) return []
     const seen = new Set<string>()
-    const result: LabelData[] = []
+    const result: ResolvedMark[] = []
     for (const card of cards) {
       for (const label of card.labels) {
-        if (seen.has(label.name)) continue
-        seen.add(label.name)
-        result.push(label)
+        const mark = resolveMark(label, markDefinitions)
+        if (seen.has(mark.name)) continue
+        seen.add(mark.name)
+        result.push(mark)
       }
     }
     return result
-  }, [cards])
+  }, [cards, markDefinitions])
 
   const latestActivityAt = Math.max(
     sessionMetrics?.latestActivityAt ?? 0,
@@ -366,7 +375,12 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   ]
     .filter(Boolean)
     .join(' ')
-  const labels = [...getWorktreeLabels(worktree), ...uniqueSessionLabels]
+  const labels = [
+    ...getWorktreeLabels(worktree).map(label =>
+      resolveMark(label, markDefinitions)
+    ),
+    ...uniqueSessionLabels,
+  ]
   const waitingCount = sessionMetrics?.waitingCount ?? 0
   const runningCount = sessionMetrics?.runningCount ?? 0
   const isStale =
@@ -465,15 +479,21 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
           <span
             className="flex shrink-0 items-center gap-1"
             role="img"
-            aria-label={`Labels: ${labels.map(l => l.name).join(', ')}`}
+            aria-label={`Marks: ${labels.map(l => l.name).join(', ')}`}
           >
-            {labels.map(label => (
-              <span
-                key={label.name}
-                className="size-2 rounded-full"
-                style={{ backgroundColor: label.color }}
-              />
-            ))}
+            {labels.map(label =>
+              label.icon ? (
+                <span key={label.name} className="text-2xs leading-none">
+                  {label.icon}
+                </span>
+              ) : (
+                <span
+                  key={label.name}
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: label.color }}
+                />
+              )
+            )}
           </span>
         ) : (
           <span className="hidden shrink-0 items-center gap-1 sm:flex">
@@ -486,6 +506,7 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
                   color: getLabelTextColor(label.color),
                 }}
               >
+                {label.icon && <span className="mr-1">{label.icon}</span>}
                 {label.name}
               </span>
             ))}
@@ -677,7 +698,7 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
         {onSetLabels && (
           <ContextMenuItem onSelect={handleSetLabels}>
             <Tag className="mr-2 h-4 w-4" />
-            Set labels
+            Marks…
           </ContextMenuItem>
         )}
         {showMoveToGroup && (

@@ -48,7 +48,7 @@ Each slice sets its own row to `done`.
 | 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | done    |
 | 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | done    |
 | 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | done    |
-| 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | pending |
+| 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | done    |
 | 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | pending |
 | 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | pending |
 | 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | pending |
@@ -185,3 +185,5 @@ on save, so each key must be a typed field (slices 02–03 add them).
 - 2026-12-18 30: the migration does not seed the mark list: slice 03 already makes
   `DefaultMarkDefinitions()` the default for a missing `mark_definitions` key (goldens unchanged). A
   stored empty list stays empty, as in the fork.
+- 2026-12-18 31b: the canvas reads one mark list per server (`useMarkDefinitionsByServer`); the fork read
+  only `project.serverId`.
