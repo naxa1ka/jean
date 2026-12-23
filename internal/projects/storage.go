@@ -21,7 +21,7 @@ import (
 )
 
 // projectsMu serializes reads and writes of projects.json within the process.
-// It does not cover a caller's load-modify-save sequence.
+// UpdateProjectsData covers a load-modify-save sequence.
 var projectsMu sync.Mutex
 
 const projectsBackupCount = 3
@@ -158,6 +158,33 @@ func LoadProjectsData(rt *core.Runtime) (*ProjectsData, error) {
 func SaveProjectsData(rt *core.Runtime, data *ProjectsData) error {
 	projectsMu.Lock()
 	defer projectsMu.Unlock()
+	path, err := ProjectsPath(rt)
+	if err != nil {
+		return err
+	}
+	return saveProjectsDataFile(path, data)
+}
+
+// ErrNoChanges, returned by an UpdateProjectsData callback, skips the save.
+var ErrNoChanges = errors.New("no changes")
+
+// UpdateProjectsData loads projects.json, runs fn, and saves, all under
+// projectsMu. When fn returns an error nothing is written; ErrNoChanges
+// gives nil. fn must not call LoadProjectsData, SaveProjectsData,
+// UpdateProjectsData or rt.Emit (sinks may load projects): emit after it returns.
+func UpdateProjectsData(rt *core.Runtime, fn func(*ProjectsData) error) error {
+	projectsMu.Lock()
+	defer projectsMu.Unlock()
+	data, err := loadProjectsDataLocked(rt)
+	if err != nil {
+		return err
+	}
+	if err := fn(data); err != nil {
+		if errors.Is(err, ErrNoChanges) {
+			return nil
+		}
+		return err
+	}
 	path, err := ProjectsPath(rt)
 	if err != nil {
 		return err

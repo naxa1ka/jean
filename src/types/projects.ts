@@ -2,6 +2,34 @@ import type { LabelData, Session } from '@/types/chat'
 import type { AdvisoryContext, SecurityAlertContext } from '@/types/github'
 import type { MagicCodeReviewConfig, MagicCommand } from '@/types/preferences'
 
+/** Per-project plan queue settings (fork `plan_queue_settings`). */
+export interface ProjectPlanQueueSettings {
+  /** The runner starts plans for this project only when true. Default false. */
+  enabled: boolean
+  /** Model for plans with no `<!-- model: <id> -->` pin. null = Jean's default. */
+  default_model?: string | null
+  /** After a plan, triage its reported findings and apply one fix round. Default false. */
+  fix_findings?: boolean
+}
+
+/** Per-project pool of ready worktrees. `1 <= min_idle <= max_idle <= 10`. */
+export interface ProjectWorktreePoolSettings {
+  /** The maintainer keeps idle worktrees only when true. Default false. */
+  enabled: boolean
+  /** Refill starts when fewer idle worktrees are ready. Default 1. */
+  min_idle: number
+  /** Refill fills up to this count; extra idle worktrees are removed. Default 2. */
+  max_idle: number
+}
+
+/** A named, user-made group of worktrees inside one project. */
+export interface WorktreeGroup {
+  id: string
+  name: string
+  /** Display order among the project's groups (lower = higher) */
+  order: number
+}
+
 /**
  * Per-project magic overrides (projects.json `magic`, local machine only).
  * Map keys are the json keys of the matching global `magic_*` struct; an
@@ -169,6 +197,8 @@ export interface Project {
   order: number
   /** Parent folder ID (undefined = root level) */
   parent_id?: string
+  /** User-made worktree groups of this project */
+  worktree_groups?: WorktreeGroup[]
   /** True if this is a folder (not a real project) */
   is_folder?: boolean
   /** Path to custom avatar image (relative to app data dir, e.g., "avatars/abc123.png") */
@@ -207,6 +237,10 @@ export interface Project {
   linked_project_ids?: string[]
   /** Per-project automated issue fixing settings */
   auto_fix_settings?: ProjectAutoFixSettings | null
+  /** Per-project plan queue settings */
+  plan_queue_settings?: ProjectPlanQueueSettings | null
+  /** Per-project pool of ready worktrees */
+  worktree_pool_settings?: ProjectWorktreePoolSettings | null
   /** Number of active worktrees, included in the lightweight project list response */
   worktree_count?: number
   /** Whether an active base-branch session exists */
@@ -381,6 +415,8 @@ export interface Worktree {
   order: number
   /** Origin/category for this worktree */
   origin?: WorktreeOrigin
+  /** ID of the project worktree group this worktree is in */
+  group_id?: string | null
   /** Unix timestamp when the worktree was deleted (undefined = live) */
   archived_at?: number
   /** Unix timestamp when worktree was last opened/viewed by the user */
