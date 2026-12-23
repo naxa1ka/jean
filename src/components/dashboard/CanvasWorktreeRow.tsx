@@ -45,11 +45,7 @@ import { useHoverIntent } from '@/hooks/useHoverIntent'
 import { pushNeedsRemotePicker, useRemotePicker } from '@/hooks/useRemotePicker'
 import { getLabelTextColor } from '@/lib/label-colors'
 import { getWorktreeLabels } from '@/lib/worktree-labels'
-import {
-  NO_MARK_DEFINITIONS,
-  resolveMark,
-  type ResolvedMark,
-} from '@/lib/marks'
+import { NO_MARK_DEFINITIONS, resolveMark } from '@/lib/marks'
 import {
   openWorktreePr,
   useGitHubItemPanelStore,
@@ -75,6 +71,7 @@ import {
 } from './worktree-row-status'
 import { getCanvasRowAttention } from './canvas-row-state'
 import { getCanvasDiffRequest } from './canvas-diff-request'
+import { WorktreeMarkedSessionsBadge } from './WorktreeMarkedSessionsBadge'
 import { PlanQueueMenuItem } from '@/components/plan-queue/PlanQueueProgress'
 import { planQueueCanToggle } from '@/components/plan-queue/plan-queue-utils'
 import type { PlanQueueSummary } from '@/types/plan-queue'
@@ -338,21 +335,6 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
     [cards]
   )
 
-  const uniqueSessionLabels = useMemo(() => {
-    if (!cards) return []
-    const seen = new Set<string>()
-    const result: ResolvedMark[] = []
-    for (const card of cards) {
-      for (const label of card.labels) {
-        const mark = resolveMark(label, markDefinitions)
-        if (seen.has(mark.name)) continue
-        seen.add(mark.name)
-        result.push(mark)
-      }
-    }
-    return result
-  }, [cards, markDefinitions])
-
   const latestActivityAt = Math.max(
     sessionMetrics?.latestActivityAt ?? 0,
     deletedSessionActivityAt
@@ -375,12 +357,10 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
   ]
     .filter(Boolean)
     .join(' ')
-  const labels = [
-    ...getWorktreeLabels(worktree).map(label =>
-      resolveMark(label, markDefinitions)
-    ),
-    ...uniqueSessionLabels,
-  ]
+  // Session marks show in the marked-sessions badge, not as chips.
+  const labels = getWorktreeLabels(worktree).map(label =>
+    resolveMark(label, markDefinitions)
+  )
   const waitingCount = sessionMetrics?.waitingCount ?? 0
   const runningCount = sessionMetrics?.runningCount ?? 0
   const isStale =
@@ -523,6 +503,13 @@ export const CanvasWorktreeRow = memo(function CanvasWorktreeRow({
             )}
           </span>
         ))}
+      <WorktreeMarkedSessionsBadge
+        worktreeId={worktree.id}
+        worktreePath={worktree.path}
+        cards={cards}
+        definitions={markDefinitions}
+        compact={compact}
+      />
       <span className="flex-1" />
       {/* With several servers listed, each row names its server. */}
       {serverProject && (

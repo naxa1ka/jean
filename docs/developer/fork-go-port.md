@@ -52,7 +52,7 @@ Each slice sets its own row to `done`.
 | 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | done    |
 | 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | done    |
 | 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | done    |
-| 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | pending |
+| 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | done    |
 | 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | pending |
 | 37  | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps                | —                                 | pending |
 
