@@ -73,6 +73,11 @@
       "sessionId"
     ]
   },
+  "archive_worktree": {
+    "args": [
+      "worktreeId"
+    ]
+  },
   "attach_loaded_context_to_session": {
     "args": [
       "alertNumber",
@@ -1676,6 +1681,9 @@
   },
   "list_antigravity_models": {
     "args": null
+  },
+  "list_archived_worktrees": {
+    "args": []
   },
   "list_attached_saved_contexts": {
     "args": [
@@ -3452,6 +3460,11 @@
       "keyType",
       "port",
       "publicKey"
+    ]
+  },
+  "unarchive_worktree": {
+    "args": [
+      "worktreeId"
     ]
   },
   "uninstall_antigravity_cli": {
