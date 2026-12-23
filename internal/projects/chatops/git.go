@@ -97,6 +97,46 @@ func branchExists(repoPath, branch string) bool {
 	return gitSucceeds(repoPath, "rev-parse", "--verify", "refs/heads/"+branch)
 }
 
+// resetHard runs `git reset --hard <target>` in the worktree.
+func resetHard(worktreePath, target string) error {
+	r, err := runGit(worktreePath, "reset", "--hard", target)
+	if err != nil {
+		return fmt.Errorf("Failed to run git reset: %v", err)
+	}
+	if !r.ok {
+		return fmt.Errorf("Git reset to %s failed: %s", target, strings.TrimSpace(r.stderr))
+	}
+	return nil
+}
+
+// renameCurrentBranch renames the checked-out branch of the worktree to
+// newName, or to newName with a random suffix when that branch exists. It
+// returns the final name.
+func renameCurrentBranch(worktreePath, newName string) (string, error) {
+	head, err := runGit(worktreePath, "symbolic-ref", "--short", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("Failed to check HEAD state: %v", err)
+	}
+	if !head.ok {
+		return "", errors.New("Cannot rename branch: HEAD is detached")
+	}
+	if strings.TrimSpace(head.stdout) == newName {
+		return newName, nil
+	}
+	finalName := newName
+	if branchExists(worktreePath, newName) {
+		finalName = cwUniqueSuffixName(newName, worktreePath, "", nil)
+	}
+	r, err := runGit(worktreePath, "branch", "-m", finalName)
+	if err != nil {
+		return "", fmt.Errorf("Failed to rename branch: %v", err)
+	}
+	if !r.ok {
+		return "", fmt.Errorf("Git branch rename failed: %s", strings.TrimSpace(r.stderr))
+	}
+	return finalName, nil
+}
+
 // remoteBranchExists checks refs/remotes/origin/<branch>.
 func remoteBranchExists(repoPath, branch string) bool {
 	return gitSucceeds(repoPath, "rev-parse", "--verify", "refs/remotes/origin/"+branch)
