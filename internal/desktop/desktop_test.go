@@ -19,6 +19,7 @@ import (
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/jeanmcp"
 	"github.com/coollabsio/jean/internal/platform"
+	"github.com/coollabsio/jean/internal/serverupdate"
 )
 
 // fakeShell records what the commands asked MyGo to do.
@@ -299,6 +300,9 @@ func releaseBuild(t *testing.T) {
 	prev := jeanmcp.BuildMode
 	jeanmcp.BuildMode = "prod"
 	t.Cleanup(func() { jeanmcp.BuildMode = prev })
+	prevSelf := serverupdate.SelfUpdate
+	serverupdate.SelfUpdate = true
+	t.Cleanup(func() { serverupdate.SelfUpdate = prevSelf })
 }
 
 func TestUpdaterCheckAndInstallEmitsProgress(t *testing.T) {
@@ -335,6 +339,23 @@ func TestUpdaterIgnoresUpdatesInDevBuilds(t *testing.T) {
 	}
 	if _, err := invoke(t, rt, true, "updater_install", nil); err == nil || fake.installed {
 		t.Errorf("dev build installed an update: %v", err)
+	}
+}
+
+// A fork build (serverupdate.SelfUpdate off) never offers or installs an
+// upstream release, even when built as a release.
+func TestUpdaterIgnoresUpdatesInForkBuilds(t *testing.T) {
+	rt := newRuntime(t)
+	fake := useFakeShell(t)
+	releaseBuild(t)
+	serverupdate.SelfUpdate = false
+	fake.update = &UpdateInfo{Version: "2.0.0"}
+	if got := mustInvoke(t, rt, "updater_check", nil); got != "null" {
+		t.Errorf("fork build check = %s", got)
+	}
+	_, err := invoke(t, rt, true, "updater_install", nil)
+	if err == nil || fake.installed || !strings.Contains(err.Error(), "fork build") {
+		t.Errorf("fork build install: err=%v installed=%v", err, fake.installed)
 	}
 }
 

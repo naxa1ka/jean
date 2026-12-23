@@ -80,6 +80,7 @@ import {
   resolveInstallPendingAction,
   normalizeReleaseNotes,
   JEAN_DOWNLOAD_URL,
+  NO_UPDATE_TOAST,
   shouldOfferUpdateCheck,
 } from './lib/app-update'
 import type { AppPreferences } from './types/preferences'
@@ -432,7 +433,7 @@ function App() {
       }
       const update = await nativeInvoke<AppUpdate | null>('updater_check')
       if (!update) {
-        toast.success('You are running the latest version')
+        toast[NO_UPDATE_TOAST.type](NO_UPDATE_TOAST.message)
         useUIStore.getState().setPendingUpdateVersion(null)
         useUIStore.getState().setUpdateModalVersion(null)
         return

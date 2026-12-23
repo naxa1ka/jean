@@ -53,7 +53,7 @@ import {
 import { installWindowKeyboardFocusRestore } from '@/lib/restore-keyboard-focus'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { openWorktreeDraftForSelectedProject } from '@/components/chat/open-worktree-draft'
-import { normalizeReleaseNotes } from '@/lib/app-update'
+import { NO_UPDATE_TOAST, normalizeReleaseNotes } from '@/lib/app-update'
 
 /** `updater_check` result (desktop command contract, docs/go-rewrite/PLAN.md). */
 interface AppUpdate {
@@ -1429,8 +1429,8 @@ export function useMainWindowEventListeners() {
                 )
             } else {
               commandContextRef.current.showToast(
-                'You are running the latest version',
-                'success'
+                NO_UPDATE_TOAST.message,
+                NO_UPDATE_TOAST.type
               )
             }
           } catch (error) {

@@ -29,6 +29,7 @@ import (
 // The update flows below are those of release builds; `go test` builds dev.
 func TestMain(m *testing.M) {
 	jeanmcp.BuildMode = "prod"
+	SelfUpdate = true // the fork turns it off; these tests cover the update flows
 	os.Exit(m.Run())
 }
 

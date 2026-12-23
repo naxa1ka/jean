@@ -204,8 +204,10 @@ func init() {
 
 	// A dev build (dev BuildMode, e.g. `bun run mygo:dev`) never updates
 	// itself: the update would replace the build from source with a release.
+	// A fork build never offers or installs upstream releases either
+	// (serverupdate.SelfUpdate).
 	core.CommandLocal("updater_check", func(ctx context.Context, _ *core.Runtime, _ struct{}) (*UpdateInfo, error) {
-		if jeanmcp.CurrentMode() != jeanmcp.ModeProd {
+		if jeanmcp.CurrentMode() != jeanmcp.ModeProd || serverupdate.ForkRefusal() != "" {
 			return nil, nil
 		}
 		info, err := native.CheckUpdate(ctx)
@@ -226,6 +228,9 @@ func init() {
 	}
 
 	core.CommandLocal("updater_install", func(ctx context.Context, rt *core.Runtime, _ struct{}) (any, error) {
+		if reason := serverupdate.ForkRefusal(); reason != "" {
+			return nil, errors.New(reason)
+		}
 		if jeanmcp.CurrentMode() != jeanmcp.ModeProd {
 			return nil, errors.New("This Jean is a development build, not a release, so it does not update itself. Rebuild it from source to update it.")
 		}
