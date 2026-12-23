@@ -3,9 +3,17 @@ import {
   formatCommandCodeModelLabel,
   formatGrokModelOptionLabel,
   formatGrokPromptModelLabel,
+  getPrStatusDisplay,
   getProviderDisplayName,
   getSessionProviderDisplayName,
 } from './toolbar-utils'
+
+describe('getPrStatusDisplay', () => {
+  it('labels the review status "In review"', () => {
+    expect(getPrStatusDisplay('review').label).toBe('In review')
+    expect(getPrStatusDisplay('open').label).toBe('Open')
+  })
+})
 
 describe('getProviderDisplayName', () => {
   it('defaults to Anthropic for missing providers', () => {
