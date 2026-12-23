@@ -361,6 +361,8 @@ export interface Worktree {
   pr_number?: number
   /** GitHub PR URL (if a PR has been created) */
   pr_url?: string
+  /** PR the user unlinked; automatic PR detection does not link it again */
+  pr_autolink_ignored_number?: number
   /** GitHub issue number (if created from an issue) */
   issue_number?: number
   /** Linear issue identifier (e.g. "ENG-123", if created from a Linear issue) */
