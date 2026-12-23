@@ -58,7 +58,7 @@ import { CloseWorktreeDialog } from '@/components/chat/CloseWorktreeDialog'
 import { useRecentSessionPins } from '@/services/recent-session-pins'
 import { LabelModal } from '@/components/chat/LabelModal'
 import { RecentSessionOptionsMenu } from './RecentSessionOptionsMenu'
-import type { WorktreeSessions } from '@/types/chat'
+import { NO_SESSION_LABELS, type WorktreeSessions } from '@/types/chat'
 import {
   isBaseSession,
   type Project,
@@ -475,8 +475,10 @@ export function RecentWorktreesList({
     )
   }
   const [labelSessionId, setLabelSessionId] = useState<string | null>(null)
-  const currentLabel = useChatStore(state =>
-    labelSessionId ? (state.sessionLabels[labelSessionId] ?? null) : null
+  const currentLabels = useChatStore(state =>
+    labelSessionId
+      ? (state.sessionLabels[labelSessionId] ?? NO_SESSION_LABELS)
+      : NO_SESSION_LABELS
   )
 
   // next/previous_recent_session are matched in useMainWindowEventListeners,
@@ -895,7 +897,7 @@ export function RecentWorktreesList({
         isOpen={!!labelSessionId}
         onClose={() => setLabelSessionId(null)}
         sessionId={labelSessionId}
-        currentLabel={currentLabel}
+        currentLabels={currentLabels}
       />
       <CloseWorktreeDialog
         open={!!closeTarget}
