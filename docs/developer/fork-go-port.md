@@ -20,7 +20,7 @@ Each slice sets its own row to `done`.
 | 01 | upstream-base — merge commit with tree = upstream v1.1.6; this file | — | done |
 | 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | done |
 | 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | done |
-| 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | pending |
+| 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | done |
 | 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | pending |
 | 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | pending |
 | 07 | pr-badge — clickable PR capsule on sidebar rows | d982ab53 | pending |
