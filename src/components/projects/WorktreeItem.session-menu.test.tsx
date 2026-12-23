@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen } from '@/test/test-utils'
 import type { Worktree } from '@/types/projects'
+import type * as PreferencesModule from '@/services/preferences'
 import { useProjectsStore } from '@/store/projects-store'
 import { useSubSessionStore } from '@/store/sub-session-store'
 import { WorktreeItem } from './WorktreeItem'
@@ -17,6 +18,15 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   removeMany: vi.fn(),
   rename: vi.fn(),
+  archive: vi.fn(),
+  bypassModifier: 'none' as string,
+}))
+
+vi.mock('@/services/preferences', async importOriginal => ({
+  ...(await importOriginal<typeof PreferencesModule>()),
+  usePreferences: () => ({
+    data: { close_confirm_bypass_modifier: mocks.bypassModifier },
+  }),
 }))
 
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
@@ -69,6 +79,7 @@ vi.mock('@/components/chat/session-card-utils', () => ({
 vi.mock('./useWorktreeMenuActions', () => ({
   useWorktreeMenuActions: () => ({
     handleClose: vi.fn(),
+    handleArchive: mocks.archive,
   }),
 }))
 vi.mock('./WorktreeContextMenu', () => ({
@@ -144,6 +155,7 @@ function middleClick(element: HTMLElement, init: MouseEventInit = {}) {
 describe('WorktreeItem session context menu', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.bypassModifier = 'none'
     mocks.sessions = [
       { id: 's1', name: 'Busy chat', messages: [], message_count: 3 },
       { id: 's2', name: 'Empty chat', messages: [] },
@@ -199,11 +211,45 @@ describe('WorktreeItem session context menu', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('confirms a middle-click close of the worktree, even with Shift held', () => {
+  it('confirms a middle-click close of the worktree when no bypass modifier is set', () => {
     renderExpanded()
 
     middleClick(screen.getByText('feature'), { shiftKey: true })
 
+    expect(mocks.archive).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('button', { name: 'confirm worktree' })
+    ).toBeInTheDocument()
+  })
+
+  it('archives the worktree on middle-click while the bypass modifier is held', () => {
+    mocks.bypassModifier = 'shift'
+    renderExpanded()
+
+    middleClick(screen.getByText('feature'), { shiftKey: true })
+
+    expect(mocks.archive).toHaveBeenCalledTimes(1)
+    expect(
+      screen.queryByRole('button', { name: 'confirm worktree' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('archives the worktree on Ctrl+middle-click when Ctrl is the bypass modifier', () => {
+    mocks.bypassModifier = 'ctrl'
+    renderExpanded()
+
+    middleClick(screen.getByText('feature'), { ctrlKey: true })
+
+    expect(mocks.archive).toHaveBeenCalledTimes(1)
+  })
+
+  it('still confirms a plain middle-click when a bypass modifier is set', () => {
+    mocks.bypassModifier = 'ctrl'
+    renderExpanded()
+
+    middleClick(screen.getByText('feature'))
+
+    expect(mocks.archive).not.toHaveBeenCalled()
     expect(
       screen.getByRole('button', { name: 'confirm worktree' })
     ).toBeInTheDocument()
