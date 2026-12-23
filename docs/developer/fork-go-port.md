@@ -36,7 +36,7 @@ Each slice sets its own row to `done`.
 | 17 | plan-queue-findings — review and fix reported findings | 59a8602c | done |
 | 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | done |
 | 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | done |
-| 20 | pool-backend — pool storage, maintainer, status command | b010f28b | pending |
+| 20 | pool-backend — pool storage, maintainer, status command | b010f28b | done |
 | 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | pending |
 | 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | pending |
 | 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | pending |
