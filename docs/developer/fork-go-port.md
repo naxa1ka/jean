@@ -15,46 +15,46 @@ Read old fork code with `git show 5150c962:<path>` (Rust code was in `jean-core/
 
 Each slice sets its own row to `done`.
 
-| NN | Slice | Ports fork commit(s) | Status |
-|---|---|---|---|
-| 01 | upstream-base — merge commit with tree = upstream v1.1.6; this file | — | done |
-| 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | done |
-| 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | done |
-| 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | done |
-| 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | done |
-| 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | done |
-| 07 | pr-badge — clickable PR capsule on sidebar rows | d982ab53 | done |
-| 08 | archive-backend — archive/unarchive/list commands, retention, checkout restore | 8b310b36 | done |
-| 09 | archive-ui — archive menu, Archived worktrees field, retention input | 8b310b36, ff09bd58 | done |
-| 10 | close-bypass-modifier — skip close confirmation with a modifier | e96d89cc | done |
-| 11 | middle-click-archive — modifier + middle-click archives a worktree | 77293cb4 | done |
-| 12 | close-other-tabs — Close Other Tabs / Close Tabs to the Right | ab2c974d | done |
-| 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | done |
-| 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | done |
-| 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | done |
-| 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | done |
-| 17 | plan-queue-findings — review and fix reported findings | 59a8602c | done |
-| 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | done |
-| 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | done |
-| 20 | pool-backend — pool storage, maintainer, status command | b010f28b | done |
-| 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | done |
-| 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | done |
-| 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | done |
-| 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | done |
-| 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | done |
-| 26 | groups-canvas — design note + groups on the project canvas | 76750152 | pending |
-| 27 | groups-canvas-drag — drag between groups on the canvas, docs | 4ae27b6f | pending |
-| 28 | marks-session-go — many marks per session (Go) | c2f79fd6 | pending |
-| 29 | marks-session-ui — many marks per session (TS data + UI) | 5a11946f | pending |
-| 30 | marks-list — global mark list (Go + TS data, migrations) | d8684e84 | pending |
-| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server | 07232f30 | pending |
-| 31b | marks-picker — picker uses definitions, multi-server mark lists | 07232f30 | pending |
-| 32 | marks-rename-remove — rename and remove marks everywhere | d4306911 | pending |
-| 33 | marks-tracked-go — tracked items backend + TS service | a01e98ef (backend) | pending |
-| 34 | marks-tracked-bell — Tracked tab in the bell + layout fixes | a01e98ef (UI), 4be8ae99, 6b8fe2af | pending |
-| 35 | marks-canvas-badge — canvas badge + quick tracked toggles | 20e1a09e | pending |
-| 36 | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs | d196beff | pending |
-| 37 | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps | — | pending |
+| NN  | Slice                                                                                               | Ports fork commit(s)              | Status  |
+| --- | --------------------------------------------------------------------------------------------------- | --------------------------------- | ------- |
+| 01  | upstream-base — merge commit with tree = upstream v1.1.6; this file                                 | —                                 | done    |
+| 02  | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim                     | data of #10–#37                   | done    |
+| 03  | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18       | done    |
+| 04  | small-fixes — Chromium paste dedupe; `request_secret` tool text                                     | 8169c657, 770f456c                | done    |
+| 05  | pr-push-merge — merge on PR push instead of force-push                                              | 5150c962                          | done    |
+| 06  | pr-autolink — backend PR auto-link after each run                                                   | fd0489fa                          | done    |
+| 07  | pr-badge — clickable PR capsule on sidebar rows                                                     | d982ab53                          | done    |
+| 08  | archive-backend — archive/unarchive/list commands, retention, checkout restore                      | 8b310b36                          | done    |
+| 09  | archive-ui — archive menu, Archived worktrees field, retention input                                | 8b310b36, ff09bd58                | done    |
+| 10  | close-bypass-modifier — skip close confirmation with a modifier                                     | e96d89cc                          | done    |
+| 11  | middle-click-archive — modifier + middle-click archives a worktree                                  | 77293cb4                          | done    |
+| 12  | close-other-tabs — Close Other Tabs / Close Tabs to the Right                                       | ab2c974d                          | done    |
+| 13  | plan-queue-core — pure core: outcome, gates, sid file, file buckets                                 | 243fec75                          | done    |
+| 14  | plan-queue-commands — project setting + queue commands + cache key                                  | 16ae5f23 (backend)                | done    |
+| 15  | plan-queue-runner — scheduler, session start, outcome, recovery                                     | 01dd90fa                          | done    |
+| 16  | plan-queue-mcp-prompt — MCP tools + default prompt section                                          | 65cdc7b8, 117d9d38                | done    |
+| 17  | plan-queue-findings — review and fix reported findings                                              | 59a8602c                          | done    |
+| 18  | plan-queue-dialog — TS types/service, queue dialog, menu entry                                      | 16ae5f23 (TS), a13ef522           | done    |
+| 19  | plan-queue-settings-canvas — settings switch, canvas progress, docs                                 | a13ef522, ba4d9c3f                | done    |
+| 20  | pool-backend — pool storage, maintainer, status command                                             | b010f28b                          | done    |
+| 21  | pool-take-claim — take from pool in create_worktree, claim script                                   | 22fc932f                          | done    |
+| 22  | pool-ui — pool settings UI, claim field, wizard keeps scripts                                       | e439555a                          | done    |
+| 23  | groups-backend — group commands, capability, TS hooks/libs                                          | 986198be                          | done    |
+| 24  | groups-sidebar — sidebar group headers, collapse, move menu                                         | e10e01a7                          | done    |
+| 25  | groups-sidebar-drag — drag between groups, reorder groups                                           | 33a08a16                          | done    |
+| 26  | groups-canvas — design note + groups on the project canvas                                          | 76750152                          | done    |
+| 27  | groups-canvas-drag — drag between groups on the canvas, docs                                        | 4ae27b6f                          | pending |
+| 28  | marks-session-go — many marks per session (Go)                                                      | c2f79fd6                          | pending |
+| 29  | marks-session-ui — many marks per session (TS data + UI)                                            | 5a11946f                          | pending |
+| 30  | marks-list — global mark list (Go + TS data, migrations)                                            | d8684e84                          | pending |
+| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server                        | 07232f30                          | pending |
+| 31b | marks-picker — picker uses definitions, multi-server mark lists                                     | 07232f30                          | pending |
+| 32  | marks-rename-remove — rename and remove marks everywhere                                            | d4306911                          | pending |
+| 33  | marks-tracked-go — tracked items backend + TS service                                               | a01e98ef (backend)                | pending |
+| 34  | marks-tracked-bell — Tracked tab in the bell + layout fixes                                         | a01e98ef (UI), 4be8ae99, 6b8fe2af | pending |
+| 35  | marks-canvas-badge — canvas badge + quick tracked toggles                                           | 20e1a09e                          | pending |
+| 36  | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs                                   | d196beff                          | pending |
+| 37  | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps                | —                                 | pending |
 
 ## Persisted fork data
 
@@ -167,3 +167,11 @@ on save, so each key must be a typed field (slices 02–03 add them).
   order; in other sort modes the drop switches to manual sort with the order the user sees. ESLint ignores
   `e2e/`, so the drag spec is checked by Prettier only. The fork's e2e opened the sidebar via a "Workspace"
   tab that upstream has no more; the spec uses `openSidebar` and has one more row-to-row step.
+- 2026-12-18 slice 26: canvas grouping rule. User groups show on the canvas only when the canvas lists one project
+  (`!isMultiProject`, so never with "By server"), the project has groups, `useWorktreeGroupsSupported` is true and the
+  tab is not `auto_fix`; every other case is the upstream code path. Grouped order: pending rows, base session, groups
+  by `order` (empty groups too on `all`), then Ungrouped; group headers replace the state headers and rows are
+  state-sorted inside each group. The drag/keyboard key is `<group id | 'ungrouped' | 'top'>\u0000<row state>`.
+  On an "All servers" canvas with copies on several servers user groups do not show (the sidebar still shows them);
+  choose "This server" to see them. The header status comes from the member rows' states (same signal as each row),
+  not from a second chat-store subscription with `getWorktreeGroupActivity`.
