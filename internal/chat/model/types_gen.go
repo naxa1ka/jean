@@ -16,6 +16,8 @@ type LabelData struct {
 	Color string `json:"color"`
 	// Show this worktree label as a project-view filter tab when used in the current project.
 	Pinned bool `json:"pinned,omitempty"`
+	// When the mark was added, in milliseconds.
+	AddedAt *uint64 `json:"added_at,omitempty"`
 }
 
 // UnmarshalJSON decodes with the rules in decodeField.
@@ -29,6 +31,7 @@ func (x *LabelData) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "name", alias: "", required: true, option: false, nullOK: false}, &x.Name),
 		decodeField(obj, fieldSpec{key: "color", alias: "", required: true, option: false, nullOK: false}, &x.Color),
 		decodeField(obj, fieldSpec{key: "pinned", alias: "", required: false, option: false, nullOK: false}, &x.Pinned),
+		decodeField(obj, fieldSpec{key: "added_at", alias: "", required: false, option: true, nullOK: false}, &x.AddedAt),
 	)
 }
 
@@ -879,6 +882,8 @@ type Session struct {
 	LastRunExecutionMode *string `json:"last_run_execution_mode,omitempty"`
 	// Unix timestamp when the last run started
 	LastRunStartedAt *uint64 `json:"last_run_started_at,omitempty"`
+	// User-assigned marks (fork format; the legacy single label is Label)
+	Labels []LabelData `json:"labels,omitempty"`
 	// User-assigned label with color (e.g. "Needs testing")
 	Label *LabelData `json:"label,omitempty"`
 	// Messages queued for sending (persisted so they survive page refresh / sync across clients)
@@ -1040,6 +1045,7 @@ func (x *Session) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "last_run_status", alias: "", required: false, option: true, nullOK: false}, &x.LastRunStatus),
 		decodeField(obj, fieldSpec{key: "last_run_execution_mode", alias: "", required: false, option: true, nullOK: false}, &x.LastRunExecutionMode),
 		decodeField(obj, fieldSpec{key: "last_run_started_at", alias: "", required: false, option: true, nullOK: false}, &x.LastRunStartedAt),
+		decodeField(obj, fieldSpec{key: "labels", alias: "", required: false, option: true, nullOK: false}, &x.Labels),
 		decodeLabelCompat(obj, fieldSpec{key: "label", alias: "", required: false, option: true, nullOK: false}, &x.Label),
 		decodeField(obj, fieldSpec{key: "queued_messages", alias: "", required: false, option: false, nullOK: false}, &x.QueuedMessages),
 		decodeField(obj, fieldSpec{key: "total_runs", alias: "", required: false, option: false, nullOK: false}, &x.TotalRuns),
@@ -1240,6 +1246,8 @@ type SessionIndexEntry struct {
 	// Optional for backwards compatibility with indexes written before the
 	// unread summary was introduced. Missing values are migrated lazily.
 	UnreadSummary *SessionUnreadSummary `json:"unread_summary,omitempty"`
+	// Lower-case mark names; nil = not indexed yet
+	LabelNames *[]string `json:"label_names,omitempty"`
 }
 
 // UnmarshalJSON decodes with the rules in decodeField.
@@ -1256,6 +1264,7 @@ func (x *SessionIndexEntry) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "message_count", alias: "", required: false, option: false, nullOK: false}, &x.MessageCount),
 		decodeField(obj, fieldSpec{key: "archived_at", alias: "", required: false, option: true, nullOK: false}, &x.ArchivedAt),
 		decodeField(obj, fieldSpec{key: "unread_summary", alias: "", required: false, option: true, nullOK: false}, &x.UnreadSummary),
+		decodeField(obj, fieldSpec{key: "label_names", alias: "", required: false, option: true, nullOK: false}, &x.LabelNames),
 	)
 }
 
@@ -1809,6 +1818,8 @@ type SessionMetadata struct {
 	HiddenTableChecklists []string `json:"hidden_table_checklists,omitempty"`
 	// Tables pinned by the user for quick access, in pin order.
 	PinnedTables []PinnedTable `json:"pinned_tables,omitempty"`
+	// User-assigned marks (fork format; the legacy single label is Label)
+	Labels []LabelData `json:"labels,omitempty"`
 	// User-assigned label with color (e.g. "Needs testing")
 	Label *LabelData `json:"label,omitempty"`
 	// Messages queued for sending (synced between native + web clients)
@@ -1985,6 +1996,7 @@ func (x *SessionMetadata) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "table_checked_rows", alias: "", required: false, option: false, nullOK: false}, &x.TableCheckedRows),
 		decodeField(obj, fieldSpec{key: "hidden_table_checklists", alias: "", required: false, option: false, nullOK: false}, &x.HiddenTableChecklists),
 		decodeField(obj, fieldSpec{key: "pinned_tables", alias: "", required: false, option: false, nullOK: false}, &x.PinnedTables),
+		decodeField(obj, fieldSpec{key: "labels", alias: "", required: false, option: true, nullOK: false}, &x.Labels),
 		decodeLabelCompat(obj, fieldSpec{key: "label", alias: "", required: false, option: true, nullOK: false}, &x.Label),
 		decodeField(obj, fieldSpec{key: "queued_messages", alias: "", required: false, option: false, nullOK: false}, &x.QueuedMessages),
 		decodeField(obj, fieldSpec{key: "last_opened_at", alias: "", required: false, option: true, nullOK: false}, &x.LastOpenedAt),

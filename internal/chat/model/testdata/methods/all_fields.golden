@@ -250,7 +250,8 @@
     "updated_at": 21,
     "last_opened_at": 11,
     "has_unread_activity": true
-  }
+  },
+  "label_names": []
 }
 === to_unread_summary
 {
@@ -297,7 +298,8 @@
     "updated_at": 21,
     "last_opened_at": 11,
     "has_unread_activity": true
-  }
+  },
+  "label_names": []
 }
 === update_from_session
 {

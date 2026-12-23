@@ -290,5 +290,22 @@
   "jean_mcp_max_depth": 3,
   "jean_mcp_rate_limit_per_minute": 20,
   "commandcode_max_turns": 30,
-  "agent_browser_enabled": true
+  "agent_browser_enabled": true,
+  "archive_retention_days": 7,
+  "close_confirm_bypass_modifier": "none",
+  "mark_definitions": [
+    {
+      "name": "Review later",
+      "color": "#3b82f6",
+      "icon": "🔖",
+      "tracked": true
+    },
+    {
+      "name": "Needs testing",
+      "color": "#eab308",
+      "icon": null,
+      "tracked": false
+    }
+  ],
+  "marks_migrated": false
 }

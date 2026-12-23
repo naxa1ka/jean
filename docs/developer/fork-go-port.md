@@ -19,7 +19,7 @@ Each slice sets its own row to `done`.
 |---|---|---|---|
 | 01 | upstream-base — merge commit with tree = upstream v1.1.6; this file | — | done |
 | 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | done |
-| 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | pending |
+| 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | done |
 | 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | pending |
 | 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | pending |
 | 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | pending |
@@ -105,3 +105,7 @@ on save, so each key must be a typed field (slices 02–03 add them).
 
 - 2026-12-18 slice 02: `projects.UpdateProjectsData` is the only safe read-modify-write of projects.json;
   new writers must use it. `jean.json` panes now keep unknown `scripts` keys.
+- 2026-12-18 slice 03: fork-labeled sessions have only `labels` in metadata; upstream reads `label`, so no
+  session mark shows until slice 28 (data is kept).
+- 2026-12-18 slice 03: `preferences.Save` copies stored `mark_definitions`/`marks_migrated`; slice 30 must
+  write them through its own locked path, not `Save`.
