@@ -1267,6 +1267,16 @@
   "get_pinned_recent_session_ids": {
     "args": null
   },
+  "get_plan_queue": {
+    "args": [
+      "worktreeId"
+    ]
+  },
+  "get_plan_queue_summaries": {
+    "args": [
+      "projectId"
+    ]
+  },
   "get_plane_work_item": {
     "args": [
       "identifier",
@@ -2369,6 +2379,26 @@
   "path_home_dir": {
     "local": true,
     "args": []
+  },
+  "plan_queue_action": {
+    "args": [
+      "action",
+      "name",
+      "worktreeId"
+    ]
+  },
+  "plan_queue_add": {
+    "args": [
+      "content",
+      "name",
+      "worktreeId"
+    ]
+  },
+  "plan_queue_reorder": {
+    "args": [
+      "names",
+      "worktreeId"
+    ]
   },
   "prepare_backend_terminal_context": {
     "args": [
@@ -3572,6 +3602,7 @@
       "linearTeamId",
       "linkedProjectIds",
       "name",
+      "planQueueSettings",
       "projectId",
       "sentryAuthToken",
       "sentryOrganizationSlug",

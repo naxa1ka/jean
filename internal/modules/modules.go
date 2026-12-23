@@ -64,6 +64,7 @@ import (
 	_ "github.com/coollabsio/jean/internal/mcpserver"
 	_ "github.com/coollabsio/jean/internal/opencodeserver"
 	_ "github.com/coollabsio/jean/internal/opinionated"
+	_ "github.com/coollabsio/jean/internal/planqueue"
 	_ "github.com/coollabsio/jean/internal/preferences"
 	_ "github.com/coollabsio/jean/internal/projects"
 	_ "github.com/coollabsio/jean/internal/projects/aiops"

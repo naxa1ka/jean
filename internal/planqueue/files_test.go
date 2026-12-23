@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Ports the tests of jean-core/src/plan_queue/files.rs (without reorder) and
+// Ports the tests of jean-core/src/plan_queue/files.rs and
 // the model pin / sid path tests of scheduler.rs.
 
 func touch(t *testing.T, path string) {
@@ -120,6 +120,24 @@ func TestCopyFileDoesNotOverwrite(t *testing.T) {
 	}
 }
 
+// A move never replaces a plan already at the destination.
+func TestMoveIntoRefusesAnExistingDest(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "running", "001-a.md")
+	writeFile(t, src, "new")
+	dest := filepath.Join(dir, "001-a.md")
+	writeFile(t, dest, "kept")
+	if _, err := moveInto(src, dir); err == nil {
+		t.Fatal("move over an existing plan succeeded")
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "kept" {
+		t.Fatalf("dest overwritten: %q", b)
+	}
+	if b, _ := os.ReadFile(src); string(b) != "new" {
+		t.Fatalf("source lost: %q", b)
+	}
+}
+
 func TestClaimAtomicFailsWhenSourceIsGone(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "001-a.md")
@@ -156,6 +174,11 @@ func TestNextPrefixIsMaxPlusOne(t *testing.T) {
 	touch(t, filepath.Join(dir, "done", "050-x.md"))
 	if got := nextPrefix(dir); got != "011" {
 		t.Fatalf("got %s", got)
+	}
+	// Running plans count.
+	touch(t, filepath.Join(dir, "running", "020-r.md"))
+	if got := nextPrefix(dir); got != "021" {
+		t.Fatalf("with running: got %s", got)
 	}
 }
 
@@ -298,5 +321,59 @@ func TestIsPausedNeedsAMarkerFile(t *testing.T) {
 func TestFormatAt(t *testing.T) {
 	if got := formatAt(time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)); got != "2026-11-15T10:00:00.000Z" {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestReorderRejectsADifferentSet(t *testing.T) {
+	cur := []string{"001-a.md", "002-b.md"}
+	for _, wanted := range [][]string{
+		{"001-a.md"},
+		{"001-a.md", "003-c.md"},
+		{"001-a.md", "001-a.md"},
+	} {
+		if _, err := reorderRenames(cur, wanted); err == nil {
+			t.Fatalf("%v: no error", wanted)
+		}
+	}
+}
+
+func TestReorderRenumbersAndIsSafeWithOverlappingNames(t *testing.T) {
+	dir := t.TempDir()
+	// Swap 001-a and 002-b: the new names overlap the old ones.
+	cur := []string{"001-a.md", "002-b.md", "003-c.md", "d.md"}
+	for _, n := range cur {
+		writeFile(t, filepath.Join(dir, n), n)
+	}
+	renames, err := reorderRenames(cur, []string{"002-b.md", "001-a.md", "003-c.md", "d.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range renames {
+		to := filepath.Join(dir, r[1])
+		if exists(to) {
+			t.Fatalf("rename target %s already exists", to)
+		}
+		if err := os.Rename(filepath.Join(dir, r[0]), to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := listBucket(dir); !reflect.DeepEqual(got, []string{"001-b.md", "002-a.md", "003-c.md", "004-d.md"}) {
+		t.Fatalf("got %v", got)
+	}
+	// The content follows the plan.
+	if b, _ := os.ReadFile(filepath.Join(dir, "001-b.md")); string(b) != "002-b.md" {
+		t.Fatalf("content %q", b)
+	}
+	// No temp file is left behind.
+	if entries, _ := os.ReadDir(dir); len(entries) != 4 {
+		t.Fatalf("%d entries", len(entries))
+	}
+}
+
+func TestReorderSkipsUnchangedNames(t *testing.T) {
+	cur := []string{"001-a.md", "002-b.md"}
+	renames, err := reorderRenames(cur, cur)
+	if err != nil || len(renames) != 0 {
+		t.Fatalf("got %v, %v", renames, err)
 	}
 }

@@ -50,6 +50,22 @@ export const defaultResponses: Record<string, unknown> = {
   list_worktrees: [worktree1, worktree2],
   add_project: project,
 
+  // Plan queue
+  get_plan_queue: {
+    paused: false,
+    blocked: [],
+    pending: [],
+    running: [],
+    done: [],
+    failed: [],
+    skipped: [],
+    orphans: [],
+  },
+  get_plan_queue_summaries: [],
+  plan_queue_add: '001-plan.md',
+  plan_queue_reorder: null,
+  plan_queue_action: null,
+
   // Sessions
   get_sessions: { sessions: [], active_session_id: null },
   get_session: {

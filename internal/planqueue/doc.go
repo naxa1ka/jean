@@ -7,6 +7,7 @@
 // <plan>.sid.txt, the NNN- prefix and the gate comments in the plan header),
 // so all of them can read the same folder. See docs/developer/plan-queue.md.
 //
-// This file set is the pure core: outcome rules, dependency gates and file
-// helpers. It registers no command.
+// The pure core is outcome.go, gates.go and files.go (outcome rules,
+// dependency gates, file helpers). queue.go and commands.go read and change a
+// queue through Jean commands; state.go is the runner state they share.
 package planqueue

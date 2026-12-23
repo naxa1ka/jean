@@ -819,6 +819,23 @@ describe('applySessionRenamedToCaches', () => {
 })
 
 describe('applyCacheInvalidationKeys', () => {
+  it('refreshes the plan queue and its summaries on plan-queue changes', () => {
+    const queryClient = new QueryClient()
+    const queueKey = ['plan-queue', 'worktree', 'wt-1']
+    const summariesKey = ['plan-queue', 'summaries', 'project-1']
+    queryClient.setQueryData(queueKey, {})
+    queryClient.setQueryData(summariesKey, [])
+    queryClient.setQueryData(projectsQueryKeys.list(), [])
+
+    applyCacheInvalidationKeys(queryClient, ['plan-queue'])
+
+    expect(queryClient.getQueryState(queueKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(summariesKey)?.isInvalidated).toBe(true)
+    expect(
+      queryClient.getQueryState(projectsQueryKeys.list())?.isInvalidated
+    ).toBe(false)
+  })
+
   it('refreshes the archived worktrees list on project changes', () => {
     const queryClient = new QueryClient()
     queryClient.setQueryData(['archived-worktrees'], [])

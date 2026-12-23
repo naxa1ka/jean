@@ -134,25 +134,41 @@ func moveInto(file, destDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := renameRetry(file, dest); err == nil {
-		return dest, nil
-	} else if errors.Is(err, fs.ErrNotExist) {
-		// A missing source is an error at once: the copy fallback must not
-		// touch a file already at dest.
+	if err := moveTo(file, dest); err != nil {
 		return "", err
+	}
+	return dest, nil
+}
+
+// moveTo moves file to dest (the parent must exist) and never overwrites
+// dest: rename, else copy + delete. When the delete fails, the copy is
+// removed and the error returned.
+// A missing source is an error at once: the copy fallback must not touch a
+// file already at dest.
+func moveTo(file, dest string) error {
+	// os.Rename replaces dest: never overwrite a plan.
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("%s already exists", dest)
+	}
+	err := renameRetry(file, dest)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	created, err := copyFile(file, dest)
 	if err != nil {
 		if created {
 			_ = os.Remove(dest)
 		}
-		return "", err
+		return err
 	}
 	if err := os.Remove(file); err != nil {
 		_ = os.Remove(dest)
-		return "", err
+		return err
 	}
-	return dest, nil
+	return nil
 }
 
 // claimAtomic claims file by one rename into destDir, with no copy fallback.
@@ -169,9 +185,11 @@ func claimAtomic(file, destDir string) (string, error) {
 }
 
 // nextPrefix is the next 3-digit prefix: max numeric prefix over the pending
-// plans, plus 1. A name without leading digits counts as -1.
+// and running plans, plus 1. A name without leading digits counts as -1.
+// Running plans count so a new plan never takes the name of a running one
+// (it goes back to pending on a retry).
 func nextPrefix(plansDir string) string {
-	names := listBucket(plansDir)
+	names := append(listBucket(plansDir), listBucket(filepath.Join(plansDir, "running"))...)
 	maxN := int64(0)
 	for i, n := range names {
 		end := 0
@@ -298,4 +316,43 @@ func resolveModel(text, defaultModel string) string {
 
 func formatAt(t time.Time) string {
 	return t.UTC().Format(atLayout)
+}
+
+// reorderRenames returns the renames that number the pending plans 001… in
+// wanted order. wanted must hold the same set as currentPending. The renames
+// go through .reorder-<new>.tmp names first, so a new name never overwrites
+// an old one. Unchanged names are skipped.
+func reorderRenames(currentPending, wanted []string) ([][2]string, error) {
+	current := make(map[string]bool, len(currentPending))
+	for _, n := range currentPending {
+		current[n] = true
+	}
+	wantedSet := make(map[string]bool, len(wanted))
+	for _, n := range wanted {
+		wantedSet[n] = true
+	}
+	same := len(current) == len(wantedSet)
+	for n := range wantedSet {
+		same = same && current[n]
+	}
+	if len(wantedSet) != len(wanted) || len(current) != len(currentPending) || !same {
+		return nil, errors.New("plan order does not match the pending plans")
+	}
+
+	type change struct{ old, new string }
+	var changed []change
+	for i, old := range wanted {
+		n := fmt.Sprintf("%03d-%s", i+1, stripNumPrefix(old))
+		if n != old {
+			changed = append(changed, change{old, n})
+		}
+	}
+	renames := make([][2]string, 0, len(changed)*2)
+	for _, c := range changed {
+		renames = append(renames, [2]string{c.old, ".reorder-" + c.new + ".tmp"})
+	}
+	for _, c := range changed {
+		renames = append(renames, [2]string{".reorder-" + c.new + ".tmp", c.new})
+	}
+	return renames, nil
 }

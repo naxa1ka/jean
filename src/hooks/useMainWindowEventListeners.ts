@@ -333,6 +333,10 @@ export function applyCacheInvalidationKeys(
       case 'magic':
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         break
+      case 'plan-queue':
+        // Every plan queue query key starts with 'plan-queue'.
+        queryClient.invalidateQueries({ queryKey: ['plan-queue'] })
+        break
       case 'ui-state':
         queryClient.invalidateQueries({
           queryKey: ['ui-state'],

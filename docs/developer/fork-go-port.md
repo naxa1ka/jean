@@ -30,7 +30,7 @@ Each slice sets its own row to `done`.
 | 11 | middle-click-archive — modifier + middle-click archives a worktree | 77293cb4 | done |
 | 12 | close-other-tabs — Close Other Tabs / Close Tabs to the Right | ab2c974d | done |
 | 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | done |
-| 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | pending |
+| 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | done |
 | 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | pending |
 | 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | pending |
 | 17 | plan-queue-findings — review and fix reported findings | 59a8602c | pending |
