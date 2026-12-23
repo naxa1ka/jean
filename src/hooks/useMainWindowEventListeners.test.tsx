@@ -816,6 +816,24 @@ describe('applySessionRenamedToCaches', () => {
     expect(all?.entries[0]?.sessions[0]?.name).toBe('Fix auto naming')
     expect(recent?.items[0]?.session.name).toBe('Fix auto naming')
   })
+
+  it('does not touch the tracked list, which has no sessions array', () => {
+    const queryClient = new QueryClient()
+    seedSessionCaches(queryClient)
+    // Tracked entries carry one `session`, not a `sessions` list.
+    const tracked = {
+      entries: [{ kind: 'worktree', worktree_id: worktreeId, marks: [] }],
+    }
+    queryClient.setQueryData(['all-sessions', 'unread', 'x'], {
+      entries: [{ worktree_id: worktreeId }],
+    })
+    queryClient.setQueryData(['tracked-items', 'x'], tracked)
+
+    expect(() =>
+      applySessionRenamedToCaches(queryClient, worktreeId, sessionId, 'New')
+    ).not.toThrow()
+    expect(queryClient.getQueryData(['tracked-items', 'x'])).toBe(tracked)
+  })
 })
 
 describe('applyCacheInvalidationKeys', () => {
@@ -916,7 +934,24 @@ describe('applyCacheInvalidationKeys', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ['recent-worktrees'],
     })
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['tracked-items'],
+    })
   })
+
+  it.each(['projects', 'preferences'])(
+    'refreshes the tracked list on %s changes',
+    key => {
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(['tracked-items', 'local'], { entries: [] })
+
+      applyCacheInvalidationKeys(queryClient, [key])
+
+      expect(
+        queryClient.getQueryState(['tracked-items', 'local'])?.isInvalidated
+      ).toBe(true)
+    }
+  )
 
   it('invalidates projects queries for projects keys', () => {
     const queryClient = new QueryClient()

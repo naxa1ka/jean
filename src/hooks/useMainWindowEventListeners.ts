@@ -14,6 +14,7 @@ import { magicQueryKeys } from '@/services/magic'
 import { chatQueryKeys, restoreReturnedQueuedMessage } from '@/services/chat'
 import { MCP_SERVERS_KEY } from '@/services/mcp'
 import { claudeCliQueryKeys } from '@/services/claude-cli'
+import { TRACKED_ITEMS_QUERY_KEY } from '@/services/multi-server-sessions'
 import type {
   AllSessionsResponse,
   QueuedMessage,
@@ -286,6 +287,8 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['all-sessions'],
         })
+        // The bell "Tracked" tab lists sessions too.
+        queryClient.invalidateQueries({ queryKey: TRACKED_ITEMS_QUERY_KEY })
         queryClient.invalidateQueries({
           queryKey: chatQueryKeys.unreadSessionCount(),
         })
@@ -320,6 +323,8 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['multi-server', 'projects'],
         })
+        // Worktree marks feed the bell "Tracked" tab.
+        queryClient.invalidateQueries({ queryKey: TRACKED_ITEMS_QUERY_KEY })
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         // Settings → Worktrees archived list (archive, restore, purge).
         queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
@@ -328,6 +333,8 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['preferences'],
         })
+        // A mark that becomes tracked (or not) changes the tracked list.
+        queryClient.invalidateQueries({ queryKey: TRACKED_ITEMS_QUERY_KEY })
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         break
       case 'magic':
@@ -414,6 +421,7 @@ export function applySessionRenamedToCaches(
       if (!old) return old
       let changed = false
       const entries = old.entries.map(entry => {
+        if (!entry.sessions) return entry
         let entryChanged = false
         const sessions = entry.sessions.map(session => {
           if (session.id !== sessionId || session.name === newName)
@@ -1571,6 +1579,7 @@ export function useMainWindowEventListeners() {
           queryClient.invalidateQueries({
             queryKey: ['all-sessions'],
           })
+          queryClient.invalidateQueries({ queryKey: TRACKED_ITEMS_QUERY_KEY })
           queryClient.invalidateQueries({
             queryKey: ['recent-worktrees'],
           })

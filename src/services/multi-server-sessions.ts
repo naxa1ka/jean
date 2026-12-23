@@ -1,11 +1,17 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { isNativeApp } from '@/lib/environment'
+import { TRACKED_MARKS_LEVEL } from '@/lib/marks'
+import { useMarksLevelLookup } from '@/lib/marks-level'
 import { hasLocalMachine } from '@/lib/mobile-shell'
 import { useRemoteConnections } from '@/lib/remote-connections'
 import { useServerConnectionSnapshots } from '@/lib/server-connections'
 import { invoke, invokeForServer } from '@/lib/transport'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
-import type { AllSessionsResponse, SessionSearchResponse } from '@/types/chat'
+import type {
+  AllSessionsResponse,
+  SessionSearchResponse,
+  TrackedItemsResponse,
+} from '@/types/chat'
 
 export interface SessionServerSource {
   serverId: string
@@ -40,6 +46,36 @@ export async function loadAllSessionsForServers(
           }))
         : []
     ),
+  }
+}
+
+/** Tracked items of every online server, each tagged with its server. */
+export async function loadTrackedItemsForServers(
+  sources: SessionServerSource[],
+  invokeServer: (serverId: string) => Promise<TrackedItemsResponse>
+): Promise<TrackedItemsResponse> {
+  const responses = await Promise.allSettled(
+    sources
+      .filter(source => source.online)
+      .map(async source => ({
+        source,
+        response: await invokeServer(source.serverId),
+      }))
+  )
+
+  return {
+    entries: responses
+      .flatMap(result =>
+        result.status === 'fulfilled'
+          ? result.value.response.entries.map(entry => ({
+              ...entry,
+              serverId: result.value.source.serverId,
+              serverName: result.value.source.name,
+            }))
+          : []
+      )
+      // Newest mark first across servers; items without a date go last.
+      .sort((a, b) => (b.added_at ?? -1) - (a.added_at ?? -1)),
   }
 }
 
@@ -177,6 +213,52 @@ export function useConsolidatedUnreadSessionCount() {
     refetchInterval: native ? 60_000 : false,
     // A server that goes online or offline changes the key; keep the last
     // count until the new fetch ends, so the bell badge does not blink.
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Session sources whose server lists tracked items (marks level >= 4). */
+export function useTrackedServerSources(): SessionServerSource[] {
+  const sources = useSessionServerSources()
+  const marksLevel = useMarksLevelLookup()
+  return sources.filter(
+    source =>
+      marksLevel(
+        source.serverId === LOCAL_SERVER_ID ? undefined : source.serverId
+      ) >= TRACKED_MARKS_LEVEL
+  )
+}
+
+/**
+ * Query key prefix of the bell "Tracked" list. Kept outside ['all-sessions']:
+ * its entries have no `sessions` list, and updaters of that prefix map over it.
+ * Invalidate it with the session, project and preference caches.
+ */
+export const TRACKED_ITEMS_QUERY_KEY = ['tracked-items'] as const
+
+/** Sessions and worktrees with tracked marks, for the bell "Tracked" tab. */
+export function useConsolidatedTrackedItems(enabled = true) {
+  const native = isNativeApp()
+  const sources = useTrackedServerSources()
+  const sourceKey = sources
+    .map(source => `${source.serverId}:${source.online}:${source.name}`)
+    .join('|')
+
+  return useQuery({
+    queryKey: [...TRACKED_ITEMS_QUERY_KEY, sourceKey],
+    queryFn: () =>
+      native
+        ? loadTrackedItemsForServers(sources, serverId =>
+            invokeForServer<TrackedItemsResponse>(
+              serverId,
+              'list_tracked_items'
+            )
+          )
+        : invoke<TrackedItemsResponse>('list_tracked_items'),
+    enabled: enabled && sources.length > 0,
+    staleTime: 60_000,
+    gcTime: 120_000,
+    refetchInterval: native ? 60_000 : false,
     placeholderData: keepPreviousData,
   })
 }
