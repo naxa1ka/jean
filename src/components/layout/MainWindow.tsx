@@ -55,6 +55,11 @@ const ProjectSettingsDialog = lazyWithPreload(() =>
     default: mod.ProjectSettingsDialog,
   }))
 )
+const PlanQueueDialog = lazyWithPreload(() =>
+  import('@/components/plan-queue/PlanQueueDialog').then(mod => ({
+    default: mod.PlanQueueDialog,
+  }))
+)
 const CommitModal = lazyWithPreload(() =>
   import('@/components/commit/CommitModal').then(mod => ({
     default: mod.CommitModal,
@@ -294,6 +299,7 @@ export function MainWindow() {
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
   const preferencesOpen = useUIStore(state => state.preferencesOpen)
   const commitModalOpen = useUIStore(state => state.commitModalOpen)
+  const planQueueOpen = useUIStore(state => state.planQueueTarget !== null)
   const onboardingOpen = useUIStore(state => state.onboardingOpen)
   const featureTourOpen = useUIStore(state => state.featureTourOpen)
   const openInModalOpen = useUIStore(state => state.openInModalOpen)
@@ -542,6 +548,7 @@ export function MainWindow() {
   const shouldRenderProjectSettingsDialog = useRetainedMount(
     projectSettingsDialogOpen
   )
+  const shouldRenderPlanQueueDialog = useRetainedMount(planQueueOpen)
   const shouldRenderCommitModal = useRetainedMount(commitModalOpen)
   const shouldRenderOnboardingDialog = useRetainedMount(onboardingOpen)
   const shouldRenderFeatureTourDialog = useRetainedMount(featureTourOpen)
@@ -784,6 +791,11 @@ export function MainWindow() {
       {shouldRenderProjectSettingsDialog && (
         <Suspense fallback={null}>
           <ProjectSettingsDialog />
+        </Suspense>
+      )}
+      {shouldRenderPlanQueueDialog && (
+        <Suspense fallback={null}>
+          <PlanQueueDialog />
         </Suspense>
       )}
       {shouldRenderCommitModal && (

@@ -135,6 +135,14 @@ export interface MinimizedCliUpdate {
   progress: number | null
 }
 
+/** The worktree fields the plan queue dialog needs (title, open session). */
+export interface PlanQueueTarget {
+  id: string
+  path: string
+  project_id: string
+  name: string
+}
+
 /** `github` shows the item in `useGitHubItemPanelStore` */
 export type RightPanelTab = 'files' | 'terminal' | 'browser' | 'github'
 
@@ -191,6 +199,8 @@ interface UIState {
   updatePrModalOpen: boolean
   reviewCommentsModalOpen: boolean
   workflowRunsModalOpen: boolean
+  /** Worktree whose plan queue dialog is open; null = closed. */
+  planQueueTarget: PlanQueueTarget | null
   workflowRunsModalProjectId: string | null
   workflowRunsModalProjectPath: string | null
   workflowRunsModalBranch: string | null
@@ -342,6 +352,7 @@ interface UIState {
   setReleaseNotesModalOpen: (open: boolean) => void
   setUpdatePrModalOpen: (open: boolean) => void
   setReviewCommentsModalOpen: (open: boolean) => void
+  setPlanQueueTarget: (target: PlanQueueTarget | null) => void
   setWorkflowRunsModalOpen: (
     open: boolean,
     target?: { projectId: string; projectPath: string; branch?: string | null }
@@ -512,6 +523,7 @@ export const useUIStore = create<UIState>()(
       updatePrModalOpen: false,
       reviewCommentsModalOpen: false,
       workflowRunsModalOpen: false,
+      planQueueTarget: null,
       workflowRunsModalProjectId: null,
       workflowRunsModalProjectPath: null,
       workflowRunsModalBranch: null,
@@ -995,6 +1007,16 @@ export const useUIStore = create<UIState>()(
           { reviewCommentsModalOpen: open },
           undefined,
           'setReviewCommentsModalOpen'
+        ),
+
+      setPlanQueueTarget: target =>
+        set(
+          state =>
+            state.planQueueTarget?.id === target?.id
+              ? state
+              : { planQueueTarget: target },
+          undefined,
+          'setPlanQueueTarget'
         ),
 
       setWorkflowRunsModalOpen: (open, target) =>
