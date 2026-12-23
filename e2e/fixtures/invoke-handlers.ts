@@ -51,6 +51,13 @@ export const defaultResponses: Record<string, unknown> = {
   add_project: project,
   get_worktree_pool_status: { idle: 0, filling: 0 },
 
+  // Worktree groups (stateful handlers in backend-mock.ts)
+  create_worktree_group: { id: 'group-1', name: 'Group', order: 0 },
+  rename_worktree_group: { id: 'group-1', name: 'Group', order: 0 },
+  delete_worktree_group: null,
+  reorder_worktree_groups: null,
+  move_worktree_to_group: null,
+
   // Plan queue
   get_plan_queue: {
     paused: false,
@@ -279,6 +286,19 @@ function delegationSessions(childRunning: boolean) {
       last_run_status: 'completed',
     },
   ]
+}
+
+/**
+ * `get_server_capabilities` override that turns on worktree groups. e2e runs
+ * as web access, so group specs must pass it in their invoke overrides.
+ */
+export const worktreeGroupsCapabilities = {
+  schemaVersion: 1,
+  appVersion: 'e2e',
+  apiProtocol: 1,
+  apiProtocolMin: 1,
+  capabilities: { worktreeGroups: 1 },
+  magicPrompts: [],
 }
 
 export const sessionFixtures: Record<

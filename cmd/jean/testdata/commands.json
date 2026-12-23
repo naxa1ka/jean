@@ -629,6 +629,12 @@
       "securityContext"
     ]
   },
+  "create_worktree_group": {
+    "args": [
+      "name",
+      "projectId"
+    ]
+  },
   "delete_ai_checkpoint": {
     "args": [
       "checkpointId",
@@ -684,6 +690,12 @@
     "args": [
       "skipTeardown",
       "worktreeId"
+    ]
+  },
+  "delete_worktree_group": {
+    "args": [
+      "groupId",
+      "projectId"
     ]
   },
   "dequeue_message": {
@@ -2303,6 +2315,14 @@
       "worktreePath"
     ]
   },
+  "move_worktree_to_group": {
+    "args": [
+      "groupId",
+      "projectId",
+      "worktreeId",
+      "worktreeIds"
+    ]
+  },
   "open_branch_on_github": {
     "args": [
       "branch",
@@ -2684,6 +2704,13 @@
       "worktreeId"
     ]
   },
+  "rename_worktree_group": {
+    "args": [
+      "groupId",
+      "name",
+      "projectId"
+    ]
+  },
   "reorder_items": {
     "args": [
       "itemIds",
@@ -2699,6 +2726,12 @@
     "args": [
       "sessionIds",
       "worktreeId"
+    ]
+  },
+  "reorder_worktree_groups": {
+    "args": [
+      "groupIds",
+      "projectId"
     ]
   },
   "reorder_worktrees": {
