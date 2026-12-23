@@ -1,5 +1,9 @@
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
-import { useSettingsTargetServerId } from '@/lib/settings-target'
+import {
+  useOptionalSettingsTargetServerId,
+  useSettingsTargetServerId,
+} from '@/lib/settings-target'
+import { hasLocalMachine, isJeanMobileShell } from '@/lib/mobile-shell'
 import React, {
   useState,
   useCallback,
@@ -8,7 +12,11 @@ import React, {
   useRef,
   type FC,
 } from 'react'
-import { invoke, signOutOfWebAccess } from '@/lib/transport'
+import {
+  invoke,
+  invokeForOptionalServer,
+  signOutOfWebAccess,
+} from '@/lib/transport'
 import { loginArgsForBackend } from '@/lib/cli-auth'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -66,6 +74,14 @@ import {
   glabCliQueryKeys,
 } from '@/services/glab-cli'
 import {
+  useTeaCliStatus,
+  useTeaCliAuth,
+  useTeaPathDetection,
+  useAvailableTeaVersions,
+  teaCliQueryKeys,
+} from '@/services/tea-cli'
+import { FORGE_CLIS } from '@/services/forge-cli'
+import {
   useCodexCliStatus,
   useCodexCliAuth,
   useAvailableCodexVersions,
@@ -90,6 +106,7 @@ import {
   useOpenCodePathDetection,
 } from '@/services/opencode-cli'
 import { useUIStore } from '@/store/ui-store'
+import { useSettingsCliLoginModal } from '@/hooks/useSettingsCliLoginModal'
 import {
   getCursorInstallCommand,
   useCursorCliStatus,
@@ -136,6 +153,7 @@ import {
 import type { ClaudeAuthStatus } from '@/types/claude-cli'
 import type { GhAuthStatus } from '@/types/gh-cli'
 import type { GlabAuthStatus } from '@/types/glab-cli'
+import type { TeaAuthStatus } from '@/types/tea-cli'
 import type { CodexAuthStatus } from '@/types/codex-cli'
 import type { CodeRabbitAuthStatus } from '@/types/coderabbit-cli'
 import type { OpenCodeAuthStatus } from '@/types/opencode-cli'
@@ -195,14 +213,15 @@ import {
   type TerminalApp,
   type EditorApp,
   type NotificationSound,
+  type PushNotificationKind,
+  pushNotificationKindOptions,
+  type PushAwayMinutes,
+  pushAwayMinutesOptions,
   openInDefaultOptions,
   type OpenInDefault,
   newSessionKindOptions,
   type NewSessionKind,
-  CLOSE_CONFIRM_BYPASS_MODIFIERS,
-  type CloseConfirmBypassModifier,
 } from '@/types/preferences'
-import { closeConfirmBypassLabel } from '@/lib/confirm-bypass'
 import {
   COMMANDCODE_MODEL_OPTIONS,
   CURSOR_MODEL_OPTIONS,
@@ -220,7 +239,10 @@ import {
 } from '@/components/chat/toolbar/toolbar-utils'
 import { playNotificationSound } from '@/lib/sounds'
 import { CLIENT_BUILD_INFO } from '@/lib/build-info'
-import { getActiveRemoteConnection } from '@/lib/remote-connections'
+import {
+  getActiveRemoteConnection,
+  getRemoteConnections,
+} from '@/lib/remote-connections'
 import {
   fetchRemoteServerInfo,
   formatJeanVersionLabel,
@@ -245,7 +267,7 @@ import {
 } from '@/lib/cli-update'
 import { SettingsSection } from '../SettingsSection'
 import { InlineField } from '../InlineField'
-import { ArchivedWorktreesField } from './ArchivedWorktreesField'
+import { MaxSubagentsInput } from './MaxSubagentsInput'
 import { CliAuthActions } from '../CliAuthActions'
 import {
   CliChangeVersionButton,
@@ -259,13 +281,6 @@ import {
   resolveDefaultModelForBackend,
   resolvePiDefaultModel,
 } from '@/lib/session-defaults'
-
-const BYPASS_MODIFIER_LABELS: Record<CloseConfirmBypassModifier, string> = {
-  shift: closeConfirmBypassLabel('shift') ?? 'Shift',
-  alt: closeConfirmBypassLabel('alt') ?? 'Alt',
-  ctrl: closeConfirmBypassLabel('ctrl') ?? 'Ctrl',
-  none: 'Off',
-}
 
 type PreferencesPaneScope =
   | 'general'
@@ -343,7 +358,7 @@ function AutoCompactSelect({
 }) {
   return (
     <Select value={value} onValueChange={onValueChange}>
-      <SelectTrigger className="w-full sm:w-80">
+      <SelectTrigger>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -357,17 +372,48 @@ function AutoCompactSelect({
   )
 }
 
+/** Jean-managed CLIs that Settings can uninstall (falls back to PATH). */
+const MANAGED_CLIS = {
+  claude: { name: 'Claude CLI', queryKeys: claudeCliQueryKeys.all },
+  codex: { name: 'Codex CLI', queryKeys: codexCliQueryKeys.all },
+  opencode: { name: 'OpenCode CLI', queryKeys: opencodeCliQueryKeys.all },
+  pi: { name: 'PI CLI', queryKeys: piCliQueryKeys.all },
+  gh: { name: FORGE_CLIS.gh.name, queryKeys: ghCliQueryKeys.all },
+  glab: { name: FORGE_CLIS.glab.name, queryKeys: glabCliQueryKeys.all },
+  tea: { name: FORGE_CLIS.tea.name, queryKeys: teaCliQueryKeys.all },
+  coderabbit: {
+    name: 'CodeRabbit CLI',
+    queryKeys: coderabbitCliQueryKeys.all,
+  },
+  commandcode: {
+    name: 'Command Code CLI',
+    queryKeys: commandcodeCliQueryKeys.all,
+  },
+  grok: { name: 'Grok CLI', queryKeys: grokCliQueryKeys.all },
+  kimi: { name: 'Kimi Code CLI', queryKeys: kimiCliQueryKeys.all },
+  devin: { name: 'Devin CLI', queryKeys: devinCliQueryKeys.all },
+} as const satisfies Record<
+  string,
+  { name: string; queryKeys: readonly unknown[] }
+>
+type ManagedCli = keyof typeof MANAGED_CLIS
+
 export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   scope = 'general',
 }) => {
   const isGeneralScope = scope === 'general'
   const serverId = useSettingsTargetServerId()
+  const optionalServerId = useOptionalSettingsTargetServerId()
   const { installedBackends } = useInstalledBackends({
     enabled: isGeneralScope,
     serverId,
   })
   const queryClient = useQueryClient()
-  const activeRemoteConnection = getActiveRemoteConnection()
+  // The server whose version the footer shows: the Settings target when it is
+  // a remote server, else the remote this client is connected to.
+  const activeRemoteConnection = optionalServerId
+    ? (getRemoteConnections().find(c => c.id === optionalServerId) ?? null)
+    : getActiveRemoteConnection()
   const { data: remoteServerInfo, isLoading: isRemoteServerInfoLoading } =
     useQuery({
       queryKey: ['remote-server-info', activeRemoteConnection?.id],
@@ -389,9 +435,10 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   const codexReasoning = getCatalogModelReasoning(
     modelCatalog,
     'codex',
-    preferences?.selected_codex_model ?? 'gpt-6.1-sol'
+    preferences?.selected_codex_model ?? 'gpt-6.3-astra'
   )
-  const selectedCodexModel = preferences?.selected_codex_model ?? 'gpt-6.1-sol'
+  const selectedCodexModel =
+    preferences?.selected_codex_model ?? 'gpt-6.3-astra'
   const selectedCodexReasoningOptions = withAdaptiveEffortOption(
     codexReasoning?.type === 'effort'
       ? codexReasoning.levels
@@ -423,20 +470,9 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   const isWebAccessView = !isNativeApp()
   const webAccessSoundsEnabled = preferences?.web_access_sounds_enabled ?? true
   const soundsEnabledInCurrentView = !isWebAccessView || webAccessSoundsEnabled
-  const [deleteCliTarget, setDeleteCliTarget] = useState<
-    | 'claude'
-    | 'codex'
-    | 'opencode'
-    | 'pi'
-    | 'gh'
-    | 'glab'
-    | 'coderabbit'
-    | 'commandcode'
-    | 'grok'
-    | 'kimi'
-    | 'devin'
-    | null
-  >(null)
+  const [deleteCliTarget, setDeleteCliTarget] = useState<ManagedCli | null>(
+    null
+  )
   const [isDeletingCli, setIsDeletingCli] = useState(false)
 
   const customCliProfiles = useMemo(
@@ -476,6 +512,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   const { data: opencodePathDetection } = useOpenCodePathDetection()
   const { data: ghPathDetection } = useGhPathDetection()
   const { data: glabPathDetection } = useGlabPathDetection()
+  const { data: teaPathDetection } = useTeaPathDetection()
   const { data: coderabbitPathDetection } = useCodeRabbitPathDetection()
   const { data: cursorPathDetection } = useCursorPathDetection()
   const { data: piPathDetection } = usePiPathDetection()
@@ -496,6 +533,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     isNewerVersion(claudeLatestStable.version, cliStatus.version)
   const { data: ghStatus, isLoading: isGhLoading } = useGhCliStatus()
   const { data: glabStatus, isLoading: isGlabLoading } = useGlabCliStatus()
+  const { data: teaStatus, isLoading: isTeaLoading } = useTeaCliStatus()
   const { data: cursorStatus, isLoading: isCursorLoading } =
     useCursorCliStatus()
   const { data: piStatus, isLoading: isPiLoading } = usePiCliStatus()
@@ -522,6 +560,16 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     !!glabStatus?.version &&
     !!glabLatestStable &&
     isNewerVersion(glabLatestStable.version, glabStatus.version)
+  const isTeaPathSource = preferences?.tea_cli_source === 'path'
+  const { data: teaVersions, isLoading: isTeaVersionsLoading } =
+    useAvailableTeaVersions({
+      enabled: isTeaPathSource && !!teaStatus?.installed,
+    })
+  const teaLatestStable = teaVersions?.find(v => !v.prerelease)
+  const teaHasUpdate =
+    !!teaStatus?.version &&
+    !!teaLatestStable &&
+    isNewerVersion(teaLatestStable.version, teaStatus.version)
   const { data: codexStatus, isLoading: isCodexLoading } = useCodexCliStatus()
   const isCodexPathSource = preferences?.codex_cli_source === 'path'
   const { data: codexVersions, isLoading: isCodexVersionsLoading } =
@@ -571,6 +619,9 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   })
   const { data: glabAuth, isLoading: isGlabAuthLoading } = useGlabCliAuth({
     enabled: !!glabStatus?.installed,
+  })
+  const { data: teaAuth, isLoading: isTeaAuthLoading } = useTeaCliAuth({
+    enabled: !!teaStatus?.installed,
   })
   const { data: codexAuth, isLoading: isCodexAuthLoading } = useCodexCliAuth({
     enabled: !!codexStatus?.installed,
@@ -632,6 +683,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     claude: preferences?.claude_cli_source,
     gh: preferences?.gh_cli_source,
     glab: preferences?.glab_cli_source,
+    tea: preferences?.tea_cli_source,
     codex: preferences?.codex_cli_source,
     opencode: preferences?.opencode_cli_source,
     pi: preferences?.pi_cli_source,
@@ -646,6 +698,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
       claude: preferences?.claude_cli_source,
       gh: preferences?.gh_cli_source,
       glab: preferences?.glab_cli_source,
+      tea: preferences?.tea_cli_source,
       codex: preferences?.codex_cli_source,
       opencode: preferences?.opencode_cli_source,
       pi: preferences?.pi_cli_source,
@@ -663,6 +716,9 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     }
     if (cur.glab !== prevSources.current.glab) {
       queryClient.invalidateQueries({ queryKey: glabCliQueryKeys.status() })
+    }
+    if (cur.tea !== prevSources.current.tea) {
+      queryClient.invalidateQueries({ queryKey: teaCliQueryKeys.status() })
     }
     if (cur.codex !== prevSources.current.codex) {
       queryClient.invalidateQueries({ queryKey: codexCliQueryKeys.status() })
@@ -697,6 +753,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     preferences?.claude_cli_source,
     preferences?.gh_cli_source,
     preferences?.glab_cli_source,
+    preferences?.tea_cli_source,
     preferences?.codex_cli_source,
     preferences?.opencode_cli_source,
     preferences?.pi_cli_source,
@@ -724,6 +781,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   const [checkingClaudeAuth, setCheckingClaudeAuth] = useState(false)
   const [checkingGhAuth, setCheckingGhAuth] = useState(false)
   const [checkingGlabAuth, setCheckingGlabAuth] = useState(false)
+  const [checkingTeaAuth, setCheckingTeaAuth] = useState(false)
   const [checkingCodexAuth, setCheckingCodexAuth] = useState(false)
   const [checkingCodeRabbitAuth, setCheckingCodeRabbitAuth] = useState(false)
   const [checkingOpenCodeAuth, setCheckingOpenCodeAuth] = useState(false)
@@ -741,8 +799,17 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
   const [yoloModelPopoverOpen, setYoloModelPopoverOpen] = useState(false)
 
   // Use global ui-store for CLI modals
-  const openCliUpdateModal = useUIStore(state => state.openCliUpdateModal)
-  const openCliLoginModal = useUIStore(state => state.openCliLoginModal)
+  // The modal renders outside Settings, so it gets the settings target server
+  // from the store instead of SettingsTargetProvider.
+  const openCliUpdateModalInStore = useUIStore(
+    state => state.openCliUpdateModal
+  )
+  const openCliUpdateModal = useCallback(
+    (type: Parameters<typeof openCliUpdateModalInStore>[0]) =>
+      openCliUpdateModalInStore(type, optionalServerId),
+    [openCliUpdateModalInStore, optionalServerId]
+  )
+  const openCliLoginModal = useSettingsCliLoginModal()
 
   const handleModelChange = (value: ClaudeModel) => {
     if (preferences) {
@@ -957,58 +1024,30 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     }
   }
 
+  const managedCliPathFound: Record<ManagedCli, boolean | undefined> = {
+    claude: pathDetection?.found,
+    codex: codexPathDetection?.found,
+    opencode: opencodePathDetection?.found,
+    pi: piPathDetection?.found,
+    gh: ghPathDetection?.found,
+    glab: glabPathDetection?.found,
+    tea: teaPathDetection?.found,
+    coderabbit: coderabbitPathDetection?.found,
+    commandcode: commandcodePathDetection?.found,
+    grok: grokPathDetection?.found,
+    kimi: kimiPathDetection?.found,
+    devin: devinPathDetection?.found,
+  }
+
   const handleConfirmDeleteCli = async () => {
     if (!deleteCliTarget) return
     const target = deleteCliTarget
-    const labelMap = {
-      claude: { name: 'Claude CLI', cmd: 'uninstall_claude_cli' as const },
-      codex: { name: 'Codex CLI', cmd: 'uninstall_codex_cli' as const },
-      opencode: {
-        name: 'OpenCode CLI',
-        cmd: 'uninstall_opencode_cli' as const,
-      },
-      pi: { name: 'PI CLI', cmd: 'uninstall_pi_cli' as const },
-      gh: { name: 'GitHub CLI', cmd: 'uninstall_gh_cli' as const },
-      glab: { name: 'GitLab CLI', cmd: 'uninstall_glab_cli' as const },
-      coderabbit: {
-        name: 'CodeRabbit CLI',
-        cmd: 'uninstall_coderabbit_cli' as const,
-      },
-      commandcode: {
-        name: 'Command Code CLI',
-        cmd: 'uninstall_commandcode_cli' as const,
-      },
-      grok: { name: 'Grok CLI', cmd: 'uninstall_grok_cli' as const },
-      kimi: { name: 'Kimi Code CLI', cmd: 'uninstall_kimi_cli' as const },
-      devin: { name: 'Devin CLI', cmd: 'uninstall_devin_cli' as const },
-    }
-    const { name, cmd } = labelMap[target]
+    const { name, queryKeys } = MANAGED_CLIS[target]
     setIsDeletingCli(true)
     const toastId = toast.loading(`Removing Jean-managed ${name}...`)
     try {
-      await invoke(cmd)
-      const sourceKey =
-        target === 'claude'
-          ? 'claude_cli_source'
-          : target === 'codex'
-            ? 'codex_cli_source'
-            : target === 'opencode'
-              ? 'opencode_cli_source'
-              : target === 'pi'
-                ? 'pi_cli_source'
-                : target === 'gh'
-                  ? 'gh_cli_source'
-                  : target === 'commandcode'
-                    ? 'commandcode_cli_source'
-                    : target === 'grok'
-                      ? 'grok_cli_source'
-                      : target === 'kimi'
-                        ? 'kimi_cli_source'
-                        : target === 'devin'
-                          ? 'devin_cli_source'
-                          : target === 'glab'
-                            ? 'glab_cli_source'
-                            : 'coderabbit_cli_source'
+      await invokeForOptionalServer(optionalServerId, `uninstall_${target}_cli`)
+      const sourceKey = `${target}_cli_source` as const
       await new Promise<void>((resolve, reject) => {
         patchPreferences.mutate(
           { [sourceKey]: 'path' } as Partial<AppPreferences>,
@@ -1018,51 +1057,8 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           }
         )
       })
-      const queryKeys =
-        target === 'claude'
-          ? claudeCliQueryKeys.all
-          : target === 'codex'
-            ? codexCliQueryKeys.all
-            : target === 'opencode'
-              ? opencodeCliQueryKeys.all
-              : target === 'pi'
-                ? piCliQueryKeys.all
-                : target === 'gh'
-                  ? ghCliQueryKeys.all
-                  : target === 'commandcode'
-                    ? commandcodeCliQueryKeys.all
-                    : target === 'grok'
-                      ? grokCliQueryKeys.all
-                      : target === 'kimi'
-                        ? kimiCliQueryKeys.all
-                        : target === 'devin'
-                          ? devinCliQueryKeys.all
-                          : target === 'glab'
-                            ? glabCliQueryKeys.all
-                            : coderabbitCliQueryKeys.all
       queryClient.invalidateQueries({ queryKey: queryKeys })
-      const pathFound =
-        target === 'claude'
-          ? pathDetection?.found
-          : target === 'codex'
-            ? codexPathDetection?.found
-            : target === 'opencode'
-              ? opencodePathDetection?.found
-              : target === 'pi'
-                ? piPathDetection?.found
-                : target === 'gh'
-                  ? ghPathDetection?.found
-                  : target === 'commandcode'
-                    ? commandcodePathDetection?.found
-                    : target === 'grok'
-                      ? grokPathDetection?.found
-                      : target === 'kimi'
-                        ? kimiPathDetection?.found
-                        : target === 'devin'
-                          ? devinPathDetection?.found
-                          : target === 'glab'
-                            ? glabPathDetection?.found
-                            : coderabbitPathDetection?.found
+      const pathFound = managedCliPathFound[target]
       if (pathFound) {
         toast.success(`Jean-managed ${name} removed. Using system PATH.`, {
           id: toastId,
@@ -1101,6 +1097,19 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
         {
           onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: glabCliQueryKeys.all })
+          },
+        }
+      )
+    }
+  }
+
+  const handleTeaSourceChange = (value: 'jean' | 'path') => {
+    if (preferences) {
+      patchPreferences.mutate(
+        { tea_cli_source: value },
+        {
+          onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: teaCliQueryKeys.all })
           },
         }
       )
@@ -1524,6 +1533,31 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     }
   }
 
+  const handlePushHideSessionNamesChange = (checked: boolean) => {
+    if (preferences) {
+      patchPreferences.mutate({ push_hide_session_names: checked })
+    }
+  }
+
+  const handlePushAwayMinutesChange = (value: string) => {
+    if (preferences) {
+      patchPreferences.mutate({
+        push_away_minutes: Number(value) as PushAwayMinutes,
+      })
+    }
+  }
+
+  const handlePushKindChange = (
+    kind: PushNotificationKind,
+    enabled: boolean
+  ) => {
+    if (!preferences) return
+    const muted = (preferences.push_muted_kinds ?? []).filter(k => k !== kind)
+    patchPreferences.mutate({
+      push_muted_kinds: enabled ? muted : [...muted, kind],
+    })
+  }
+
   const handleClaudeLogin = useCallback(async () => {
     if (!cliStatus?.path) return
 
@@ -1605,6 +1639,30 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     openCliLoginModal('glab', glabStatus.path, ['auth', 'login'])
   }, [glabStatus?.path, openCliLoginModal, queryClient, serverId])
 
+  const handleTeaLogin = useCallback(async () => {
+    if (!teaStatus?.path) return
+
+    // First check if already authenticated
+    setCheckingTeaAuth(true)
+    try {
+      // Invalidate cache and refetch to get fresh status
+      await queryClient.invalidateQueries({ queryKey: teaCliQueryKeys.auth() })
+      const result = await queryClient.fetchQuery<TeaAuthStatus>({
+        queryKey: [...teaCliQueryKeys.auth(), serverId],
+      })
+
+      if (result?.authenticated) {
+        toast.success('Gitea CLI is already authenticated')
+        return
+      }
+    } finally {
+      setCheckingTeaAuth(false)
+    }
+
+    // Not authenticated, open login modal
+    openCliLoginModal('tea', teaStatus.path, FORGE_CLIS.tea.loginArgs)
+  }, [teaStatus?.path, openCliLoginModal, queryClient, serverId])
+
   const handleCodexLogin = useCallback(async () => {
     if (!codexStatus?.path) return
 
@@ -1638,7 +1696,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
         queryKey: coderabbitCliQueryKeys.auth(),
       })
       const result = await queryClient.fetchQuery<CodeRabbitAuthStatus>({
-        queryKey: coderabbitCliQueryKeys.auth(),
+        queryKey: [...coderabbitCliQueryKeys.auth(), serverId],
       })
 
       if (result?.authenticated) {
@@ -1650,7 +1708,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     }
 
     openCliLoginModal('coderabbit', coderabbitStatus.path, ['auth', 'login'])
-  }, [coderabbitStatus?.path, openCliLoginModal, queryClient])
+  }, [coderabbitStatus?.path, openCliLoginModal, queryClient, serverId])
 
   const handleOpenCodeLogin = useCallback(async () => {
     if (!opencodeStatus?.path) return
@@ -1690,6 +1748,11 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     if (!glabStatus?.path) return
     openCliLoginModal('glab', glabStatus.path, ['auth', 'login'])
   }, [glabStatus?.path, openCliLoginModal])
+
+  const handleTeaRelogin = useCallback(() => {
+    if (!teaStatus?.path) return
+    openCliLoginModal('tea', teaStatus.path, FORGE_CLIS.tea.loginArgs)
+  }, [teaStatus?.path, openCliLoginModal])
 
   const handleCodexRelogin = useCallback(() => {
     if (!codexStatus?.path) return
@@ -1741,7 +1804,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
 
   const handleCursorInstall = useCallback(async () => {
     try {
-      const installCommand = await getCursorInstallCommand()
+      const installCommand = await getCursorInstallCommand(optionalServerId)
       openCliLoginModal(
         'cursor',
         installCommand.command,
@@ -1753,7 +1816,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
         description: error instanceof Error ? error.message : String(error),
       })
     }
-  }, [openCliLoginModal])
+  }, [openCliLoginModal, optionalServerId])
 
   const handlePiLogin = useCallback(async () => {
     if (!piStatus?.path) return
@@ -1921,7 +1984,10 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
 
   return (
     <div
-      className={cn('space-y-6', backendPaneScopes.includes(scope) && 'w-full')}
+      className={cn(
+        'space-y-10',
+        backendPaneScopes.includes(scope) && 'w-full'
+      )}
     >
       {hasBackend() && scope === 'claude' && (
         <SettingsSection
@@ -2111,6 +2177,76 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
               ) : (
                 <CliChangeVersionButton
                   onClick={() => openCliUpdateModal('glab')}
+                />
+              )
+            }
+          />
+        </SettingsSection>
+      )}
+
+      {hasBackend() && scope === 'github' && (
+        <SettingsSection
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              Gitea CLI
+              <BetaBadge />
+            </span>
+          }
+          anchorId="pref-gitea-section-cli"
+          actions={
+            <CliAuthActions
+              installed={!!teaStatus?.installed}
+              checking={checkingTeaAuth || isTeaAuthLoading}
+              authenticated={!!teaAuth?.authenticated}
+              onSignIn={handleTeaLogin}
+              onSignInAgain={handleTeaRelogin}
+            />
+          }
+        >
+          <CliInstallFields
+            backendName="Gitea CLI"
+            binary="tea"
+            source={preferences?.tea_cli_source ?? 'jean'}
+            onSourceChange={handleTeaSourceChange}
+            pathDetection={teaPathDetection}
+            activePath={
+              preferences?.tea_cli_source === 'path'
+                ? teaPathDetection?.path
+                : teaStatus?.path
+            }
+            loading={isTeaLoading}
+            installed={!!teaStatus?.installed}
+            version={teaStatus?.version}
+            description={
+              teaStatus?.installed
+                ? 'Enables Gitea, Forgejo, and Codeberg issues and pull requests'
+                : 'Optional — enables Gitea, Forgejo, and Codeberg issues and pull requests'
+            }
+            onInstall={() => openCliUpdateModal('tea')}
+            onUninstall={() => setDeleteCliTarget('tea')}
+            actions={
+              isTeaPathSource ? (
+                <CliUpdateButton
+                  checking={isTeaVersionsLoading}
+                  hasUpdate={teaHasUpdate}
+                  latestVersion={teaLatestStable?.version}
+                  onUpdate={() => {
+                    const action = getPathUpdateAction(
+                      teaStatus?.path,
+                      teaPathDetection?.package_manager,
+                      'tea',
+                      null
+                    )
+                    if (action) {
+                      openCliLoginModal('tea', action[0], action[1], 'update')
+                    } else {
+                      openCliUpdateModal('tea')
+                    }
+                  }}
+                />
+              ) : (
+                <CliChangeVersionButton
+                  onClick={() => openCliUpdateModal('tea')}
                 />
               )
             }
@@ -2476,24 +2612,44 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Default model"
           anchorId="pref-claude-section-settings"
         >
-          <div className="space-y-4">
-            <InlineField
-              label="Model"
-              description={
-                defaultClaudeProvider
-                  ? `Routed via ${defaultClaudeProvider}`
-                  : undefined
-              }
+          <InlineField
+            label="Model"
+            description={
+              defaultClaudeProvider
+                ? `Routed via ${defaultClaudeProvider}`
+                : undefined
+            }
+          >
+            <Select
+              value={preferences?.selected_model ?? 'claude-opus-5-5'}
+              onValueChange={handleModelChange}
             >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {remoteClaudeModelOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
+
+          {claudeReasoning?.type === 'thinking' && (
+            <InlineField label="Thinking">
               <Select
-                value={preferences?.selected_model ?? 'claude-opus-5-5'}
-                onValueChange={handleModelChange}
+                value={preferences?.thinking_level ?? claudeReasoning.default}
+                onValueChange={value =>
+                  handleThinkingLevelChange(value as ThinkingLevel)
+                }
               >
-                <SelectTrigger className="w-full sm:w-80">
+                <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {remoteClaudeModelOptions.map(option => (
+                  {selectedClaudeReasoningOptions.map(option => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -2501,97 +2657,100 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
                 </SelectContent>
               </Select>
             </InlineField>
+          )}
 
-            {claudeReasoning?.type === 'thinking' && (
-              <InlineField label="Thinking">
-                <Select
-                  value={preferences?.thinking_level ?? claudeReasoning.default}
-                  onValueChange={value =>
-                    handleThinkingLevelChange(value as ThinkingLevel)
-                  }
-                >
-                  <SelectTrigger className="w-full sm:w-80">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {selectedClaudeReasoningOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-            )}
+          {claudeReasoning?.type === 'effort' && (
+            <InlineField label="Effort">
+              <Select
+                value={
+                  preferences?.default_effort_level ?? claudeReasoning.default
+                }
+                onValueChange={value =>
+                  handleEffortLevelChange(value as EffortLevel)
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {selectedClaudeReasoningOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+          )}
 
-            {claudeReasoning?.type === 'effort' && (
-              <InlineField label="Effort">
-                <Select
-                  value={
-                    preferences?.default_effort_level ?? claudeReasoning.default
-                  }
-                  onValueChange={value =>
-                    handleEffortLevelChange(value as EffortLevel)
-                  }
-                >
-                  <SelectTrigger className="w-full sm:w-80">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {selectedClaudeReasoningOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-            )}
-
-            <InlineField
-              label="Chrome browser integration"
-              description="Browser automation through the Chrome extension"
-            >
-              <Switch
-                checked={preferences?.chrome_enabled ?? true}
-                onCheckedChange={checked => {
-                  if (preferences) {
-                    patchPreferences.mutate({
-                      chrome_enabled: checked,
-                    })
-                  }
-                }}
-              />
-            </InlineField>
-            <InlineField
-              label="Steer running turn"
-              description="Send new prompts into the running turn"
-              help="Lands at the next tool call instead of queueing. macOS/Linux only; applies to new runs."
-            >
-              <Switch
-                checked={preferences?.claude_auto_steer_enabled ?? false}
-                onCheckedChange={handleClaudeAutoSteerToggle}
-              />
-            </InlineField>
-            <InlineField
-              label="Auto-compact window"
-              description="Context size that triggers auto-compaction"
-              help="Passed as --autocompact. Applies from the next message, also in running sessions. A CLAUDE_CODE_AUTO_COMPACT_WINDOW env var takes precedence."
-            >
-              <AutoCompactSelect
-                value={preferences?.claude_auto_compact_window ?? 'default'}
-                options={CLAUDE_AUTO_COMPACT_WINDOW_OPTIONS}
-                onValueChange={value => {
-                  if (preferences) {
-                    patchPreferences.mutate({
-                      claude_auto_compact_window:
-                        value === 'default' ? null : value,
-                    })
-                  }
-                }}
-              />
-            </InlineField>
-          </div>
+          <InlineField
+            label="Chrome browser integration"
+            description="Browser automation through the Chrome extension"
+          >
+            <Switch
+              checked={preferences?.chrome_enabled ?? true}
+              onCheckedChange={checked => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    chrome_enabled: checked,
+                  })
+                }
+              }}
+            />
+          </InlineField>
+          <InlineField
+            label="Steer running turn"
+            description="Send new prompts into the running turn"
+            help="Lands at the next tool call instead of queueing. macOS/Linux only; applies to new runs."
+          >
+            <Switch
+              checked={preferences?.claude_auto_steer_enabled ?? false}
+              onCheckedChange={handleClaudeAutoSteerToggle}
+            />
+          </InlineField>
+          <InlineField
+            label="Auto-compact window"
+            description="Context size that triggers auto-compaction"
+            help="Passed as --autocompact. Applies from the next message, also in running sessions. A CLAUDE_CODE_AUTO_COMPACT_WINDOW env var takes precedence."
+          >
+            <AutoCompactSelect
+              value={preferences?.claude_auto_compact_window ?? 'default'}
+              options={CLAUDE_AUTO_COMPACT_WINDOW_OPTIONS}
+              onValueChange={value => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    claude_auto_compact_window:
+                      value === 'default' ? null : value,
+                  })
+                }
+              }}
+            />
+          </InlineField>
+          <InlineField
+            label="Max subagents"
+            description="Subagents Claude can run at once"
+            help="Sets CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS for Jean's Claude runs. Empty uses Claude's default (20). No upper limit, but each subagent is a full model session, so high values use your plan limits fast. Applies from the next message."
+          >
+            <MaxSubagentsInput
+              ariaLabel="Claude max subagents"
+              placeholder="20 (default)"
+              value={preferences?.claude_max_concurrent_subagents ?? null}
+              onCommit={value => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    claude_max_concurrent_subagents: value,
+                  })
+                }
+              }}
+              onReset={() => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    claude_max_concurrent_subagents: null,
+                  })
+                }
+              }}
+            />
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -2600,115 +2759,128 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Default model"
           anchorId="pref-codex-section-settings"
         >
-          <div className="space-y-4">
-            <InlineField label="Model">
-              <Select
-                value={preferences?.selected_codex_model ?? 'gpt-6.1-sol'}
-                onValueChange={handleCodexModelChange}
-              >
-                <SelectTrigger className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {remoteCodexDefaultModelOptions.map(option => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </InlineField>
-
-            <InlineField label="Reasoning effort">
-              <Select
-                value={preferences?.default_codex_reasoning_effort ?? 'high'}
-                onValueChange={handleCodexReasoningChange}
-              >
-                <SelectTrigger className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {selectedCodexReasoningOptions.map(option => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </InlineField>
-
-            <InlineField
-              label="Model verbosity"
-              description="How much text Codex writes while it works"
+          <InlineField label="Model">
+            <Select
+              value={preferences?.selected_codex_model ?? 'gpt-6.3-astra'}
+              onValueChange={handleCodexModelChange}
             >
-              <Select
-                value={preferences?.default_codex_model_verbosity ?? 'medium'}
-                onValueChange={handleCodexModelVerbosityChange}
-              >
-                <SelectTrigger className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {codexModelVerbosityOptions.map(option => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </InlineField>
-
-            <InlineField
-              label="Goal execution mode"
-              description="Mode for Codex and Claude /goal runs"
-            >
-              <Select
-                value={preferences?.codex_goal_execution_mode ?? 'build'}
-                onValueChange={handleCodexGoalExecutionModeChange}
-              >
-                <SelectTrigger className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="build">
-                    Auto-accept edits / legacy Build
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {remoteCodexDefaultModelOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
                   </SelectItem>
-                  <SelectItem value="yolo">Full access</SelectItem>
-                </SelectContent>
-              </Select>
-            </InlineField>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
 
-            <InlineField
-              label="Steer running turn"
-              description="Inject new prompts into the running turn instead of queueing"
+          <InlineField label="Reasoning effort">
+            <Select
+              value={preferences?.default_codex_reasoning_effort ?? 'high'}
+              onValueChange={handleCodexReasoningChange}
             >
-              <Switch
-                checked={preferences?.codex_auto_steer_enabled ?? false}
-                onCheckedChange={handleCodexAutoSteerToggle}
-              />
-            </InlineField>
-            <InlineField
-              label="Auto-compact limit"
-              description="Context size that triggers auto-compaction"
-              help="Sets model_auto_compact_token_limit for Jean's Codex threads. Applies from the next message. A value above the model's context window has no effect."
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {selectedCodexReasoningOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
+
+          <InlineField
+            label="Model verbosity"
+            description="How much text Codex writes while it works"
+          >
+            <Select
+              value={preferences?.default_codex_model_verbosity ?? 'medium'}
+              onValueChange={handleCodexModelVerbosityChange}
             >
-              <AutoCompactSelect
-                value={
-                  preferences?.codex_auto_compact_token_limit?.toString() ??
-                  'default'
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {codexModelVerbosityOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
+
+          <InlineField
+            label="Goal execution mode"
+            description="Mode for Codex and Claude /goal runs"
+          >
+            <Select
+              value={preferences?.codex_goal_execution_mode ?? 'build'}
+              onValueChange={handleCodexGoalExecutionModeChange}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="build">
+                  Auto-accept edits / legacy Build
+                </SelectItem>
+                <SelectItem value="yolo">Full access</SelectItem>
+              </SelectContent>
+            </Select>
+          </InlineField>
+
+          <InlineField
+            label="Steer running turn"
+            description="Inject new prompts into the running turn instead of queueing"
+          >
+            <Switch
+              checked={preferences?.codex_auto_steer_enabled ?? false}
+              onCheckedChange={handleCodexAutoSteerToggle}
+            />
+          </InlineField>
+          <InlineField
+            label="Auto-compact limit"
+            description="Context size that triggers auto-compaction"
+            help="Sets model_auto_compact_token_limit for Jean's Codex threads. Applies from the next message. A value above the model's context window has no effect."
+          >
+            <AutoCompactSelect
+              value={
+                preferences?.codex_auto_compact_token_limit?.toString() ??
+                'default'
+              }
+              options={CODEX_AUTO_COMPACT_TOKEN_LIMIT_OPTIONS}
+              onValueChange={value => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    codex_auto_compact_token_limit:
+                      value === 'default' ? null : Number(value),
+                  })
                 }
-                options={CODEX_AUTO_COMPACT_TOKEN_LIMIT_OPTIONS}
-                onValueChange={value => {
-                  if (preferences) {
-                    patchPreferences.mutate({
-                      codex_auto_compact_token_limit:
-                        value === 'default' ? null : Number(value),
-                    })
-                  }
-                }}
-              />
-            </InlineField>
-          </div>
+              }}
+            />
+          </InlineField>
+          <InlineField
+            label="Max subagents"
+            description="Subagent threads Codex can run at once"
+            help="Sets agents.max_threads for Jean's Codex threads (default 3, no upper limit). Each subagent is a full model session, so high values use your plan limits fast. Applies from the next message."
+          >
+            <MaxSubagentsInput
+              ariaLabel="Codex max subagents"
+              value={preferences?.codex_max_agent_threads ?? 3}
+              onCommit={value => {
+                if (preferences) {
+                  patchPreferences.mutate({ codex_max_agent_threads: value })
+                }
+              }}
+            />
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -2717,94 +2889,98 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Default model"
           anchorId="pref-opencode-section-settings"
         >
-          <div className="space-y-4">
-            <InlineField label="Model">
-              <Popover
-                open={openCodeModelPopoverOpen}
-                onOpenChange={setOpenCodeModelPopoverOpen}
-              >
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={openCodeModelPopoverOpen}
-                    aria-label="Select OpenCode model"
-                    className="w-80 max-w-full justify-between"
-                  >
-                    <span className="max-w-[16rem] truncate text-left">
-                      {selectedOpenCodeModelLabel}
-                    </span>
-                    {openCodeModelOptions.length > 1 && (
-                      <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
-                    )}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  className="w-[var(--radix-popover-trigger-width)] p-0"
+          <InlineField label="Model">
+            <Popover
+              open={openCodeModelPopoverOpen}
+              onOpenChange={setOpenCodeModelPopoverOpen}
+            >
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={openCodeModelPopoverOpen}
+                  aria-label="Select OpenCode model"
+                  className="w-full justify-between sm:w-56"
                 >
-                  <Command>
-                    <CommandInput placeholder="Search models..." />
-                    <CommandList onWheel={e => e.stopPropagation()}>
-                      <CommandEmpty>No models found.</CommandEmpty>
-                      <CommandGroup>
-                        {openCodeModelOptions.map(option => (
-                          <CommandItem
-                            key={option.value}
-                            value={`${option.label} ${option.value}`}
-                            onSelect={() => {
-                              handleOpenCodeModelChange(option.value)
-                              setOpenCodeModelPopoverOpen(false)
-                            }}
+                  <span
+                    className="min-w-0 truncate text-left"
+                    title={selectedOpenCodeModelLabel}
+                  >
+                    {selectedOpenCodeModelLabel}
+                  </span>
+                  {openCodeModelOptions.length > 1 && (
+                    <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="w-96 max-w-[calc(100vw-2rem)] min-w-[var(--radix-popover-trigger-width)] p-0"
+              >
+                <Command>
+                  <CommandInput placeholder="Search models..." />
+                  <CommandList onWheel={e => e.stopPropagation()}>
+                    <CommandEmpty>No models found.</CommandEmpty>
+                    <CommandGroup>
+                      {openCodeModelOptions.map(option => (
+                        <CommandItem
+                          key={option.value}
+                          value={`${option.label} ${option.value}`}
+                          onSelect={() => {
+                            handleOpenCodeModelChange(option.value)
+                            setOpenCodeModelPopoverOpen(false)
+                          }}
+                        >
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            title={option.label}
                           >
-                            <span className="max-w-[18rem] truncate">
-                              {option.label}
-                            </span>
-                            <Check
-                              className={cn(
-                                'ml-auto h-4 w-4',
-                                selectedOpenCodeModel === option.value
-                                  ? 'opacity-100'
-                                  : 'opacity-0'
-                              )}
-                            />
-                          </CommandItem>
-                        ))}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
-            </InlineField>
-            <InlineField
-              label="Steer running turn"
-              description="Inject new prompts into the running turn instead of queueing"
-            >
-              <Switch
-                checked={preferences?.opencode_auto_steer_enabled ?? false}
-                onCheckedChange={handleOpenCodeAutoSteerToggle}
-              />
-            </InlineField>
-            <InlineField
-              label="Auto-compact"
-              description="Compact the session when the context is full"
-              help="Sets compaction.auto through OPENCODE_CONFIG_CONTENT. Applies when Jean next starts the OpenCode server (after all OpenCode sessions are idle). Has no effect on an OpenCode server that Jean did not start."
-            >
-              <AutoCompactSelect
-                value={toAutoCompactToggleValue(
-                  preferences?.opencode_auto_compact
-                )}
-                options={autoCompactToggleOptions('OpenCode')}
-                onValueChange={value => {
-                  if (preferences) {
-                    patchPreferences.mutate({
-                      opencode_auto_compact: fromAutoCompactToggleValue(value),
-                    })
-                  }
-                }}
-              />
-            </InlineField>
-          </div>
+                            {option.label}
+                          </span>
+                          <Check
+                            className={cn(
+                              'ml-auto h-4 w-4',
+                              selectedOpenCodeModel === option.value
+                                ? 'opacity-100'
+                                : 'opacity-0'
+                            )}
+                          />
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
+          </InlineField>
+          <InlineField
+            label="Steer running turn"
+            description="Inject new prompts into the running turn instead of queueing"
+          >
+            <Switch
+              checked={preferences?.opencode_auto_steer_enabled ?? false}
+              onCheckedChange={handleOpenCodeAutoSteerToggle}
+            />
+          </InlineField>
+          <InlineField
+            label="Auto-compact"
+            description="Compact the session when the context is full"
+            help="Sets compaction.auto through OPENCODE_CONFIG_CONTENT. Applies when Jean next starts the OpenCode server (after all OpenCode sessions are idle). Has no effect on an OpenCode server that Jean did not start."
+          >
+            <AutoCompactSelect
+              value={toAutoCompactToggleValue(
+                preferences?.opencode_auto_compact
+              )}
+              options={autoCompactToggleOptions('OpenCode')}
+              onValueChange={value => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    opencode_auto_compact: fromAutoCompactToggleValue(value),
+                  })
+                }
+              }}
+            />
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -2813,66 +2989,70 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Default model"
           anchorId="pref-cursor-section-settings"
         >
-          <div className="space-y-4">
-            <InlineField label="Model">
-              <Popover
-                open={cursorModelPopoverOpen}
-                onOpenChange={setCursorModelPopoverOpen}
-              >
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={cursorModelPopoverOpen}
-                    aria-label="Select Cursor model"
-                    className="w-80 max-w-full justify-between"
-                  >
-                    <span className="max-w-[16rem] truncate text-left">
-                      {selectedCursorModelLabel}
-                    </span>
-                    {cursorModelOptions.length > 1 && (
-                      <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
-                    )}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  className="w-[var(--radix-popover-trigger-width)] p-0"
+          <InlineField label="Model">
+            <Popover
+              open={cursorModelPopoverOpen}
+              onOpenChange={setCursorModelPopoverOpen}
+            >
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={cursorModelPopoverOpen}
+                  aria-label="Select Cursor model"
+                  className="w-full justify-between sm:w-56"
                 >
-                  <Command>
-                    <CommandInput placeholder="Search models..." />
-                    <CommandList onWheel={e => e.stopPropagation()}>
-                      <CommandEmpty>No models found.</CommandEmpty>
-                      <CommandGroup>
-                        {cursorModelOptions.map(option => (
-                          <CommandItem
-                            key={option.value}
-                            value={`${option.label} ${option.value}`}
-                            onSelect={() => {
-                              handleCursorModelChange(option.value)
-                              setCursorModelPopoverOpen(false)
-                            }}
+                  <span
+                    className="min-w-0 truncate text-left"
+                    title={selectedCursorModelLabel}
+                  >
+                    {selectedCursorModelLabel}
+                  </span>
+                  {cursorModelOptions.length > 1 && (
+                    <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="w-96 max-w-[calc(100vw-2rem)] min-w-[var(--radix-popover-trigger-width)] p-0"
+              >
+                <Command>
+                  <CommandInput placeholder="Search models..." />
+                  <CommandList onWheel={e => e.stopPropagation()}>
+                    <CommandEmpty>No models found.</CommandEmpty>
+                    <CommandGroup>
+                      {cursorModelOptions.map(option => (
+                        <CommandItem
+                          key={option.value}
+                          value={`${option.label} ${option.value}`}
+                          onSelect={() => {
+                            handleCursorModelChange(option.value)
+                            setCursorModelPopoverOpen(false)
+                          }}
+                        >
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            title={option.label}
                           >
-                            <span className="max-w-[18rem] truncate">
-                              {option.label}
-                            </span>
-                            <Check
-                              className={cn(
-                                'ml-auto h-4 w-4',
-                                selectedCursorModel === option.value
-                                  ? 'opacity-100'
-                                  : 'opacity-0'
-                              )}
-                            />
-                          </CommandItem>
-                        ))}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
-            </InlineField>
-          </div>
+                            {option.label}
+                          </span>
+                          <Check
+                            className={cn(
+                              'ml-auto h-4 w-4',
+                              selectedCursorModel === option.value
+                                ? 'opacity-100'
+                                : 'opacity-0'
+                            )}
+                          />
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -2881,107 +3061,111 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Default model"
           anchorId="pref-pi-section-settings"
         >
-          <div className="space-y-4">
-            <InlineField
-              label="Model"
-              description={
-                <>From the active PI provider. Use Relogin to change it.</>
-              }
+          <InlineField
+            label="Model"
+            description={
+              <>From the active PI provider. Use Relogin to change it.</>
+            }
+          >
+            <Popover
+              open={piModelPopoverOpen}
+              onOpenChange={setPiModelPopoverOpen}
             >
-              <Popover
-                open={piModelPopoverOpen}
-                onOpenChange={setPiModelPopoverOpen}
-              >
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={piModelPopoverOpen}
-                    aria-label="Select PI model"
-                    className="w-80 max-w-full justify-between"
-                  >
-                    <span className="max-w-[16rem] truncate text-left">
-                      {selectedPiModelLabel}
-                    </span>
-                    {piModelOptions.length > 1 && (
-                      <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
-                    )}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  className="w-[var(--radix-popover-trigger-width)] p-0"
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={piModelPopoverOpen}
+                  aria-label="Select PI model"
+                  className="w-full justify-between sm:w-56"
                 >
-                  <Command>
-                    <CommandInput placeholder="Search models..." />
-                    <CommandList onWheel={e => e.stopPropagation()}>
-                      <CommandEmpty>No models found.</CommandEmpty>
-                      <CommandGroup>
-                        {piModelOptions.map(option => (
-                          <CommandItem
-                            key={option.value}
-                            value={`${option.label} ${option.value}`}
-                            onSelect={() => {
-                              handlePiModelChange(option.value)
-                              setPiModelPopoverOpen(false)
-                            }}
+                  <span
+                    className="min-w-0 truncate text-left"
+                    title={selectedPiModelLabel}
+                  >
+                    {selectedPiModelLabel}
+                  </span>
+                  {piModelOptions.length > 1 && (
+                    <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="w-96 max-w-[calc(100vw-2rem)] min-w-[var(--radix-popover-trigger-width)] p-0"
+              >
+                <Command>
+                  <CommandInput placeholder="Search models..." />
+                  <CommandList onWheel={e => e.stopPropagation()}>
+                    <CommandEmpty>No models found.</CommandEmpty>
+                    <CommandGroup>
+                      {piModelOptions.map(option => (
+                        <CommandItem
+                          key={option.value}
+                          value={`${option.label} ${option.value}`}
+                          onSelect={() => {
+                            handlePiModelChange(option.value)
+                            setPiModelPopoverOpen(false)
+                          }}
+                        >
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            title={option.label}
                           >
-                            <span className="max-w-[18rem] truncate">
-                              {option.label}
-                            </span>
-                            <Check
-                              className={cn(
-                                'ml-auto h-4 w-4',
-                                selectedPiModel === option.value
-                                  ? 'opacity-100'
-                                  : 'opacity-0'
-                              )}
-                            />
-                          </CommandItem>
-                        ))}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
-            </InlineField>
-            <InlineField
-              label="Steer running turn"
-              description="Inject new prompts into the running turn instead of queueing"
-            >
-              <Switch
-                checked={preferences?.pi_auto_steer_enabled ?? false}
-                onCheckedChange={handlePiAutoSteerToggle}
-              />
-            </InlineField>
-            <InlineField
-              label="Auto-compact"
-              description="Compact the session when the context is nearly full"
-              help="Sent as set_auto_compaction before each message. PI saves the value in its global settings, so it also applies outside Jean. macOS and Linux only."
-            >
-              <AutoCompactSelect
-                value={toAutoCompactToggleValue(preferences?.pi_auto_compact)}
-                options={autoCompactToggleOptions('PI')}
-                onValueChange={value => {
-                  if (preferences) {
-                    patchPreferences.mutate({
-                      pi_auto_compact: fromAutoCompactToggleValue(value),
-                    })
-                  }
-                }}
-              />
-            </InlineField>
-            <InlineField
-              label="PI owns agent policy"
-              description="Keep PI's own tools, extensions, and instructions"
-              help="Jean only sends prompts and renders events. It does not inject a tool allowlist or system prompt."
-            >
-              <Switch
-                checked={preferences?.pi_agent_owns_policy ?? false}
-                onCheckedChange={handlePiAgentOwnsPolicyToggle}
-              />
-            </InlineField>
-          </div>
+                            {option.label}
+                          </span>
+                          <Check
+                            className={cn(
+                              'ml-auto h-4 w-4',
+                              selectedPiModel === option.value
+                                ? 'opacity-100'
+                                : 'opacity-0'
+                            )}
+                          />
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
+          </InlineField>
+          <InlineField
+            label="Steer running turn"
+            description="Inject new prompts into the running turn instead of queueing"
+          >
+            <Switch
+              checked={preferences?.pi_auto_steer_enabled ?? false}
+              onCheckedChange={handlePiAutoSteerToggle}
+            />
+          </InlineField>
+          <InlineField
+            label="Auto-compact"
+            description="Compact the session when the context is nearly full"
+            help="Sent as set_auto_compaction before each message. PI saves the value in its global settings, so it also applies outside Jean. macOS and Linux only."
+          >
+            <AutoCompactSelect
+              value={toAutoCompactToggleValue(preferences?.pi_auto_compact)}
+              options={autoCompactToggleOptions('PI')}
+              onValueChange={value => {
+                if (preferences) {
+                  patchPreferences.mutate({
+                    pi_auto_compact: fromAutoCompactToggleValue(value),
+                  })
+                }
+              }}
+            />
+          </InlineField>
+          <InlineField
+            label="PI owns agent policy"
+            description="Keep PI's own tools, extensions, and instructions"
+            help="Jean only sends prompts and renders events. It does not inject a tool allowlist or system prompt."
+          >
+            <Switch
+              checked={preferences?.pi_agent_owns_policy ?? false}
+              onCheckedChange={handlePiAgentOwnsPolicyToggle}
+            />
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -2990,25 +3174,23 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Default model"
           anchorId="pref-commandcode-section-settings"
         >
-          <div className="space-y-4">
-            <InlineField label="Model">
-              <Select
-                value={selectedCommandCodeModel}
-                onValueChange={handleCommandCodeModelChange}
-              >
-                <SelectTrigger className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {commandCodeModelOptions.map(option => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </InlineField>
-          </div>
+          <InlineField label="Model">
+            <Select
+              value={selectedCommandCodeModel}
+              onValueChange={handleCommandCodeModelChange}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {commandCodeModelOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -3053,53 +3235,51 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
             title="Default model"
             anchorId="pref-grok-section-settings"
           >
-            <div className="space-y-4">
-              <InlineField label="Model">
-                <Select
-                  value={selectedGrokModel}
-                  onValueChange={value =>
-                    handleGrokModelChange(value as GrokModel)
-                  }
-                >
-                  <SelectTrigger className="w-80 max-w-full">
-                    <SelectValue>{selectedGrokModelLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {grokModelOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-              <InlineField label="Reasoning effort">
-                <Select
-                  value={preferences?.default_grok_reasoning_effort ?? 'high'}
-                  onValueChange={handleGrokReasoningChange}
-                >
-                  <SelectTrigger className="w-80 max-w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {selectedGrokReasoningOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-              <InlineField
-                label="Steer running turn"
-                description="Inject new prompts into the running turn instead of queueing"
+            <InlineField label="Model">
+              <Select
+                value={selectedGrokModel}
+                onValueChange={value =>
+                  handleGrokModelChange(value as GrokModel)
+                }
               >
-                <Switch
-                  checked={preferences?.grok_auto_steer_enabled ?? false}
-                  onCheckedChange={handleGrokAutoSteerToggle}
-                />
-              </InlineField>
-            </div>
+                <SelectTrigger>
+                  <SelectValue>{selectedGrokModelLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {grokModelOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+            <InlineField label="Reasoning effort">
+              <Select
+                value={preferences?.default_grok_reasoning_effort ?? 'high'}
+                onValueChange={handleGrokReasoningChange}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {selectedGrokReasoningOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+            <InlineField
+              label="Steer running turn"
+              description="Inject new prompts into the running turn instead of queueing"
+            >
+              <Switch
+                checked={preferences?.grok_auto_steer_enabled ?? false}
+                onCheckedChange={handleGrokAutoSteerToggle}
+              />
+            </InlineField>
           </SettingsSection>
         </>
       )}
@@ -3145,36 +3325,34 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
             title="Default model"
             anchorId="pref-kimi-section-settings"
           >
-            <div className="space-y-4">
-              <InlineField label="Model">
-                <Select
-                  value={selectedKimiModel}
-                  onValueChange={value =>
-                    handleKimiModelChange(value as KimiModel)
-                  }
-                >
-                  <SelectTrigger className="w-80 max-w-full">
-                    <SelectValue>{selectedKimiModelLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {kimiModelOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-              <InlineField
-                label="Steer running turn"
-                description="Inject new prompts into the running turn instead of queueing"
+            <InlineField label="Model">
+              <Select
+                value={selectedKimiModel}
+                onValueChange={value =>
+                  handleKimiModelChange(value as KimiModel)
+                }
               >
-                <Switch
-                  checked={preferences?.kimi_auto_steer_enabled ?? false}
-                  onCheckedChange={handleKimiAutoSteerToggle}
-                />
-              </InlineField>
-            </div>
+                <SelectTrigger>
+                  <SelectValue>{selectedKimiModelLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {kimiModelOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+            <InlineField
+              label="Steer running turn"
+              description="Inject new prompts into the running turn instead of queueing"
+            >
+              <Switch
+                checked={preferences?.kimi_auto_steer_enabled ?? false}
+                onCheckedChange={handleKimiAutoSteerToggle}
+              />
+            </InlineField>
           </SettingsSection>
         </>
       )}
@@ -3227,39 +3405,37 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
             title="Default model"
             anchorId="pref-devin-section-settings"
           >
-            <div className="space-y-4">
-              <InlineField
-                label="Model"
-                description="Devin CLI model for AI assistance"
+            <InlineField
+              label="Model"
+              description="Devin CLI model for AI assistance"
+            >
+              <Select
+                value={selectedDevinModel}
+                onValueChange={value =>
+                  handleDevinModelChange(value as DevinModel)
+                }
               >
-                <Select
-                  value={selectedDevinModel}
-                  onValueChange={value =>
-                    handleDevinModelChange(value as DevinModel)
-                  }
-                >
-                  <SelectTrigger className="w-80 max-w-full">
-                    <SelectValue>{selectedDevinModelLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {devinModelOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-              <InlineField
-                label="Steer running turn"
-                description="Not supported yet; prompts queue while Devin works"
-              >
-                <Switch
-                  checked={preferences?.devin_auto_steer_enabled ?? false}
-                  onCheckedChange={handleDevinAutoSteerToggle}
-                />
-              </InlineField>
-            </div>
+                <SelectTrigger>
+                  <SelectValue>{selectedDevinModelLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {devinModelOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+            <InlineField
+              label="Steer running turn"
+              description="Not supported yet; prompts queue while Devin works"
+            >
+              <Switch
+                checked={preferences?.devin_auto_steer_enabled ?? false}
+                onCheckedChange={handleDevinAutoSteerToggle}
+              />
+            </InlineField>
           </SettingsSection>
         </>
       )}
@@ -3269,164 +3445,86 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           title="Defaults"
           anchorId="pref-general-section-defaults"
         >
-          <div className="space-y-4">
-            <InlineField
-              label="Default backend"
-              description="CLI and provider to use for new sessions"
+          <InlineField
+            label="Default backend"
+            description="CLI and provider to use for new sessions"
+          >
+            <Select
+              value={currentDefaultBackendChoice(effectiveBackend, preferences)}
+              onValueChange={handleBackendChange}
             >
-              <Select
-                value={currentDefaultBackendChoice(
-                  effectiveBackend,
-                  preferences
-                )}
-                onValueChange={handleBackendChange}
-              >
-                <SelectTrigger
-                  className="w-full sm:w-80"
-                  hideIcon={backendChoices.length <= 1}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {backendChoices.map(choice => (
-                    <SelectItem key={choice.value} value={choice.value}>
-                      <span className="inline-flex items-center gap-1.5">
-                        <BackendLabel backend={choice.backend} />
-                        {choice.provider && (
-                          <span className="text-muted-foreground">
-                            · {choice.provider}
-                          </span>
-                        )}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </InlineField>
+              <SelectTrigger hideIcon={backendChoices.length <= 1}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {backendChoices.map(choice => (
+                  <SelectItem key={choice.value} value={choice.value}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <BackendLabel backend={choice.backend} />
+                      {choice.provider && (
+                        <span className="text-muted-foreground">
+                          · {choice.provider}
+                        </span>
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
 
-            <InlineField
-              label="Default permissions"
-              description="Permission policy for new sessions"
-              help="Plan mode is opt-in on each session, not a default."
+          <InlineField
+            label="Default permissions"
+            description="Permission policy for new sessions"
+            help="Plan mode is opt-in on each session, not a default."
+          >
+            <Select
+              value={preferences?.default_execution_mode ?? 'yolo'}
+              onValueChange={(value: ExecutionMode) => {
+                patchPreferences.mutate({ default_execution_mode: value })
+              }}
             >
-              <Select
-                value={preferences?.default_execution_mode ?? 'yolo'}
-                onValueChange={(value: ExecutionMode) => {
-                  patchPreferences.mutate({ default_execution_mode: value })
-                }}
-              >
-                <SelectTrigger className="w-full sm:w-80">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {preferences?.default_execution_mode === 'build' &&
-                    !getSupportedPermissionModes(
-                      preferences?.default_backend ?? 'claude'
-                    ).includes('build') && (
-                      <SelectItem value="build">Legacy Build</SelectItem>
-                    )}
-                  {getSupportedPermissionModes(
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {preferences?.default_execution_mode === 'build' &&
+                  !getSupportedPermissionModes(
                     preferences?.default_backend ?? 'claude'
-                  ).map(mode => (
-                    <SelectItem key={mode} value={mode}>
+                  ).includes('build') && (
+                    <SelectItem value="build">Legacy Build</SelectItem>
+                  )}
+                {getSupportedPermissionModes(
+                  preferences?.default_backend ?? 'claude'
+                ).map(mode => (
+                  <SelectItem key={mode} value={mode}>
+                    {
                       {
-                        {
-                          supervised: 'Supervised',
-                          build: 'Auto-accept edits',
-                          auto: 'Auto',
-                          yolo: 'Full access',
-                        }[mode]
-                      }
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </InlineField>
+                        supervised: 'Supervised',
+                        build: 'Auto-accept edits',
+                        auto: 'Auto',
+                        yolo: 'Full access',
+                      }[mode]
+                    }
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
 
-            <AiLanguageField preferences={preferences} />
+          <AiLanguageField preferences={preferences} />
 
-            {isNativeApp() && (
-              <InlineField
-                label="Editor"
-                description="App to open worktrees in"
-              >
-                <Select
-                  value={preferences?.editor ?? 'zed'}
-                  onValueChange={handleEditorChange}
-                >
-                  <SelectTrigger className="w-full sm:w-80">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {getEditorOptions().map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-            )}
-
-            {isNativeApp() && (
-              <InlineField
-                label="Terminal"
-                description="App to open terminals in"
-              >
-                <Select
-                  value={preferences?.terminal ?? 'terminal'}
-                  onValueChange={handleTerminalChange}
-                >
-                  <SelectTrigger className="w-full sm:w-80">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {getTerminalOptions().map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-            )}
-
-            {isNativeApp() && (
-              <InlineField
-                label="Open In"
-                description="Default app for Open button"
-              >
-                <Select
-                  value={preferences?.open_in ?? 'editor'}
-                  onValueChange={handleOpenInChange}
-                >
-                  <SelectTrigger className="w-full sm:w-80">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {openInDefaultOptions.map(option => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </InlineField>
-            )}
-
-            <InlineField
-              label="New Session"
-              description="Default action for CMD+T"
-            >
+          {isNativeApp() && (
+            <InlineField label="Editor" description="App to open worktrees in">
               <Select
-                value={preferences?.default_new_session_kind ?? 'chat'}
-                onValueChange={handleNewSessionKindChange}
+                value={preferences?.editor ?? 'zed'}
+                onValueChange={handleEditorChange}
               >
-                <SelectTrigger className="w-full sm:w-80">
+                <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {newSessionKindOptions.map(option => (
+                  {getEditorOptions().map(option => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -3434,7 +3532,98 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
                 </SelectContent>
               </Select>
             </InlineField>
-          </div>
+          )}
+
+          {isNativeApp() && (
+            <InlineField
+              label="Terminal"
+              description="App to open terminals in"
+            >
+              <Select
+                value={preferences?.terminal ?? 'terminal'}
+                onValueChange={handleTerminalChange}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {getTerminalOptions().map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+          )}
+
+          {isNativeApp() && (
+            <InlineField
+              label="Open In"
+              description="Default app for Open button"
+            >
+              <Select
+                value={preferences?.open_in ?? 'editor'}
+                onValueChange={handleOpenInChange}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {openInDefaultOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InlineField>
+          )}
+
+          <TerminalShellField
+            label="Terminal shell"
+            description="Shell for the integrated terminal. Empty = system default"
+            help="Environment variables expand: %CMDER_ROOT%, $HOME. Examples: cmd.exe, pwsh, C:\Program Files\Git\bin\bash.exe, /bin/zsh. Commands and CLI sessions keep the default shell."
+            placeholder={
+              isWindows ? 'C:\\Windows\\System32\\cmd.exe' : '/bin/zsh'
+            }
+            value={preferences?.terminal_shell}
+            onSave={value =>
+              patchPreferences.mutate({ terminal_shell: value || null })
+            }
+          />
+
+          <TerminalShellField
+            label="Terminal shell arguments"
+            description="Used only with a custom terminal shell"
+            help="Split on spaces. Use quotes for an argument with spaces."
+            placeholder={isWindows ? '/k %CMDER_ROOT%\\vendor\\init.bat' : '-l'}
+            value={preferences?.terminal_shell_args}
+            onSave={value =>
+              patchPreferences.mutate({ terminal_shell_args: value || null })
+            }
+          />
+
+          <InlineField
+            label="New Session"
+            description="Default action for CMD+T"
+          >
+            <Select
+              value={preferences?.default_new_session_kind ?? 'chat'}
+              onValueChange={handleNewSessionKindChange}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {newSessionKindOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </InlineField>
         </SettingsSection>
       )}
 
@@ -3444,280 +3633,300 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
             title="Notifications"
             anchorId="pref-general-section-notifications"
           >
-            <div className="space-y-4">
-              {isNativeApp() && (
-                <InlineField
-                  label="Desktop notifications"
-                  description="Banner when a session needs you or finishes"
-                  help="Shown only while Jean is in the background."
-                >
-                  <Switch
-                    checked={preferences?.desktop_notifications_enabled ?? true}
-                    onCheckedChange={handleDesktopNotificationsEnabledChange}
-                  />
-                </InlineField>
-              )}
-
+            {isNativeApp() && (
               <InlineField
-                label="Web access sounds"
-                description="Browser and mobile web access only"
-                help="Turn off to keep phone music playing."
-              >
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="web-access-sounds-enabled"
-                    checked={webAccessSoundsEnabled}
-                    onCheckedChange={handleWebAccessSoundsEnabledChange}
-                  />
-                  <Label
-                    htmlFor="web-access-sounds-enabled"
-                    className="cursor-pointer text-sm"
-                  >
-                    Play Jean sounds in web access
-                  </Label>
-                </div>
-              </InlineField>
-
-              <InlineField
-                label="Waiting sound"
-                description="Play when session needs your input"
-              >
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={preferences?.waiting_sound ?? 'none'}
-                    onValueChange={handleWaitingSoundChange}
-                  >
-                    <SelectTrigger className="w-full sm:w-80">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {notificationSoundOptions.map(option => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    disabled={
-                      !preferences?.waiting_sound ||
-                      preferences.waiting_sound === 'none' ||
-                      !soundsEnabledInCurrentView
-                    }
-                    onClick={() =>
-                      playNotificationSound(
-                        preferences?.waiting_sound ?? 'none',
-                        { webAccessSoundsEnabled }
-                      )
-                    }
-                  >
-                    <Play className="h-4 w-4" />
-                  </Button>
-                </div>
-              </InlineField>
-
-              <InlineField
-                label="Review sound"
-                description="Play when session finishes"
-              >
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={preferences?.review_sound ?? 'none'}
-                    onValueChange={handleReviewSoundChange}
-                  >
-                    <SelectTrigger className="w-full sm:w-80">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {notificationSoundOptions.map(option => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    disabled={
-                      !preferences?.review_sound ||
-                      preferences.review_sound === 'none' ||
-                      !soundsEnabledInCurrentView
-                    }
-                    onClick={() =>
-                      playNotificationSound(
-                        preferences?.review_sound ?? 'none',
-                        {
-                          webAccessSoundsEnabled,
-                        }
-                      )
-                    }
-                  >
-                    <Play className="h-4 w-4" />
-                  </Button>
-                </div>
-              </InlineField>
-            </div>
-          </SettingsSection>
-
-          <SettingsSection title="Chat" anchorId="pref-general-section-chat">
-            <div className="space-y-4">
-              <InlineField
-                label="Show full file paths"
-                description="Show relative paths in file mention badges"
+                label={
+                  isJeanMobileShell()
+                    ? 'Notifications'
+                    : 'Desktop notifications'
+                }
+                description={
+                  isJeanMobileShell()
+                    ? 'Banner when a session needs you or finishes, also when Jean is closed'
+                    : 'Banner when a session needs you or finishes'
+                }
+                help={
+                  isJeanMobileShell()
+                    ? undefined
+                    : 'Shown only while Jean is in the background.'
+                }
               >
                 <Switch
-                  checked={preferences?.show_full_file_path ?? false}
-                  onCheckedChange={checked => {
-                    if (preferences) {
-                      patchPreferences.mutate({
-                        show_full_file_path: checked,
-                      })
-                    }
-                  }}
+                  checked={preferences?.desktop_notifications_enabled ?? true}
+                  onCheckedChange={handleDesktopNotificationsEnabledChange}
                 />
               </InlineField>
+            )}
+
+            {isJeanMobileShell() && (
               <InlineField
-                label="Spellcheck"
-                description="Enable spellcheck in the chat input"
+                label="Hide session names"
+                description="Push notifications show only the status"
+                help="Session names go through the Jean push service and Apple. Turn this on to keep them on your machines."
               >
                 <Switch
-                  checked={preferences?.spellcheck_enabled ?? true}
-                  onCheckedChange={checked => {
-                    if (preferences) {
-                      patchPreferences.mutate({
-                        spellcheck_enabled: checked,
-                      })
-                    }
-                  }}
+                  checked={preferences?.push_hide_session_names ?? false}
+                  disabled={
+                    preferences?.desktop_notifications_enabled === false
+                  }
+                  onCheckedChange={handlePushHideSessionNamesChange}
                 />
               </InlineField>
+            )}
+
+            {isJeanMobileShell() && (
               <InlineField
-                label="Skip close confirmation"
-                description="Hold this modifier while closing a session to skip the confirmation dialog. Hold it while middle-clicking a worktree to archive it at once."
+                label="Send pushes"
+                description="Hold them back while you use Jean on a computer"
+                help="Your machines see when you type or move the mouse in a Jean window on a computer, or in the browser. Choose how long you must be away before your phone gets pushes."
               >
                 <Select
-                  value={preferences?.close_confirm_bypass_modifier ?? 'none'}
-                  onValueChange={(value: CloseConfirmBypassModifier) => {
-                    if (preferences) {
-                      patchPreferences.mutate({
-                        close_confirm_bypass_modifier: value,
-                      })
-                    }
-                  }}
-                  disabled={patchPreferences.isPending}
+                  value={String(preferences?.push_away_minutes ?? 1)}
+                  onValueChange={handlePushAwayMinutesChange}
+                  disabled={
+                    preferences?.desktop_notifications_enabled === false
+                  }
                 >
-                  <SelectTrigger className="w-full sm:w-48">
+                  <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {CLOSE_CONFIRM_BYPASS_MODIFIERS.map(modifier => (
-                      <SelectItem key={modifier} value={modifier}>
-                        {BYPASS_MODIFIER_LABELS[modifier]}
+                    {pushAwayMinutesOptions.map(option => (
+                      <SelectItem
+                        key={option.value}
+                        value={String(option.value)}
+                      >
+                        {option.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </InlineField>
-            </div>
+            )}
+
+            {isJeanMobileShell() &&
+              pushNotificationKindOptions.map(option => (
+                <InlineField
+                  key={option.value}
+                  label={option.label}
+                  description="Push notification"
+                >
+                  <Switch
+                    checked={
+                      !(preferences?.push_muted_kinds ?? []).includes(
+                        option.value
+                      )
+                    }
+                    disabled={
+                      preferences?.desktop_notifications_enabled === false
+                    }
+                    onCheckedChange={checked =>
+                      handlePushKindChange(option.value, checked)
+                    }
+                  />
+                </InlineField>
+              ))}
+
+            <InlineField
+              label="Web access sounds"
+              description="Browser and mobile web access only"
+              help="Turn off to keep phone music playing."
+            >
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="web-access-sounds-enabled"
+                  checked={webAccessSoundsEnabled}
+                  onCheckedChange={handleWebAccessSoundsEnabledChange}
+                />
+                <Label
+                  htmlFor="web-access-sounds-enabled"
+                  className="cursor-pointer text-sm"
+                >
+                  Play Jean sounds in web access
+                </Label>
+              </div>
+            </InlineField>
+
+            <InlineField
+              label="Waiting sound"
+              description="Play when session needs your input"
+            >
+              <div className="flex items-center gap-2">
+                <Select
+                  value={preferences?.waiting_sound ?? 'none'}
+                  onValueChange={handleWaitingSoundChange}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {notificationSoundOptions.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  disabled={
+                    !preferences?.waiting_sound ||
+                    preferences.waiting_sound === 'none' ||
+                    !soundsEnabledInCurrentView
+                  }
+                  onClick={() =>
+                    playNotificationSound(
+                      preferences?.waiting_sound ?? 'none',
+                      { webAccessSoundsEnabled }
+                    )
+                  }
+                >
+                  <Play className="h-4 w-4" />
+                </Button>
+              </div>
+            </InlineField>
+
+            <InlineField
+              label="Review sound"
+              description="Play when session finishes"
+            >
+              <div className="flex items-center gap-2">
+                <Select
+                  value={preferences?.review_sound ?? 'none'}
+                  onValueChange={handleReviewSoundChange}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {notificationSoundOptions.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  disabled={
+                    !preferences?.review_sound ||
+                    preferences.review_sound === 'none' ||
+                    !soundsEnabledInCurrentView
+                  }
+                  onClick={() =>
+                    playNotificationSound(preferences?.review_sound ?? 'none', {
+                      webAccessSoundsEnabled,
+                    })
+                  }
+                >
+                  <Play className="h-4 w-4" />
+                </Button>
+              </div>
+            </InlineField>
+          </SettingsSection>
+
+          <SettingsSection title="Chat" anchorId="pref-general-section-chat">
+            <InlineField
+              label="Show full file paths"
+              description="Show relative paths in file mention badges"
+            >
+              <Switch
+                checked={preferences?.show_full_file_path ?? false}
+                onCheckedChange={checked => {
+                  if (preferences) {
+                    patchPreferences.mutate({
+                      show_full_file_path: checked,
+                    })
+                  }
+                }}
+              />
+            </InlineField>
+            <InlineField
+              label="Spellcheck"
+              description="Enable spellcheck in the chat input"
+            >
+              <Switch
+                checked={preferences?.spellcheck_enabled ?? true}
+                onCheckedChange={checked => {
+                  if (preferences) {
+                    patchPreferences.mutate({
+                      spellcheck_enabled: checked,
+                    })
+                  }
+                }}
+              />
+            </InlineField>
           </SettingsSection>
 
           <SettingsSection
             title="Auto-generate"
             anchorId="pref-general-section-auto-generate"
           >
-            <div className="space-y-4">
-              <InlineField
-                label="Branch names"
-                description="Generate branch names from your first message"
-              >
-                <Switch
-                  checked={preferences?.auto_branch_naming ?? true}
-                  onCheckedChange={handleAutoBranchNamingChange}
-                />
-              </InlineField>
-              <InlineField
-                label="Session names"
-                description="Generate session names from your first message"
-              >
-                <Switch
-                  checked={preferences?.auto_session_naming ?? true}
-                  onCheckedChange={handleAutoSessionNamingChange}
-                />
-              </InlineField>
-            </div>
+            <InlineField
+              label="Branch names"
+              description="Generate branch names from your first message"
+            >
+              <Switch
+                checked={preferences?.auto_branch_naming ?? true}
+                onCheckedChange={handleAutoBranchNamingChange}
+              />
+            </InlineField>
+            <InlineField
+              label="Session names"
+              description="Generate session names from your first message"
+            >
+              <Switch
+                checked={preferences?.auto_session_naming ?? true}
+                onCheckedChange={handleAutoSessionNamingChange}
+              />
+            </InlineField>
           </SettingsSection>
 
           <SettingsSection
             title="Worktrees"
             anchorId="pref-general-section-worktrees"
           >
-            <div className="space-y-4">
-              <InlineField
-                label="Auto-pull base branch"
-                description="Pull the latest changes before creating a new worktree"
-              >
-                <Switch
-                  checked={preferences?.auto_pull_base_branch ?? true}
-                  onCheckedChange={checked => {
-                    if (preferences) {
-                      patchPreferences.mutate({
-                        auto_pull_base_branch: checked,
-                      })
-                    }
-                  }}
-                />
-              </InlineField>
+            <InlineField
+              label="Auto-pull base branch"
+              description="Pull the latest changes before creating a new worktree"
+            >
+              <Switch
+                checked={preferences?.auto_pull_base_branch ?? true}
+                onCheckedChange={checked => {
+                  if (preferences) {
+                    patchPreferences.mutate({
+                      auto_pull_base_branch: checked,
+                    })
+                  }
+                }}
+              />
+            </InlineField>
 
-              <InlineField
-                label="Auto-delete archived worktrees"
-                description="Days before the folder and local branch are deleted. 0 = keep forever."
-              >
-                <Input
-                  // Remount when the saved value changes (late load, other clients).
-                  key={preferences?.archive_retention_days ?? 7}
-                  type="number"
-                  min={0}
-                  max={3650}
-                  defaultValue={preferences?.archive_retention_days ?? 7}
-                  aria-label="Days before archived worktrees are deleted"
-                  className="h-8 w-24"
-                  onBlur={event => {
-                    const parsed = Number.parseInt(event.target.value, 10)
-                    if (!Number.isFinite(parsed)) {
-                      event.target.value = String(
-                        preferences?.archive_retention_days ?? 7
-                      )
-                      return
-                    }
-                    const next = Math.min(Math.max(parsed, 0), 3650)
-                    event.target.value = String(next)
-                    if (
-                      preferences &&
-                      next !== preferences.archive_retention_days
-                    ) {
-                      patchPreferences.mutate({ archive_retention_days: next })
-                    }
-                  }}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter') event.currentTarget.blur()
-                  }}
-                />
-              </InlineField>
-
-              <ArchivedWorktreesField />
-            </div>
+            <InlineField
+              label="Delete worktree when PR is merged"
+              description="Remove the worktree after its linked pull request is merged"
+              help="Base sessions are kept: only the merged PR link is removed."
+            >
+              <Switch
+                checked={preferences?.auto_delete_worktree_on_pr_merged ?? true}
+                onCheckedChange={checked => {
+                  if (preferences) {
+                    patchPreferences.mutate({
+                      auto_delete_worktree_on_pr_merged: checked,
+                    })
+                  }
+                }}
+              />
+            </InlineField>
           </SettingsSection>
 
           <SettingsSection
             title="Browser"
             anchorId="pref-general-section-browser"
           >
-            <div className="space-y-4">
-              <BrowserDefaultHostField preferences={preferences} />
-            </div>
+            <BrowserDefaultHostField preferences={preferences} />
           </SettingsSection>
 
           {isWebAccessView && (
@@ -3764,6 +3973,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
 
             <InlineField
               label="Plan approval"
+              layout="stacked"
               description="Overrides when approving a plan"
               help="Backend, model, thinking, and effort used when you approve a plan with the selected permissions."
             >
@@ -4014,6 +4224,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
 
             <InlineField
               label="Full-access plan approval"
+              layout="stacked"
               description="Overrides when approving with Full access"
               help="Backend, model, thinking, and effort used when you approve a plan with Full access."
             >
@@ -4298,7 +4509,7 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
               />
             </InlineField>
 
-            {isNativeApp() && (
+            {isNativeApp() && hasLocalMachine() && (
               <InlineField
                 id="pref-general-section-troubleshooting"
                 label="Application logs"
@@ -4321,33 +4532,6 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
               </InlineField>
             )}
           </SettingsSection>
-
-          {/* Agents are closed to new users. Users who already turned them on
-              keep the switch until they turn it off. */}
-          {preferences?.agents_enabled && (
-            <SettingsSection
-              title="Experimental"
-              anchorId="pref-general-section-experimental"
-              collapsible
-              defaultOpen={false}
-            >
-              <InlineField
-                id="pref-general-agents"
-                label="Agents"
-                description="Show the Agents tab with Jean, the coordinator agent. Agents are no longer available to turn on: if you turn this off, you cannot turn it on again."
-              >
-                <Switch
-                  checked={preferences?.agents_enabled ?? false}
-                  onCheckedChange={checked => {
-                    patchPreferences.mutate({ agents_enabled: checked })
-                    // Leave the Agents page when the feature is turned off
-                    if (!checked)
-                      useUIStore.getState().setRailSection('workspace')
-                  }}
-                />
-              </InlineField>
-            </SettingsSection>
-          )}
 
           <div
             id="pref-general-section-version"
@@ -4401,51 +4585,12 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
           <AlertDialogHeader>
             <AlertDialogTitle>
               Delete Jean-managed{' '}
-              {deleteCliTarget === 'claude'
-                ? 'Claude CLI'
-                : deleteCliTarget === 'codex'
-                  ? 'Codex CLI'
-                  : deleteCliTarget === 'opencode'
-                    ? 'OpenCode CLI'
-                    : deleteCliTarget === 'coderabbit'
-                      ? 'CodeRabbit CLI'
-                      : deleteCliTarget === 'commandcode'
-                        ? 'Command Code CLI'
-                        : deleteCliTarget === 'grok'
-                          ? 'Grok CLI'
-                          : deleteCliTarget === 'kimi'
-                            ? 'Kimi Code CLI'
-                            : deleteCliTarget === 'devin'
-                              ? 'Devin CLI'
-                              : deleteCliTarget === 'pi'
-                                ? 'PI CLI'
-                                : 'GitHub CLI'}
-              ?
+              {deleteCliTarget ? MANAGED_CLIS[deleteCliTarget].name : ''}?
             </AlertDialogTitle>
             <AlertDialogDescription>
               {(() => {
                 const pathFound =
-                  deleteCliTarget === 'claude'
-                    ? pathDetection?.found
-                    : deleteCliTarget === 'codex'
-                      ? codexPathDetection?.found
-                      : deleteCliTarget === 'opencode'
-                        ? opencodePathDetection?.found
-                        : deleteCliTarget === 'gh'
-                          ? ghPathDetection?.found
-                          : deleteCliTarget === 'coderabbit'
-                            ? coderabbitPathDetection?.found
-                            : deleteCliTarget === 'commandcode'
-                              ? commandcodePathDetection?.found
-                              : deleteCliTarget === 'grok'
-                                ? grokPathDetection?.found
-                                : deleteCliTarget === 'kimi'
-                                  ? kimiPathDetection?.found
-                                  : deleteCliTarget === 'devin'
-                                    ? devinPathDetection?.found
-                                    : deleteCliTarget === 'pi'
-                                      ? piPathDetection?.found
-                                      : false
+                  deleteCliTarget && managedCliPathFound[deleteCliTarget]
                 return pathFound
                   ? 'The Jean-managed binary will be removed and the source will switch to System PATH. You can reinstall it later from this page.'
                   : 'The Jean-managed binary will be removed. No System PATH version was detected, so this backend will be unavailable until you reinstall it.'
@@ -4469,6 +4614,38 @@ export const GeneralPane: React.FC<{ scope?: PreferencesPaneScope }> = ({
     </div>
   )
 }
+
+const TerminalShellField: FC<{
+  label: string
+  description: string
+  help: string
+  placeholder: string
+  value: string | null | undefined
+  onSave: (value: string) => void
+}> = ({ label, description, help, placeholder, value, onSave }) => (
+  <InlineField
+    layout="stacked"
+    label={label}
+    description={description}
+    help={help}
+  >
+    <Input
+      // Remount when the saved value changes elsewhere (another window).
+      key={value ?? ''}
+      aria-label={label}
+      defaultValue={value ?? ''}
+      placeholder={placeholder}
+      className="w-full sm:w-80 font-mono text-sm"
+      onBlur={event => {
+        const next = event.target.value.trim()
+        if (next !== (value ?? '')) onSave(next)
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+      }}
+    />
+  </InlineField>
+)
 
 const WslSettingsFields: FC<{
   preferences: AppPreferences | undefined
@@ -4594,7 +4771,7 @@ const WslSettingsFields: FC<{
                   )
                 }}
               >
-                <SelectTrigger className="w-full sm:w-48">
+                <SelectTrigger>
                   <SelectValue placeholder="Select distro" />
                 </SelectTrigger>
                 <SelectContent>

@@ -122,11 +122,11 @@ export function FolderTreeItem({
         {/* react-doctor-disable-next-line react-doctor/no-static-element-interactions -- row click duplicates the nested expand/collapse folder <button>, which is the keyboard path */}
         <div
           className={cn(
-            'group flex cursor-pointer items-center gap-1 px-3 py-1.5 transition-colors duration-150',
-            'text-[13px] font-medium text-muted-foreground/70 hover:bg-accent/50 hover:text-muted-foreground',
-            isDropTarget && 'bg-primary/10 text-primary'
+            'group flex cursor-pointer items-center gap-1 px-5 py-1.5 transition-colors duration-150',
+            'text-[13px] font-medium text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+            isDropTarget && 'bg-primary/10 text-foreground'
           )}
-          style={{ paddingLeft: `${12 + depth * 12}px` }}
+          style={{ paddingLeft: `${20 + depth * 12}px` }}
           onClick={handleClick}
           onDoubleClick={handleDoubleClick}
         >
@@ -154,12 +154,12 @@ export function FolderTreeItem({
               onBlur={() => handleSubmitRename(true)}
               onKeyDown={handleKeyDown}
               aria-label="Rename folder"
-              className="min-w-0 flex-1 bg-transparent text-base outline-none ring-1 ring-primary/50 rounded px-1 md:text-sm"
+              className="min-w-0 flex-1 bg-transparent text-base outline-none ring-1 ring-primary/50 rounded px-1 md:text-[13px]"
               onClick={e => e.stopPropagation()}
               autoFocus
             />
           ) : (
-            <span className="flex-1 truncate text-sm">{folder.name}</span>
+            <span className="flex-1 truncate text-[13px]">{folder.name}</span>
           )}
           <CollapsedCountBadge
             count={childCount}

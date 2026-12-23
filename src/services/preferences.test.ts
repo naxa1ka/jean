@@ -50,6 +50,7 @@ import {
 } from '@/lib/client-preferences'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { SettingsTargetProvider } from '@/lib/settings-target'
+import { installNativeBridge } from '@/test/native-bridge'
 
 vi.mock('@/lib/transport', () => ({
   invoke: vi.fn(),
@@ -183,7 +184,13 @@ describe('model option helpers', () => {
 
   it('offers GPT 6 and GPT 5.6 variants in Codex selectors', () => {
     const values = codexDefaultModelOptions.map(option => option.value)
-    expect(values.slice(0, 13)).toEqual([
+    expect(values.slice(0, 19)).toEqual([
+      'gpt-6.3-astra',
+      'gpt-6.3-astra-fast',
+      'gpt-6.2-sol',
+      'gpt-6.2-sol-fast',
+      'gpt-6.2-astra',
+      'gpt-6.2-astra-fast',
       'gpt-6.1-sol',
       'gpt-6.1-sol-fast',
       'gpt-6.1-terra',
@@ -199,11 +206,14 @@ describe('model option helpers', () => {
       'gpt-5.6-luna',
     ])
     expect(values).not.toContain('gpt-5.6')
-    expect(normalizeCodexModel('')).toBe('gpt-6.1-sol')
-    expect(normalizeCodexModel('not-a-model')).toBe('gpt-6.1-sol')
+    expect(normalizeCodexModel('')).toBe('gpt-6.3-astra')
+    expect(normalizeCodexModel('not-a-model')).toBe('gpt-6.3-astra')
     expect(normalizeCodexModel('gpt-6.1-sol')).toBe('gpt-6.1-sol')
     expect(normalizeCodexModel('gpt-6.1-sol-fast')).toBe('gpt-6.1-sol-fast')
     expect(normalizeCodexModel('gpt-6.1-terra')).toBe('gpt-6.1-terra')
+    expect(normalizeCodexModel('gpt-6.2-sol')).toBe('gpt-6.2-sol')
+    expect(normalizeCodexModel('gpt-6.2-astra-fast')).toBe('gpt-6.2-astra-fast')
+    expect(normalizeCodexModel('gpt-6.3-astra-fast')).toBe('gpt-6.3-astra-fast')
     expect(normalizeCodexModel('gpt-6.1-terra-fast')).toBe('gpt-6.1-terra-fast')
     expect(normalizeCodexModel('gpt-6-astra')).toBe('gpt-6-astra')
     expect(normalizeCodexModel('gpt-6-sol')).toBe('gpt-6-sol')
@@ -233,13 +243,13 @@ describe('model option helpers', () => {
     expect(normalizeCodexModel('gpt-5.5-fast')).toBe('gpt-5.5-fast')
   })
 
-  it('uses GPT 6.1 Sol for Codex magic presets', () => {
+  it('uses GPT 6.3 Astra for Codex magic presets', () => {
     expect(new Set(Object.values(CODEX_DEFAULT_MAGIC_PROMPT_MODELS))).toEqual(
-      new Set(['gpt-6.1-sol'])
+      new Set(['gpt-6.3-astra'])
     )
     expect(
       new Set(Object.values(CODEX_FAST_DEFAULT_MAGIC_PROMPT_MODELS))
-    ).toEqual(new Set(['gpt-6.1-sol-fast']))
+    ).toEqual(new Set(['gpt-6.3-astra-fast']))
   })
 
   it('provides standard and fast GPT 5.6 magic presets for every variant', () => {
@@ -361,11 +371,7 @@ describe('preferences service', () => {
     clearClientPreferencesForTests()
     queryClient = createTestQueryClient()
     vi.clearAllMocks()
-    // Mock Tauri environment
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      value: { invoke: vi.fn() },
-      configurable: true,
-    })
+    installNativeBridge()
     Object.defineProperty(globalThis, 'ResizeObserver', {
       value: class ResizeObserver {
         observe = vi.fn()
@@ -495,6 +501,23 @@ describe('preferences service', () => {
       )
     })
 
+    it('defaults the Gitea CLI source to Jean-managed when a server omits it', async () => {
+      const { invokeForServer } = await import('@/lib/transport')
+      vi.mocked(invokeForServer).mockResolvedValueOnce({
+        schemaVersion: 1,
+        revision: 'revision-1',
+        preferences: { glab_cli_source: 'path' },
+      })
+
+      const { result } = renderHook(() => usePreferences(), {
+        wrapper: createServerWrapper(queryClient, 'dev-server'),
+      })
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+      expect(result.current.data?.tea_cli_source).toBe('jean')
+      expect(result.current.data?.glab_cli_source).toBe('path')
+    })
+
     it('uses the attached server browser hostname', async () => {
       const { invokeForServer } = await import('@/lib/transport')
       vi.mocked(invokeForServer).mockResolvedValueOnce({
@@ -544,6 +567,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -570,12 +596,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model: 'gpt-5.5',
         selected_opencode_model: 'opencode/gpt-5.5',
@@ -591,8 +616,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -612,6 +641,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -642,9 +672,9 @@ describe('preferences service', () => {
       expect(result.current.data?.jean_mcp_enabled).toBe(false)
     })
 
-    it('returns defaults when not in Tauri context', async () => {
-      // Remove Tauri context
-      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    it('returns defaults outside the native app', async () => {
+      const { invoke } = await import('@/lib/transport')
+      delete (globalThis as { mygo?: unknown }).mygo
 
       const { result } = renderHook(() => usePreferences(), {
         wrapper: createWrapper(queryClient),
@@ -652,10 +682,11 @@ describe('preferences service', () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-      expect(result.current.data?.theme).toBe('system')
+      expect(result.current.data?.theme).toBe('dark')
       expect(result.current.data?.selected_model).toBe('claude-opus-5-5')
       expect(result.current.data?.jean_mcp_enabled).toBe(true)
       expect(result.current.data?.browser_default_host).toBeNull()
+      expect(invoke).not.toHaveBeenCalled()
     })
 
     it('reports backend errors instead of overwriting cached preferences', async () => {
@@ -707,6 +738,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -733,12 +767,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model: 'gpt-5.5',
         selected_opencode_model: 'opencode/gpt-5.5',
@@ -754,8 +787,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -775,6 +812,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -891,6 +929,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -917,12 +958,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model:
           'gpt-5.3-fast' as AppPreferences['selected_codex_model'],
@@ -939,8 +979,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -960,6 +1004,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -1024,6 +1069,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -1050,12 +1098,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model: 'gpt-5.5',
         selected_opencode_model: 'opencode/gpt-5.5',
@@ -1071,8 +1118,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -1092,6 +1143,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -1158,6 +1210,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -1184,12 +1239,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model: 'gpt-5.5',
         selected_opencode_model: 'opencode/gpt-5.5',
@@ -1205,8 +1259,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -1226,6 +1284,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -1300,9 +1359,9 @@ describe('preferences service', () => {
       expect(loadResult.current.data?.window_vibrancy).toBe(true)
     })
 
-    it('skips persistence when not in Tauri context', async () => {
+    it('skips persistence outside the native app', async () => {
       const { invoke } = await import('@/lib/transport')
-      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+      delete (globalThis as { mygo?: unknown }).mygo
 
       const newPrefs: AppPreferences = {
         theme: 'dark',
@@ -1334,6 +1393,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -1360,12 +1422,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model: 'gpt-5.5',
         selected_opencode_model: 'opencode/gpt-5.5',
@@ -1381,8 +1442,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -1402,6 +1467,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -1466,6 +1532,9 @@ describe('preferences service', () => {
         review_sound: 'none',
         web_access_sounds_enabled: true,
         desktop_notifications_enabled: true,
+        push_hide_session_names: false,
+        push_muted_kinds: [],
+        push_away_minutes: 1,
         http_server_enabled: false,
         http_server_port: 3456,
         http_server_token: null,
@@ -1492,12 +1561,11 @@ describe('preferences service', () => {
         custom_pi_providers: [],
         favorite_models: [],
         fast_mode_models: [],
-        close_confirm_bypass_modifier: 'none',
 
         auto_pull_base_branch: true,
-        archive_retention_days: 7,
         default_execution_mode: 'plan',
         default_backend: 'claude',
+        disabled_backends: [],
         default_new_session_kind: 'chat',
         selected_codex_model: 'gpt-5.5',
         selected_opencode_model: 'opencode/gpt-5.5',
@@ -1513,8 +1581,12 @@ describe('preferences service', () => {
         pi_auto_steer_enabled: true,
         pi_agent_owns_policy: false,
         claude_auto_steer_enabled: true,
+        cli_extra_args: {},
         claude_auto_compact_window: null,
         codex_auto_compact_token_limit: null,
+        codex_max_agent_threads: 3,
+        claude_max_concurrent_subagents: null,
+        copilot_max_concurrent_subagents: null,
         opencode_auto_compact: null,
         pi_auto_compact: null,
         grok_auto_steer_enabled: true,
@@ -1534,6 +1606,7 @@ describe('preferences service', () => {
         grok_cli_source: 'jean',
         gh_cli_source: 'jean',
         glab_cli_source: 'jean',
+        tea_cli_source: 'jean',
         wsl_mode_chosen: false,
         wsl_enabled: false,
         wsl_distro: '',
@@ -1740,37 +1813,6 @@ describe('preferences service', () => {
       ).toBe(true)
       expect(switchEl).toHaveAttribute('aria-checked', 'true')
       expect(toast.error).not.toHaveBeenCalled()
-    })
-
-    it('persists the collapsed sidebar edge hover setting', async () => {
-      const { invoke } = await import('@/lib/transport')
-      vi.mocked(invoke).mockImplementation(async command => {
-        if (command === 'load_preferences') return defaultPreferences
-        if (command === 'patch_preferences') return undefined
-        throw new Error(`Unexpected command ${command}`)
-      })
-
-      const user = userEvent.setup()
-      render(
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          createElement(AppearancePane)
-        )
-      )
-
-      const switchEl = await screen.findByRole('switch', {
-        name: 'Open sidebar from screen edge',
-      })
-      expect(switchEl).toHaveAttribute('aria-checked', 'false')
-
-      await user.click(switchEl)
-
-      await waitFor(() => {
-        expect(invoke).toHaveBeenCalledWith('patch_preferences', {
-          patch: { sidebar_hover_open_enabled: true },
-        })
-      })
     })
   })
 })

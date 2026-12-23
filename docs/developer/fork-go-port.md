@@ -1,0 +1,104 @@
+# Fork Go port
+
+Upstream `coollabsio/jean` deleted the Rust/Tauri app and rewrote the backend in Go (v1.1.0+).
+To keep the fork `naxa1ka/jean` close to upstream, the fork now starts from upstream v1.1.6 exactly:
+a merge commit has the fork `main` and upstream as parents, and its tree is upstream's tree. The old
+fork code stays in history only. The fork features are added back in Go and TypeScript, one PR per
+slice (slices 02–37).
+
+- Fork reference (last fork `main` before the port, old Rust code): `5150c962`
+- Upstream base (v1.1.6, `upstream/main`): `d73e9663`
+
+Read old fork code with `git show 5150c962:<path>` (Rust code was in `jean-core/src/` and `src-tauri/src/`).
+
+## Fork features and port status
+
+Each slice sets its own row to `done`.
+
+| NN | Slice | Ports fork commit(s) | Status |
+|---|---|---|---|
+| 01 | upstream-base — merge commit with tree = upstream v1.1.6; this file | — | done |
+| 02 | projects-data-compat — typed fork fields in `projects.json` + `jean.json` claim | data of #10–#37 | pending |
+| 03 | prefs-session-compat — typed fork fields in `preferences.json`, session labels, index `label_names` | data of marks, archive, #18 | pending |
+| 04 | small-fixes — Chromium paste dedupe; `request_secret` tool text | 8169c657, 770f456c | pending |
+| 05 | pr-push-merge — merge on PR push instead of force-push | 5150c962 | pending |
+| 06 | pr-autolink — backend PR auto-link after each run | fd0489fa | pending |
+| 07 | pr-badge — clickable PR capsule on sidebar rows | d982ab53 | pending |
+| 08 | archive-backend — archive/unarchive/list commands, retention, checkout restore | 8b310b36 | pending |
+| 09 | archive-ui — archive menu, Archived worktrees field, retention input | 8b310b36, ff09bd58 | pending |
+| 10 | close-bypass-modifier — skip close confirmation with a modifier | e96d89cc | pending |
+| 11 | middle-click-archive — modifier + middle-click archives a worktree | 77293cb4 | pending |
+| 12 | close-other-tabs — Close Other Tabs / Close Tabs to the Right | ab2c974d | pending |
+| 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | pending |
+| 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | pending |
+| 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | pending |
+| 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | pending |
+| 17 | plan-queue-findings — review and fix reported findings | 59a8602c | pending |
+| 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | pending |
+| 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | pending |
+| 20 | pool-backend — pool storage, maintainer, status command | b010f28b | pending |
+| 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | pending |
+| 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | pending |
+| 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | pending |
+| 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | pending |
+| 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | pending |
+| 26 | groups-canvas — design note + groups on the project canvas | 76750152 | pending |
+| 27 | groups-canvas-drag — drag between groups on the canvas, docs | 4ae27b6f | pending |
+| 28 | marks-session-go — many marks per session (Go) | c2f79fd6 | pending |
+| 29 | marks-session-ui — many marks per session (TS data + UI) | 5a11946f | pending |
+| 30 | marks-list — global mark list (Go + TS data, migrations) | d8684e84 | pending |
+| 31a | marks-settings — Settings → Marks pane, `lib/marks.ts`, open pane per server | 07232f30 | pending |
+| 31b | marks-picker — picker uses definitions, multi-server mark lists | 07232f30 | pending |
+| 32 | marks-rename-remove — rename and remove marks everywhere | d4306911 | pending |
+| 33 | marks-tracked-go — tracked items backend + TS service | a01e98ef (backend) | pending |
+| 34 | marks-tracked-bell — Tracked tab in the bell + layout fixes | a01e98ef (UI), 4be8ae99, 6b8fe2af | pending |
+| 35 | marks-canvas-badge — canvas badge + quick tracked toggles | 20e1a09e | pending |
+| 36 | marks-sidebar-capsule — sidebar marks capsule + Marks… menu, docs | d196beff | pending |
+| 37 | cutover-check — Windows build, data round-trip on a copy of real data, cutover steps | — | pending |
+
+## Persisted fork data
+
+The old fork wrote these keys. They must load and save unchanged. Upstream decoders drop unknown keys
+on save, so each key must be a typed field (slices 02–03 add them).
+
+- `projects.json`: `Project.worktree_groups[{id,name,order}]`,
+  `Project.worktree_pool_settings{enabled,min_idle,max_idle}`,
+  `Project.plan_queue_settings{enabled,default_model,fix_findings}`, `Worktree.group_id`,
+  `Worktree.archived_at`, worktree `labels[].added_at`.
+- `jean.json`: `scripts.claim`.
+- `<data>/worktree_pool.json`:
+  `{entries:[{id,project_id,project_path,name,path,branch,base_branch,created_at,setup_script,setup_output,setup_success,busy}]}`.
+- `preferences.json`: `mark_definitions[{name,color,icon|null,tracked}]`, `marks_migrated`,
+  `archive_retention_days` (default 7, 0 = never), `close_confirm_bypass_modifier`
+  (`"none"|"shift"|"alt"|"ctrl"`).
+- Session `metadata.json`: `labels[{name,color,pinned?,added_at?}]` (`added_at` in milliseconds), legacy `label`.
+- `sessions/index/*.json` entries: `label_names` (lower-case names, optional).
+- `ui-state.json`: `project_canvas_settings.*.pinned_labels` (already in upstream).
+- localStorage client view state: `collapsed_worktree_group_keys`.
+
+## Dropped on purpose
+
+- Persisted keys that upstream removed with their features (they can disappear from the data files;
+  this is expected): `preferences.json` `agents_enabled`, `sidebar_hover_open_enabled`; `ui-state.json`
+  `agent_updates_seen_at`, `browser_bottom_panel_height`, `browser_bottom_panel_open`,
+  `browser_modal_dock_mode`, `browser_modal_dock_height`, `browser_modal_dock_width`,
+  `browser_side_pane_open`, `browser_side_pane_width`, `modal_terminal_dock_mode`,
+  `modal_terminal_dock_height`, `modal_terminal_dock_pinned`, `modal_terminal_dock_width`.
+- Project Coordinator / Agents / memory / journal / schedules / task list: removed upstream in `36283f43`.
+- Fork frontend for grouped `request_secret` cards: upstream fixed it in its own way (only the tool
+  text is ported).
+- Fork Windows MCP stdio Tokio fix (`f351aa65`): Go has no such runtime.
+
+## Windows test notes
+
+- Clean upstream v1.1.6 on Windows: 92 Go tests fail. Upstream CI runs Go tests on Linux only; the
+  failures come from Unix-only golden files, Unix socket paths and shells.
+- Frontend `bun run typecheck` and `vitest` are green on clean upstream on Windows.
+- Do not run `go test` directly on Windows: upstream tests write into the real home folder
+  (`~/.claude.json`, `~/.codex`, `~/.cursor`, `~/.gemini`, `~/.grok`, `~/.pi/agent/models.json`).
+  Use the gate script `bun C:/Users/user/.claude/plans/go-port/gotest-gate.mjs <pkgs>`. It runs
+  `go test -json` with a temp home and app-data folder, and fails only on tests that are not in the
+  92-test Windows baseline (`baseline.txt` next to the script) or on a package build error.
+- Do not regenerate preferences golden files on Windows; edit them by hand.
+
+## Notes

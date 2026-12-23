@@ -1,11 +1,15 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
-import { resolveCodeReviewConfigs } from '@/lib/code-review-configs'
+import {
+  resolveCodeReviewConfigs,
+  resolveCodeReviewFixMode,
+} from '@/lib/code-review-configs'
 import { chatQueryKeys } from '@/services/chat'
+import { getMagicPreferences } from '@/services/magic'
 import { useChatStore } from '@/store/chat-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useUIStore } from '@/store/ui-store'
-import type { Session } from '@/types/chat'
+import type { ExecutionMode, Session } from '@/types/chat'
 import {
   type AppPreferences,
   type CliBackend,
@@ -34,13 +38,13 @@ export function buildJeanReviewPrompt(
 /**
  * Jean review: create a "Review" session and send the review prompt as a
  * normal chat message, so the run is visible and can be continued.
- * Uses the first configured code-review reviewer (backend/model/effort).
+ * Uses the first configured code-review reviewer (backend/model/effort/mode).
  */
 export async function startJeanReviewSession({
   worktreeId,
   worktreePath,
   baseRef,
-  preferences,
+  preferences: rawPreferences,
   queryClient,
 }: {
   worktreeId: string
@@ -50,6 +54,11 @@ export async function startJeanReviewSession({
   preferences: AppPreferences | undefined
   queryClient: QueryClient
 }): Promise<string> {
+  const preferences = await getMagicPreferences(
+    queryClient,
+    { worktreeId },
+    rawPreferences
+  )
   const [config] = resolveCodeReviewConfigs({
     configured: preferences?.magic_code_review_configs,
     fallbackBackend:
@@ -75,16 +84,64 @@ export async function startJeanReviewSession({
     config?.reasoning_effort ??
     preferences?.magic_prompt_efforts?.code_review_effort ??
     undefined
-  const executionMode = 'plan'
+  const executionMode = resolveCodeReviewFixMode(
+    config,
+    preferences?.magic_prompt_modes?.code_review_fix_mode
+  )
   const prompt = buildJeanReviewPrompt(
     preferences?.magic_prompts?.code_review,
     baseRef
   )
 
-  const session = await invoke<Session>('create_session', {
+  return startBackgroundPromptSession({
     worktreeId,
     worktreePath,
     name: 'Review',
+    prompt,
+    backend,
+    model,
+    provider,
+    effortLevel,
+    executionMode,
+    preferences,
+    queryClient,
+  })
+}
+
+/**
+ * Create a session named `name`, send `prompt` in it as a normal chat run,
+ * mirror the run config in the chat store, and open the session.
+ * Returns the new session id.
+ */
+export async function startBackgroundPromptSession({
+  worktreeId,
+  worktreePath,
+  name,
+  prompt,
+  backend,
+  model,
+  provider,
+  effortLevel,
+  executionMode,
+  preferences,
+  queryClient,
+}: {
+  worktreeId: string
+  worktreePath: string
+  name: string
+  prompt: string
+  backend: CliBackend
+  model: string
+  provider: string | null
+  effortLevel: string | undefined
+  executionMode: ExecutionMode
+  preferences: AppPreferences | undefined
+  queryClient: QueryClient
+}): Promise<string> {
+  const session = await invoke<Session>('create_session', {
+    worktreeId,
+    worktreePath,
+    name,
   })
 
   const store = useChatStore.getState()

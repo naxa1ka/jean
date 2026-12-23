@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { invoke, invokeForServer } from '@/lib/transport'
 import { isNativeApp } from '@/lib/environment'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 import { applyCacheInvalidationKeys } from '@/hooks/useMainWindowEventListeners'
 import { getEnabledServerConnections } from '@/lib/remote-connections'
 import { serverConnectionManager } from '@/lib/server-connections'
@@ -23,13 +24,16 @@ export interface RefreshRunStatesOptions {
   invalidateSessions?: boolean
 }
 
-/** Native: the local core plus every enabled remote whose socket is up. */
-function connectedServerIds(): ServerId[] {
+/**
+ * Native: the local core (when this app has a local machine) plus every
+ * enabled remote whose socket is up.
+ */
+export function connectedServerIds(): ServerId[] {
   const snapshot = serverConnectionManager.getSnapshot()
   const remotes = getEnabledServerConnections()
     .map(connection => connection.id)
     .filter(id => snapshot.get(id)?.status === 'online')
-  return [LOCAL_SERVER_ID, ...remotes]
+  return hasLocalMachine() ? [LOCAL_SERVER_ID, ...remotes] : remotes
 }
 
 function ownsSessionOn(serverId: ServerId): (sessionId: string) => boolean {
@@ -102,20 +106,26 @@ export async function refreshRunStates(
 /**
  * A run that ended while its streamed text was still on screen (its
  * `chat:done` was missed) is refetched so the persisted reply takes the
- * stream's place instead of leaving a gap.
+ * stream's place instead of leaving a gap. Any run the snapshot ends also
+ * refetches the session lists, whose cached run status would still say
+ * "running" (sidebar Inbox, worktree rows, finished-session bell).
  */
 function applySnapshot(
   queryClient: QueryClient,
   states: RunState[],
   options: RunStateSnapshotOptions
 ): void {
-  const ended = useChatStore
-    .getState()
-    .applyRunStateSnapshot(states, options)
+  const store = useChatStore.getState()
+  const wasSending = Object.keys(store.sendingSessionIds)
+  const ended = store.applyRunStateSnapshot(states, options)
   for (const sessionId of ended) {
     void queryClient.invalidateQueries({
       queryKey: chatQueryKeys.session(sessionId),
     })
+  }
+  const { sendingSessionIds } = useChatStore.getState()
+  if (wasSending.some(sessionId => !sendingSessionIds[sessionId])) {
+    applyCacheInvalidationKeys(queryClient, ['sessions'])
   }
 }
 

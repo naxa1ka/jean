@@ -11,7 +11,6 @@ import {
   Terminal,
   Folder,
   Settings,
-  Github,
   GitPullRequest,
   CircleDot,
   MessagesSquare,
@@ -33,7 +32,7 @@ import {
   pullRequestWebUrl,
 } from '@/lib/git-provider'
 import { providerLabels, useProjectGitProvider } from '@/services/git-provider'
-import { GitLabIcon } from '@/components/icons/GitLabIcon'
+import { GIT_PROVIDER_ICONS } from '@/components/icons/git-provider-icons'
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
@@ -41,11 +40,13 @@ import {
   useOpenWorktreeInFinder,
   useOpenWorktreeInTerminal,
   useOpenWorktreeInEditor,
+  useOpenProjectOnGitHub,
   type GitHubRemote,
   useProjects,
   useWorktree,
   usePorts,
 } from '@/services/projects'
+import type { GitRepoOwner } from '@/services/git-status'
 import {
   useLoadedIssueContexts,
   useLoadedPRContexts,
@@ -57,6 +58,11 @@ import { usePreferences } from '@/services/preferences'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { getEditorLabel, getTerminalLabel } from '@/types/preferences'
+import {
+  openWorktreePr,
+  useGitHubItemPanelStore,
+  type GitHubItemRef,
+} from '@/store/github-item-panel-store'
 import { notify } from '@/lib/notifications'
 import { getModifierSymbol, openExternal } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -78,6 +84,8 @@ interface ModalOption {
   key?: string
   metaKey?: boolean
   url?: string
+  /** Opens in the issue/PR side panel instead of the browser */
+  panelItem?: Pick<GitHubItemRef, 'type' | 'number' | 'ghsaId' | 'repo'>
 }
 
 export function OpenInModal() {
@@ -106,6 +114,7 @@ export function OpenInModal() {
   const openInFinder = useOpenWorktreeInFinder()
   const openInTerminal = useOpenWorktreeInTerminal()
   const openInEditor = useOpenWorktreeInEditor()
+  const openProjectOnGitHub = useOpenProjectOnGitHub()
   const ownerServerId =
     worktree?.serverId ??
     (selectedWorktreeId
@@ -156,23 +165,38 @@ export function OpenInModal() {
     worktree?.serverId ?? selectedProject?.serverId
   )
 
-  const targetPath = useMemo(() => {
-    if (worktree?.path) return worktree.path
+  // The owner id comes from the same object as the path, so routing picks
+  // that object's Jean server even when two servers share the path.
+  const target = useMemo((): {
+    path: string
+    owner: GitRepoOwner
+  } | null => {
+    if (worktree?.path) {
+      return { path: worktree.path, owner: { worktreeId: worktree.id } }
+    }
     if (selectedWorktreeId) {
       const path = useChatStore.getState().getWorktreePath(selectedWorktreeId)
-      if (path) return path
+      if (path) return { path, owner: { worktreeId: selectedWorktreeId } }
     }
-    if (selectedProject) return selectedProject.path
+    if (selectedProject) {
+      return {
+        path: selectedProject.path,
+        owner: { projectId: selectedProject.id },
+      }
+    }
     return null
-  }, [worktree?.path, selectedWorktreeId, selectedProject])
-  const { data: gitProviderInfo } = useProjectGitProvider(targetPath)
+  }, [worktree?.path, worktree?.id, selectedWorktreeId, selectedProject])
+  const targetPath = target?.path ?? null
+  const targetOwner = target?.owner ?? null
+  const { data: gitProviderInfo } = useProjectGitProvider(
+    targetPath,
+    targetOwner ?? {}
+  )
   const gitProvider = gitProviderInfo?.provider ?? 'github'
   const forgeLabels = providerLabels(gitProvider)
-  const forgeHost =
-    gitProviderInfo?.host ??
-    (gitProvider === 'gitlab' ? 'gitlab.com' : 'github.com')
+  const forgeHost = gitProviderInfo?.host ?? forgeLabels.defaultHost
 
-  const { data: ports } = usePorts(targetPath)
+  const { data: ports } = usePorts(targetPath, targetOwner)
 
   // Base options (Editor, Terminal, Finder, GitHub)
   const baseOptions = useMemo(() => {
@@ -198,7 +222,7 @@ export function OpenInModal() {
       {
         id: 'github',
         label: forgeLabels.name,
-        icon: gitProvider === 'gitlab' ? GitLabIcon : Github,
+        icon: GIT_PROVIDER_ICONS[gitProvider],
         key: 'G',
       },
       ...(worktree?.pr_url
@@ -272,6 +296,9 @@ export function OpenInModal() {
           : 'Security Alert',
         icon: ShieldAlert,
         url: worktree.security_alert_url,
+        panelItem: worktree.security_alert_number
+          ? { type: 'security', number: worktree.security_alert_number }
+          : undefined,
       })
     }
 
@@ -283,6 +310,9 @@ export function OpenInModal() {
           : 'Security Advisory',
         icon: Siren,
         url: worktree.advisory_url,
+        panelItem: worktree.advisory_ghsa_id
+          ? { type: 'advisory', number: 0, ghsaId: worktree.advisory_ghsa_id }
+          : undefined,
       })
     }
 
@@ -297,6 +327,11 @@ export function OpenInModal() {
             pr.number,
             gitProvider
           ),
+          panelItem: {
+            type: 'pr',
+            number: pr.number,
+            repo: `${pr.repoOwner}/${pr.repoName}`,
+          },
         })
       }
     }
@@ -312,6 +347,11 @@ export function OpenInModal() {
             issue.number,
             gitProvider
           ),
+          panelItem: {
+            type: 'issue',
+            number: issue.number,
+            repo: `${issue.repoOwner}/${issue.repoName}`,
+          },
         })
       }
     }
@@ -334,6 +374,7 @@ export function OpenInModal() {
           label: `Security #${alert.number}`,
           icon: ShieldAlert,
           url: `https://github.com/${alert.repoOwner}/${alert.repoName}/security/dependabot/${alert.number}`,
+          panelItem: { type: 'security', number: alert.number },
         })
       }
     }
@@ -345,6 +386,7 @@ export function OpenInModal() {
           label: `Advisory ${advisory.ghsaId}`,
           icon: Siren,
           url: `https://github.com/${advisory.repoOwner}/${advisory.repoName}/security/advisories/${advisory.ghsaId}`,
+          panelItem: { type: 'advisory', number: 0, ghsaId: advisory.ghsaId },
         })
       }
     }
@@ -398,13 +440,22 @@ export function OpenInModal() {
 
       // Handle context options (PR/issue URLs)
       const contextOpt = contextOptions.find(o => o.id === optionId)
+      if (contextOpt?.panelItem && targetPath && selectedWorktreeId) {
+        useGitHubItemPanelStore.getState().openItem(selectedWorktreeId, {
+          projectPath: targetPath,
+          projectId: worktree?.project_id ?? selectedProject?.id,
+          ...contextOpt.panelItem,
+        })
+        setOpenInModalOpen(false)
+        return
+      }
       if (contextOpt?.url) {
         openExternal(contextOpt.url)
         setOpenInModalOpen(false)
         return
       }
 
-      if (!targetPath) {
+      if (!targetPath || !targetOwner) {
         notify('No project or worktree selected', undefined, { type: 'error' })
         setOpenInModalOpen(false)
         return
@@ -414,28 +465,28 @@ export function OpenInModal() {
         case 'editor':
           openInEditor.mutate({
             worktreePath: targetPath,
+            ...targetOwner,
             editor: preferences?.editor,
           })
           break
         case 'terminal':
           openInTerminal.mutate({
             worktreePath: targetPath,
+            ...targetOwner,
             terminal: preferences?.terminal,
           })
           break
         case 'finder':
-          openInFinder.mutate(targetPath)
+          openInFinder.mutate({ worktreePath: targetPath, ...targetOwner })
           break
         case 'open-pr':
-          if (worktree?.pr_url) {
-            openExternal(worktree.pr_url)
-          }
+          if (worktree) openWorktreePr(worktree)
           break
         case 'github': {
           const branch = worktree?.branch
           if (!branch) {
             if (selectedProjectId) {
-              invoke('open_project_on_github', { projectId: selectedProjectId })
+              openProjectOnGitHub.mutate(selectedProjectId)
             } else {
               notify('No project selected', undefined, { type: 'error' })
             }
@@ -443,6 +494,8 @@ export function OpenInModal() {
           }
           invoke<GitHubRemote[]>('get_github_remotes', {
             repoPath: targetPath,
+            worktreeId: targetOwner.worktreeId,
+            projectId: targetOwner.projectId,
           })
             .then(remotes => {
               if (!remotes || remotes.length <= 1) {
@@ -452,6 +505,8 @@ export function OpenInModal() {
                 } else {
                   invoke<string>('get_github_branch_url', {
                     repoPath: targetPath,
+                    worktreeId: targetOwner.worktreeId,
+                    projectId: targetOwner.projectId,
                     branch,
                   })
                     .then(branchUrl => openExternal(branchUrl))
@@ -461,12 +516,18 @@ export function OpenInModal() {
                       })
                     )
                 }
-              } else {
-                openRemotePicker(targetPath as string, remoteName => {
-                  const remote = remotes.find(r => r.name === remoteName)
-                  if (remote)
-                    openExternal(branchWebUrl(remote.url, branch, gitProvider))
-                })
+              } else if (worktree) {
+                openRemotePicker(
+                  targetPath as string,
+                  { worktreeId: worktree.id },
+                  remoteName => {
+                    const remote = remotes.find(r => r.name === remoteName)
+                    if (remote)
+                      openExternal(
+                        branchWebUrl(remote.url, branch, gitProvider)
+                      )
+                  }
+                )
               }
             })
             .catch(() =>
@@ -482,14 +543,18 @@ export function OpenInModal() {
       portOptions,
       contextOptions,
       targetPath,
+      targetOwner,
       openInEditor,
       openInTerminal,
       openInFinder,
+      openProjectOnGitHub,
       openRemotePicker,
       worktree,
       preferences,
       setOpenInModalOpen,
       selectedProjectId,
+      selectedProject,
+      selectedWorktreeId,
       gitProvider,
       forgeLabels.name,
     ]

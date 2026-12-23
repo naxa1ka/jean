@@ -27,6 +27,7 @@ import {
   FolderTree,
   LayoutList,
 } from '@/components/icons/reicon'
+import { useQuery } from '@tanstack/react-query'
 import {
   parsePatchFiles,
   type SelectedLineRange,
@@ -38,6 +39,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  MOBILE_FULLSCREEN_SAFE_AREA_CLASS,
 } from '@/components/ui/dialog'
 import { Button, edgePrimary, raised } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
@@ -56,7 +58,11 @@ import {
 import { cn } from '@/lib/utils'
 import { generateId } from '@/lib/uuid'
 import { getFilename } from '@/lib/path-utils'
-import { getFileLineStats } from '@/lib/diff-stats'
+import { computeViewedPaths } from '@/lib/diff-viewed'
+import {
+  useDiffViewedFiles,
+  useSetDiffFileViewed,
+} from '@/services/diff-viewed'
 import {
   Tooltip,
   TooltipTrigger,
@@ -89,7 +95,7 @@ import {
 import { useTheme } from '@/hooks/use-theme'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { usePreferences } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import { CommitsTabView } from './CommitsTabView'
 import { CheckpointsTabView } from './CheckpointsTabView'
 import { GitDiffFileTree } from './GitDiffFileTree'
@@ -98,12 +104,13 @@ import {
   getStatusColor,
   type DiffComment,
 } from './MemoizedFileDiff'
-import type { GitDiff, DiffRequest } from '@/types/git-diff'
+import type { DiffFile, GitDiff, DiffRequest } from '@/types/git-diff'
 import { DEFAULT_KEYBINDINGS, eventMatchesShortcut } from '@/types/keybindings'
 
 // PERFORMANCE: Stable empty array reference for files without comments
 // This prevents unnecessary re-renders since the reference never changes
 const EMPTY_ANNOTATIONS: DiffLineAnnotation<DiffComment>[] = []
+const EMPTY_VIEWED = new Set<string>()
 
 // Re-export for consumers that imported from this file
 export type { DiffComment, MemoizedFileDiffProps } from './MemoizedFileDiff'
@@ -242,6 +249,52 @@ function hasSelectedText(): boolean {
   return (window.getSelection()?.toString().trim().length ?? 0) > 0
 }
 
+const STATUS_TO_DIFF_TYPE: Record<string, FileDiffMetadata['type']> = {
+  deleted: 'deleted',
+  added: 'new',
+  untracked: 'new',
+  renamed: 'rename-changed',
+  modified: 'change',
+}
+
+/** A hunk-less FileDiffMetadata for a listed file whose patch is not loaded. */
+function placeholderFileDiff(file: DiffFile): FileDiffMetadata {
+  return {
+    name: file.path,
+    prevName: file.old_path ?? undefined,
+    type: STATUS_TO_DIFF_TYPE[file.status] ?? 'change',
+    hunks: [],
+    splitLineCount: 0,
+    unifiedLineCount: 0,
+    isPartial: true,
+    deletionLines: [],
+    additionLines: [],
+  }
+}
+
+/** Loads one listed file's patch (both paths of a rename, so git sees it). */
+async function loadFileDiff(
+  request: DiffRequest & { type: 'uncommitted' | 'branch' },
+  file: { fileName: string; oldPath: string | null }
+): Promise<{ fileDiff: FileDiffMetadata | null; file: DiffFile | null }> {
+  const paths = file.oldPath ? [file.oldPath, file.fileName] : [file.fileName]
+  const result = await getGitDiff(
+    request.worktreePath,
+    request.type,
+    request.baseBranch,
+    request.baseRemote,
+    request.worktreeId,
+    { paths }
+  )
+  const backendFile = result.files.find(f => f.path === file.fileName) ?? null
+  const fileDiff = result.raw_patch
+    ? (parsePatchFiles(result.raw_patch)
+        .flatMap(patch => patch.files)
+        .find(f => (f.name || f.prevName) === file.fileName) ?? null)
+    : null
+  return { fileDiff, file: backendFile }
+}
+
 /**
  * Modal dialog for viewing GitHub-style git diffs using @pierre/diffs
  */
@@ -271,7 +324,9 @@ export function GitDiffModal({
   const dialogContentRef = useRef<HTMLDivElement>(null)
   const { theme } = useTheme()
   const isMobile = useIsMobile()
-  const { data: preferences } = usePreferences()
+  const preferences = useMagicPreferences({
+    worktreeId: diffRequest?.worktreeId,
+  })
   const gitDiffSelectedFiles = useUIStore(state => state.gitDiffSelectedFiles)
   const gitDiffViewMode = useUIStore(state => state.gitDiffViewMode)
   const setGitDiffViewMode = useUIStore(state => state.setGitDiffViewMode)
@@ -355,7 +410,8 @@ export function GitDiffModal({
           request.type,
           request.baseBranch,
           request.baseRemote,
-          request.worktreeId
+          request.worktreeId,
+          { filesOnly: true }
         )
         if (!isCurrent()) return
         setDiff(result)
@@ -421,7 +477,7 @@ export function GitDiffModal({
           }
 
           clearGitDiffSelectedFiles()
-          triggerImmediateGitPoll()
+          triggerImmediateGitPoll(diffRequest.worktreeId)
           setSelectedFileIndex(0)
           loadDiff({ ...diffRequest, type: 'uncommitted' }, true)
           opToast.success(job.response.message.split('\n')[0])
@@ -611,75 +667,23 @@ export function GitDiffModal({
     [annotationsByFile]
   )
 
-  // Parse the raw patch into individual file diffs
-  const parsedFiles = useMemo(() => {
-    if (!diff?.raw_patch) return []
-    try {
-      return parsePatchFiles(diff.raw_patch)
-    } catch (e) {
-      console.error('Failed to parse patch:', e)
-      return []
-    }
-  }, [diff?.raw_patch])
-
-  // Flatten files into stable array for sidebar and selection
-  // Pre-compute stats to avoid calculation during render
-  // Also merge any files from the backend that the patch parser missed (e.g., deleted/binary files)
-  const flattenedFiles = useMemo(() => {
-    const fromPatch = parsedFiles.flatMap((patch, patchIndex) =>
-      patch.files.map((fileDiff, fileIndex) => {
-        const { additions, deletions } = getFileLineStats(fileDiff, diff?.files)
-        return {
-          fileDiff,
-          fileName: fileDiff.name || fileDiff.prevName || 'unknown',
-          key: `${patchIndex}-${fileIndex}`,
-          additions,
-          deletions,
-          isBinary:
-            diff?.files?.find(backendFile =>
-              [fileDiff.name, fileDiff.prevName].includes(backendFile.path)
-            )?.is_binary ?? false,
-        }
-      })
-    )
-
-    // Add files from backend that the patch parser missed (deleted, binary, etc.)
-    if (diff?.files) {
-      const parsedPaths = new Set(fromPatch.map(f => f.fileName))
-      const statusToType: Record<string, string> = {
-        deleted: 'deleted',
-        added: 'new',
-        untracked: 'new',
-        renamed: 'rename-changed',
-        modified: 'change',
-      }
-      for (const backendFile of diff.files) {
-        if (!parsedPaths.has(backendFile.path)) {
-          fromPatch.push({
-            fileDiff: {
-              name: backendFile.path,
-              prevName: backendFile.old_path ?? undefined,
-              type: (statusToType[backendFile.status] ??
-                'change') as FileDiffMetadata['type'],
-              hunks: [],
-              splitLineCount: 0,
-              unifiedLineCount: 0,
-              isPartial: true,
-              deletionLines: [],
-              additionLines: [],
-            },
-            fileName: backendFile.path,
-            key: `backend-${backendFile.path}`,
-            additions: backendFile.additions,
-            deletions: backendFile.deletions,
-            isBinary: backendFile.is_binary,
-          })
-        }
-      }
-    }
-
-    return fromPatch
-  }, [parsedFiles, diff?.files])
+  // The modal loads a file list (no patch text); each file's patch loads on
+  // selection (selectedPatch below). fileDiff is a hunk-less placeholder.
+  const flattenedFiles = useMemo(
+    () =>
+      (diff?.files ?? []).map(file => ({
+        fileDiff: placeholderFileDiff(file),
+        fileName: file.path,
+        oldPath: file.old_path,
+        key: file.path,
+        hash: file.hash ?? '',
+        additions: file.additions,
+        deletions: file.deletions,
+        isBinary: file.is_binary,
+        tooLarge: file.too_large,
+      })),
+    [diff?.files]
+  )
 
   // Filter files by search pattern
   const filteredFiles = useMemo(() => {
@@ -742,8 +746,87 @@ export function GitDiffModal({
       ? filteredFiles[selectedFileIndex]
       : null
 
+  // Load only the selected file's patch. The hash in the key refetches it
+  // when the file's change does.
+  const patchRequest =
+    diffRequest &&
+    (activeDiffType === 'uncommitted' || activeDiffType === 'branch')
+      ? { ...diffRequest, type: activeDiffType }
+      : null
+  const selectedPatch = useQuery({
+    queryKey: [
+      'git-file-diff',
+      patchRequest?.worktreePath,
+      patchRequest?.type,
+      patchRequest?.baseBranch,
+      patchRequest?.baseRemote,
+      selectedFile?.oldPath,
+      selectedFile?.fileName,
+      selectedFile?.hash,
+    ],
+    queryFn: () => {
+      if (!patchRequest || !selectedFile) throw new Error('No file selected')
+      return loadFileDiff(patchRequest, selectedFile)
+    },
+    enabled: !!patchRequest && !!selectedFile && !selectedFile.isBinary,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
+  })
+  const shownFile = selectedFile && {
+    ...selectedFile,
+    fileDiff: selectedPatch.data?.fileDiff ?? selectedFile.fileDiff,
+    isBinary: selectedPatch.data?.file?.is_binary ?? selectedFile.isBinary,
+    tooLarge: selectedPatch.data?.file?.too_large ?? selectedFile.tooLarge,
+  }
+  const patchPending =
+    !!selectedFile &&
+    selectedPatch.isPending &&
+    selectedPatch.fetchStatus !== 'idle'
+
   // Check if there are any files to display
   const hasFiles = flattenedFiles.length > 0
+
+  const viewedDiffType =
+    activeDiffType === 'uncommitted' || activeDiffType === 'branch'
+      ? activeDiffType
+      : null
+  const viewedWorktreeId = diffRequest?.worktreeId
+  const { data: viewedData } = useDiffViewedFiles(
+    viewedWorktreeId,
+    viewedDiffType
+  )
+  const { mutate: setFileViewed } = useSetDiffFileViewed()
+  const fileHashes = useMemo(
+    () =>
+      flattenedFiles.map(file => ({ path: file.fileName, hash: file.hash })),
+    [flattenedFiles]
+  )
+  const viewedPaths = useMemo(
+    () =>
+      viewedDiffType
+        ? computeViewedPaths(fileHashes, viewedData, viewedDiffType)
+        : EMPTY_VIEWED,
+    [fileHashes, viewedData, viewedDiffType]
+  )
+  const handleViewedChange = useCallback(
+    (path: string, viewed: boolean) => {
+      const hash = fileHashes.find(file => file.path === path)?.hash
+      if (!viewedWorktreeId || !viewedDiffType || !hash) return
+      setFileViewed({
+        worktreeId: viewedWorktreeId,
+        diffType: viewedDiffType,
+        path,
+        hash,
+        viewed,
+      })
+    },
+    [fileHashes, viewedWorktreeId, viewedDiffType, setFileViewed]
+  )
+  const viewedCount = viewedDiffType && viewedWorktreeId && (
+    <div className="px-2 pt-1.5 text-2xs text-muted-foreground">
+      {viewedPaths.size}/{flattenedFiles.length} viewed
+    </div>
+  )
 
   const canCommitFromDiff =
     activeDiffType === 'uncommitted' &&
@@ -1105,6 +1188,7 @@ export function GitDiffModal({
     const isCheckedForCommit =
       activeDiffType === 'uncommitted' &&
       gitDiffSelectedFiles.has(file.fileName)
+    const isViewed = viewedPaths.has(file.fileName)
 
     const fileButton = (
       // react-doctor-disable-next-line react-doctor/no-static-element-interactions, react-doctor/click-events-have-key-events -- pointer mirror of the modal's document-level arrow/j/k file navigation
@@ -1116,7 +1200,8 @@ export function GitDiffModal({
           'w-full flex items-center gap-2 py-2 text-left transition-colors cursor-pointer',
           'hover:bg-muted/50',
           isSelected && 'bg-accent',
-          isCheckedForCommit && !isSelected && 'bg-primary/10'
+          isCheckedForCommit && !isSelected && 'bg-primary/10',
+          isViewed && 'opacity-60'
         )}
       >
         {activeDiffType === 'uncommitted' && (
@@ -1146,6 +1231,12 @@ export function GitDiffModal({
           )}
         />
         <span className="truncate flex-1">{displayName}</span>
+        {isViewed && (
+          <Check
+            aria-label="Viewed"
+            className="h-3 w-3 shrink-0 text-muted-foreground"
+          />
+        )}
         <div className="flex items-center gap-1 shrink-0">
           {file.additions > 0 && (
             <span className="text-success">+{file.additions}</span>
@@ -1199,6 +1290,7 @@ export function GitDiffModal({
     const isCheckedForCommit =
       activeDiffType === 'uncommitted' &&
       gitDiffSelectedFiles.has(file.fileName)
+    const isViewed = viewedPaths.has(file.fileName)
 
     return (
       // react-doctor-disable-next-line react-doctor/no-static-element-interactions, react-doctor/click-events-have-key-events -- pointer mirror of the modal's document-level arrow/j/k file navigation
@@ -1211,7 +1303,8 @@ export function GitDiffModal({
           'w-full flex items-center gap-2 py-2.5 text-left transition-colors cursor-pointer',
           'hover:bg-muted/50',
           isSelected && 'bg-accent',
-          isCheckedForCommit && !isSelected && 'bg-primary/10'
+          isCheckedForCommit && !isSelected && 'bg-primary/10',
+          isViewed && 'opacity-60'
         )}
       >
         {activeDiffType === 'uncommitted' && (
@@ -1241,6 +1334,12 @@ export function GitDiffModal({
           )}
         />
         <span className="truncate flex-1 text-sm">{displayName}</span>
+        {isViewed && (
+          <Check
+            aria-label="Viewed"
+            className="h-3 w-3 shrink-0 text-muted-foreground"
+          />
+        )}
         <div className="flex items-center gap-1 shrink-0 text-xs">
           {file.additions > 0 && (
             <span className="text-success">+{file.additions}</span>
@@ -1259,7 +1358,7 @@ export function GitDiffModal({
         <DialogContent
           ref={dialogContentRef}
           showCloseButton={false}
-          className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg sm:p-4 bg-background/95 overflow-hidden flex flex-col"
+          className={`!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[85vh] sm:!rounded-lg sm:p-4 bg-background/95 overflow-hidden flex flex-col ${MOBILE_FULLSCREEN_SAFE_AREA_CLASS}`}
           style={{ fontSize: 'var(--ui-font-size)' }}
           onOpenAutoFocus={e => {
             // Prevent Radix from focusing the first focusable element (a tooltip trigger button),
@@ -1380,12 +1479,7 @@ export function GitDiffModal({
                           <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0" />
                         )}
                         <span>{commitButtonLabel}</span>
-                        <Kbd
-                          modHint
-                          className="bg-primary-foreground/15 text-primary-foreground/80"
-                        >
-                          {COMMIT_SHORTCUT_LABEL}
-                        </Kbd>
+                        <Kbd modHint>{COMMIT_SHORTCUT_LABEL}</Kbd>
                       </button>
                     </TooltipTrigger>
                     <TooltipContent>
@@ -1487,26 +1581,14 @@ export function GitDiffModal({
           {activeDiffType !== 'commits' && activeDiffType !== 'checkpoints' && (
             <>
               {/* Comment bar - above sidebar and main content */}
-              {hasFiles && (
+              {hasFiles && showCommentInput && (
                 <div className="mt-2 shrink-0">
-                  {/* Hint when no selection */}
-                  {!selectedRange && comments.length === 0 && (
-                    <div className="flex items-center gap-2 px-3 h-10 text-muted-foreground">
-                      <MessageSquarePlus className="h-4 w-4 shrink-0" />
-                      <span className="text-sm">
-                        Click on line numbers to select code and add comments
-                      </span>
-                    </div>
-                  )}
-                  {/* Comment input bar */}
-                  {showCommentInput && (
-                    <CommentInputBar
-                      activeFileName={activeFileName}
-                      selectedRange={selectedRange}
-                      onAddComment={handleAddComment}
-                      onCancel={handleCancelComment}
-                    />
-                  )}
+                  <CommentInputBar
+                    activeFileName={activeFileName}
+                    selectedRange={selectedRange}
+                    onAddComment={handleAddComment}
+                    onCancel={handleCancelComment}
+                  />
                 </div>
               )}
 
@@ -1568,6 +1650,7 @@ export function GitDiffModal({
                                 onChange={setGitDiffViewMode}
                               />
                             </div>
+                            {viewedCount}
                           </div>
                         )}
                         <div>
@@ -1609,7 +1692,7 @@ export function GitDiffModal({
                             {displayNameMap.get(selectedFile.key) ??
                               getFilename(selectedFile.fileName)}
                           </span>
-                          <span className="text-muted-foreground/60">
+                          <span className="text-muted-foreground">
                             {selectedFileIndex + 1}/{filteredFiles.length}
                           </span>
                           <ChevronsUpDown className="h-3 w-3 ml-auto shrink-0" />
@@ -1622,20 +1705,29 @@ export function GitDiffModal({
                           (isSwitching || isLoading) && 'opacity-60'
                         )}
                       >
-                        {selectedFile ? (
+                        {patchPending ? (
+                          <div className="flex items-center justify-center h-full text-muted-foreground">
+                            Loading diff…
+                          </div>
+                        ) : selectedPatch.isError ? (
+                          <div className="flex items-center justify-center h-full text-destructive">
+                            Failed to load diff: {String(selectedPatch.error)}
+                          </div>
+                        ) : shownFile ? (
                           <div className="px-1">
                             <MemoizedFileDiff
-                              key={selectedFile.key}
-                              fileDiff={selectedFile.fileDiff}
-                              fileName={selectedFile.fileName}
+                              key={shownFile.key}
+                              fileDiff={shownFile.fileDiff}
+                              fileName={shownFile.fileName}
                               rootPath={diffRequest?.worktreePath}
                               resourceOwnerId={diffRequest?.worktreeId}
-                              isBinary={selectedFile.isBinary}
+                              isBinary={shownFile.isBinary}
+                              tooLarge={shownFile.tooLarge}
                               annotations={getAnnotationsForFile(
-                                selectedFile.fileName
+                                shownFile.fileName
                               )}
                               selectedLines={
-                                activeFileName === selectedFile.fileName
+                                activeFileName === shownFile.fileName
                                   ? selectedRange
                                   : null
                               }
@@ -1649,8 +1741,14 @@ export function GitDiffModal({
                                 'github-light'
                               }
                               diffStyle={diffStyle}
+                              viewed={viewedPaths.has(shownFile.fileName)}
+                              onViewedChange={
+                                viewedDiffType && viewedWorktreeId
+                                  ? handleViewedChange
+                                  : undefined
+                              }
                               onLineSelected={getLineSelectedCallback(
-                                selectedFile.fileName
+                                shownFile.fileName
                               )}
                               onRemoveComment={handleRemoveComment}
                             />
@@ -1706,6 +1804,7 @@ export function GitDiffModal({
                                   onChange={setGitDiffViewMode}
                                 />
                               </div>
+                              {viewedCount}
                             </div>
                           )}
                           <div>
@@ -1736,20 +1835,29 @@ export function GitDiffModal({
                             (isSwitching || isLoading) && 'opacity-60'
                           )}
                         >
-                          {selectedFile ? (
+                          {patchPending ? (
+                            <div className="flex items-center justify-center h-full text-muted-foreground">
+                              Loading diff…
+                            </div>
+                          ) : selectedPatch.isError ? (
+                            <div className="flex items-center justify-center h-full text-destructive">
+                              Failed to load diff: {String(selectedPatch.error)}
+                            </div>
+                          ) : shownFile ? (
                             <div className="px-2">
                               <MemoizedFileDiff
-                                key={selectedFile.key}
-                                fileDiff={selectedFile.fileDiff}
-                                fileName={selectedFile.fileName}
+                                key={shownFile.key}
+                                fileDiff={shownFile.fileDiff}
+                                fileName={shownFile.fileName}
                                 rootPath={diffRequest?.worktreePath}
                                 resourceOwnerId={diffRequest?.worktreeId}
-                                isBinary={selectedFile.isBinary}
+                                isBinary={shownFile.isBinary}
+                                tooLarge={shownFile.tooLarge}
                                 annotations={getAnnotationsForFile(
-                                  selectedFile.fileName
+                                  shownFile.fileName
                                 )}
                                 selectedLines={
-                                  activeFileName === selectedFile.fileName
+                                  activeFileName === shownFile.fileName
                                     ? selectedRange
                                     : null
                                 }
@@ -1763,8 +1871,14 @@ export function GitDiffModal({
                                   'github-light'
                                 }
                                 diffStyle={diffStyle}
+                                viewed={viewedPaths.has(shownFile.fileName)}
+                                onViewedChange={
+                                  viewedDiffType && viewedWorktreeId
+                                    ? handleViewedChange
+                                    : undefined
+                                }
                                 onLineSelected={getLineSelectedCallback(
-                                  selectedFile.fileName
+                                  shownFile.fileName
                                 )}
                                 onRemoveComment={handleRemoveComment}
                               />

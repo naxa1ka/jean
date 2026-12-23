@@ -10,13 +10,15 @@ import {
   type MouseEvent,
   type RefObject,
 } from 'react'
+import { createPortal } from 'react-dom'
 import {
-  GitBranchPlus,
-  GitPullRequestArrow,
-  Globe,
-  Plus,
-  Terminal,
-} from '@/components/icons/reicon'
+  TITLEBAR_BREADCRUMB_SLOT_ID,
+  TITLEBAR_ACTIONS_SLOT_ID,
+  TITLEBAR_MOBILE_GIT_SLOT_ID,
+  TITLEBAR_PROJECT_MENU_SLOT_ID,
+  useTitleBarSlot,
+} from '@/components/titlebar/breadcrumb-slot'
+import { ChevronDown, Plus, X } from '@/components/icons/reicon'
 import { ModalCloseButton } from '@/components/ui/modal-close-button'
 import { cn } from '@/lib/utils'
 import { Button, raisedToolbar } from '@/components/ui/button'
@@ -33,7 +35,7 @@ import {
   CloseWorktreeDialog,
   type CloseConfirmMode,
 } from './CloseWorktreeDialog'
-import { useChatStore } from '@/store/chat-store'
+import { isGeneratingSessionName, useChatStore } from '@/store/chat-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import { useBrowserStore } from '@/store/browser-store'
 import { useUIStore } from '@/store/ui-store'
@@ -48,15 +50,13 @@ import {
   useCloseSession,
   useCloseSessions,
 } from '@/services/chat'
-import { usePreferences } from '@/services/preferences'
 import { useQueryClient } from '@tanstack/react-query'
 import { useHoverIntent } from '@/hooks/useHoverIntent'
-import { LOCAL_SERVER_ID } from '@/types/server-resource'
+import { preloadWhenIdle } from '@/lib/lazy-preload'
 import { usePackageScripts, type PackageScript } from '@/services/projects'
-import { useGitHubPRs } from '@/services/github'
 import { usePrStatus } from '@/services/pr-status'
 import type { PrDisplayStatus } from '@/types/pr-status'
-import { openExternal } from '@/lib/platform'
+import { openWorktreePr } from '@/store/github-item-panel-store'
 import { getPrStatusDisplay } from './toolbar/toolbar-utils'
 import {
   useGitStatus,
@@ -64,27 +64,17 @@ import {
   performGitSync,
 } from '@/services/git-status'
 import { isBaseSession, type Project, type Worktree } from '@/types/projects'
-import { NO_SESSION_LABELS, type Session } from '@/types/chat'
-import { SessionMarkChips } from './SessionMarkChips'
-import { useMarkDefinitions } from '@/lib/marks'
-import { getResourceServerId } from '@/lib/marks-level'
-import { isNativeApp } from '@/lib/environment'
-import {
-  hasCloseConfirmBypassModifier,
-  readCloseBypassDetail,
-} from '@/lib/confirm-bypass'
+import type { Session } from '@/types/chat'
+import { canShowBrowserPane, isNativeApp } from '@/lib/environment'
 import { isImeComposingEvent } from '@/lib/ime-composition'
 import { toast } from 'sonner'
 import { ChatWindow } from './ChatWindow'
-import { ModalTerminalDrawer } from './ModalTerminalDrawer'
-import { TerminalActivityIcon } from './TerminalActivityIcon'
-import { useWorktreeTerminalStatus } from '@/hooks/useWorktreeTerminalStatus'
-import { ModalBrowserDrawer } from '@/components/browser/ModalBrowserDrawer'
-import { OpenInButton } from '@/components/open-in/OpenInButton'
-import { ScriptsButton } from '@/components/open-in/ScriptsButton'
 import { DevToolsDropdown } from './DevToolsDropdown'
 import { TerminalMagicButton } from './TerminalMagicButton'
 import { DEFAULT_KEYBINDINGS, formatShortcutDisplay } from '@/types/keybindings'
+import { Kbd } from '@/components/ui/kbd'
+import { usePreferences } from '@/services/preferences'
+import { primeKeyboardForChatInput } from '@/lib/mobile-keyboard'
 import {
   createSessionCardDataCache,
   getResumeCommand,
@@ -96,8 +86,8 @@ import {
   decideSessionClose,
   finishedSubSessionIds,
   isActiveSessionGone,
+  groupRunningTabs,
   isSessionBusy,
-  isSessionEmpty,
   leadIdsOf,
   nestUnderLeads,
   openSessions,
@@ -105,11 +95,12 @@ import {
   selectNeighborAfterClose,
   sessionsForTabBar,
   sortSessionCardsForTabs,
-  tabIdsToClose,
   type SessionCloseDecision,
 } from './session-lifecycle'
 import { useSubSessionStore } from '@/store/sub-session-store'
 import { DisclosureChevron } from '@/components/projects/DisclosureChevron'
+import { RunningSessionsTab } from './RunningSessionsTab'
+import { MobileSessionSwitcherSheet } from './MobileSessionSwitcherSheet'
 import { useCanvasStoreState } from './hooks/useCanvasStoreState'
 import {
   ContextMenu,
@@ -132,11 +123,10 @@ import {
   MODAL_TERMINAL_PRIMARY_ROW_CLASS,
   MODAL_TERMINAL_SECONDARY_ROW_CLASS,
 } from './modal-terminal-layout'
-import {
-  getStackedBaseBranch,
-  resolveStackedOnPr,
-} from './worktree-branch-badge'
 import { isUnreadSession } from '@/components/unread/unread-utils'
+
+/** Touch devices preload all open sessions of a worktree up to this count. */
+const MAX_PRELOADED_SESSIONS = 10
 
 /** Track whether any waiting tabs are off-screen to the left or right */
 function useOffScreenWaiting(
@@ -193,7 +183,6 @@ function useOffScreenWaiting(
 function HeaderPrLink({ worktree }: { worktree: Worktree }) {
   const { data: prStatus } = usePrStatus(worktree.id)
   if (!worktree.pr_url || !worktree.pr_number) return null
-  const prUrl = worktree.pr_url
   const status =
     prStatus?.display_status ??
     (worktree.cached_pr_status as PrDisplayStatus | undefined)
@@ -204,7 +193,7 @@ function HeaderPrLink({ worktree }: { worktree: Worktree }) {
       <TooltipTrigger asChild>
         <button
           type="button"
-          onClick={() => void openExternal(prUrl)}
+          onClick={() => openWorktreePr(worktree)}
           className={cn(
             'inline-flex shrink-0 cursor-pointer items-center text-xs font-medium leading-none transition-opacity hover:opacity-70',
             display?.className ?? 'text-muted-foreground'
@@ -217,60 +206,6 @@ function HeaderPrLink({ worktree }: { worktree: Worktree }) {
         {display
           ? `${display.label} · PR #${worktree.pr_number}`
           : `PR #${worktree.pr_number}`}
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-function HeaderSurfaceToggle({
-  label,
-  icon: Icon,
-  isOpen,
-  shortcut,
-  onClick,
-  active,
-}: {
-  label: string
-  icon: typeof Terminal
-  isOpen: boolean
-  shortcut: string | undefined
-  onClick: () => void
-  /** When set, the control shows a live-PTY badge and an active label. */
-  active?: boolean
-}) {
-  const activityLabel = active ? `${label} active` : label
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className={cn(
-            'text-muted-foreground hover:text-foreground',
-            isOpen && 'bg-muted text-foreground'
-          )}
-          aria-label={
-            active
-              ? `Toggle ${label.toLowerCase()} (active)`
-              : `Toggle ${label.toLowerCase()}`
-          }
-          aria-pressed={isOpen}
-          onClick={onClick}
-        >
-          {active === undefined ? (
-            <Icon className="h-4 w-4" />
-          ) : (
-            <TerminalActivityIcon active={active} className="h-4 w-4" />
-          )}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>
-        {activityLabel}
-        {isNativeApp() && (
-          <kbd className="ml-1 text-[0.625rem] opacity-60">
-            {formatShortcutDisplay(shortcut)}
-          </kbd>
-        )}
       </TooltipContent>
     </Tooltip>
   )
@@ -299,37 +234,37 @@ export const SessionChatModal = memo(function SessionChatModal({
   const isTouch = useIsTouchDevice()
   const isServer = !!project?.server
   const zenMode = useUIStore(state => state.zenMode)
-  const isModalTerminalOpen = useTerminalStore(
-    state => state.modalTerminalOpen[worktreeId] ?? false
-  )
   const leftSidebarVisible = useUIStore(state => state.leftSidebarVisible)
-  // While the Recent list is visible, Cmd/Ctrl+1-9 opens Recent sessions,
-  // so the session tab number hints are hidden.
-  const recentTabActive = useProjectsStore(
-    state => state.sidebarActiveTab === 'recent'
-  )
-  const recentShortcutsActive = leftSidebarVisible && recentTabActive
+  // While the Inbox shows rows, Cmd/Ctrl+1-9 opens them, so the session tab
+  // number hints are hidden.
+  const inboxHasRows = useProjectsStore(state => state.inboxHasRows)
+  const recentShortcutsActive = leftSidebarVisible && inboxHasRows
   const showTabShortcutHints = useModifierHintsVisible(
     isModOnlyHeld,
     isOpen && isNativeApp() && !isMobile && !recentShortcutsActive
   )
-  // Left-edge swipe right: open the sidebar without leaving the worktree.
+  // Left-edge swipe right: on mobile, go back to the worktree list. Elsewhere
+  // (tablets, or servers that have no worktree list), open the sidebar
+  // without leaving the worktree.
+  const swipeGoesBack = isMobile && !isServer
   const swipeOpenSidebar = useCallback(() => {
     useUIStore.getState().setLeftSidebarVisible(true)
   }, [])
   const swipe = useSwipeBack({
-    onSwipeBack: swipeOpenSidebar,
+    onSwipeBack: swipeGoesBack ? onClose : swipeOpenSidebar,
     enabled: isTouch && isOpen && !leftSidebarVisible,
     animateToEnd: false,
     visualFeedback: true,
   })
   useEffect(() => {
+    // Only drag the sidebar in when the swipe opens it.
+    if (swipeGoesBack) return
     useUIStore.getState().setLeftSidebarSwipe({
       isDragging: swipe.isSwiping,
       dragOffset: swipe.translateX,
       dragTransition: swipe.transitionStyle,
     })
-  }, [swipe.isSwiping, swipe.translateX, swipe.transitionStyle])
+  }, [swipeGoesBack, swipe.isSwiping, swipe.translateX, swipe.transitionStyle])
   useEffect(() => {
     return () => {
       useUIStore.getState().setLeftSidebarSwipe({
@@ -385,20 +320,26 @@ export const SessionChatModal = memo(function SessionChatModal({
     [activeSessionGone, missingActiveSession, sessions]
   )
   const showSessionTabs = tabSessions.length > 0 || !!currentSessionId
-  const { data: packageScripts = [] } = usePackageScripts(worktreePath)
-  const modalTerminalDockMode = useTerminalStore(
-    state => state.modalTerminalDockMode
+  const { data: packageScripts = [] } = usePackageScripts(worktreePath, {
+    worktreeId,
+  })
+  const titleBarSlot = useTitleBarSlot(TITLEBAR_BREADCRUMB_SLOT_ID, !isMobile)
+  // Desktop: the worktree menu sits next to Settings and the actions on the
+  // right side of the window title bar, so the session header row goes away
+  const titleBarMenuSlot = useTitleBarSlot(
+    TITLEBAR_PROJECT_MENU_SLOT_ID,
+    !isMobile && !zenMode
   )
-  const hasBottomTerminal =
-    isModalTerminalOpen && modalTerminalDockMode === 'bottom'
-  const isBrowserModalOpen = useBrowserStore(
-    state => state.modalOpen[worktreeId] ?? false
+  const titleBarActionsSlot = useTitleBarSlot(
+    TITLEBAR_ACTIONS_SLOT_ID,
+    !isMobile && !zenMode
   )
-  const browserModalDockMode = useBrowserStore(state => state.modalDockMode)
-  const hasBottomBrowser =
-    isBrowserModalOpen && browserModalDockMode === 'bottom'
-  const hasBottomDock = hasBottomTerminal || hasBottomBrowser
-  const { hasActiveTerminal } = useWorktreeTerminalStatus(worktreeId)
+  const headerInTitleBar =
+    !!titleBarSlot && !!titleBarMenuSlot && !!titleBarActionsSlot
+  const mobileGitSlot = useTitleBarSlot(
+    TITLEBAR_MOBILE_GIT_SLOT_ID,
+    isMobile && !zenMode
+  )
   // Horizontal scroll on session tabs
   const modalTabScrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -461,23 +402,6 @@ export const SessionChatModal = memo(function SessionChatModal({
     return () => cancelAnimationFrame(scrollId)
   }, [isOpen, currentSessionId, tabSessions.length, currentSessionStatus])
 
-  // The canvas already loaded the complete worktree and project records. Use
-  // that snapshot for the first modal paint instead of issuing another query,
-  // which briefly rendered an incomplete header on remote servers.
-  const stackedBaseBranch = getStackedBaseBranch(
-    worktree?.base_branch,
-    worktree?.branch,
-    project?.default_branch,
-    worktree?.base_remote
-  )
-  const { data: openPRs } = useGitHubPRs(project?.path ?? null, 'open', {
-    ownerId: project?.id,
-  })
-  const stackedOnPR = resolveStackedOnPr(
-    stackedBaseBranch,
-    openPRs,
-    project?.default_branch
-  )
   const isBase = worktree ? isBaseSession(worktree) : false
   const { data: gitStatus } = useGitStatus(worktreeId)
   const isGitSyncing = useIsGitSyncing(worktreeId)
@@ -519,17 +443,15 @@ export const SessionChatModal = memo(function SessionChatModal({
 
   // Label modal state
   const [labelModalOpen, setLabelModalOpen] = useState(false)
+  const [sessionSwitcherOpen, setSessionSwitcherOpen] = useState(false)
   const [labelTargetSessionId, setLabelTargetSessionId] = useState<
     string | null
   >(null)
   const labelSessionId = labelTargetSessionId ?? currentSessionId
-  const currentLabels = useChatStore(state =>
-    labelSessionId
-      ? (state.sessionLabels[labelSessionId] ?? NO_SESSION_LABELS)
-      : NO_SESSION_LABELS
+  const currentLabel = useChatStore(state =>
+    labelSessionId ? (state.sessionLabels[labelSessionId] ?? null) : null
   )
   const namingSessionIds = useChatStore(state => state.namingSessionIds)
-  const markDefinitions = useMarkDefinitions(getResourceServerId(worktreeId))
 
   // Rename session state
   const renameSession = useRenameSession()
@@ -643,7 +565,6 @@ export const SessionChatModal = memo(function SessionChatModal({
   const [closeConfirmMode, setCloseConfirmMode] =
     useState<CloseConfirmMode>('session')
   const [closeSubSessionCount, setCloseSubSessionCount] = useState(0)
-  const [closeSessionCount, setCloseSessionCount] = useState(1)
   const pendingCloseAction = useRef<
     ((options: { closeSubSessions: boolean }) => void) | null
   >(null)
@@ -700,7 +621,6 @@ export const SessionChatModal = memo(function SessionChatModal({
       if (decision === 'confirm-session') {
         setCloseConfirmMode('session')
         setCloseSubSessionCount(subSessionIds.length)
-        setCloseSessionCount(1)
         pendingCloseAction.current = closeTab
         setCloseConfirmOpen(true)
       } else {
@@ -717,14 +637,9 @@ export const SessionChatModal = memo(function SessionChatModal({
     ]
   )
 
-  // Client-side modifier that skips the session close confirmation.
-  const { data: closeBypassPreferences } = usePreferences(LOCAL_SERVER_ID)
-  const closeBypassModifier =
-    closeBypassPreferences?.close_confirm_bypass_modifier
-
   // Delete a session tab, asking for confirmation first when it has content.
   const removeSessionTab = useCallback(
-    (session: Session, { bypassConfirm = false } = {}) => {
+    (session: Session) => {
       const subSessionIds = finishedSubSessionsOf(session.id)
       const decision = decideSessionClose({
         target: session,
@@ -733,7 +648,6 @@ export const SessionChatModal = memo(function SessionChatModal({
         onLastSession: 'close-session',
         keepWorktree: isServer || isBase,
         finishedSubSessionCount: subSessionIds.length,
-        bypassConfirm,
       })
       applyCloseDecision(decision, session.id, subSessionIds)
     },
@@ -745,11 +659,9 @@ export const SessionChatModal = memo(function SessionChatModal({
       if (e.button !== 1) return
       e.preventDefault()
       e.stopPropagation()
-      removeSessionTab(session, {
-        bypassConfirm: hasCloseConfirmBypassModifier(e, closeBypassModifier),
-      })
+      removeSessionTab(session)
     },
-    [removeSessionTab, closeBypassModifier]
+    [removeSessionTab]
   )
 
   useEffect(() => {
@@ -771,7 +683,6 @@ export const SessionChatModal = memo(function SessionChatModal({
         onLastSession: 'close-session',
         keepWorktree: isServer || isBase,
         finishedSubSessionCount: subSessionIds.length,
-        bypassConfirm: readCloseBypassDetail(e),
       })
       applyCloseDecision(decision, currentSessionId, subSessionIds)
     }
@@ -810,12 +721,45 @@ export const SessionChatModal = memo(function SessionChatModal({
     onClose()
   }, [isServer, onClose])
 
+  const { data: preferences } = usePreferences()
+  const newWorktreeShortcut =
+    preferences?.keybindings?.new_worktree ?? DEFAULT_KEYBINDINGS.new_worktree
+  const newWorktreeProjectId = project?.id
+  const handleNewWorktree = useCallback(() => {
+    if (!newWorktreeProjectId) return
+    useProjectsStore.getState().selectProject(newWorktreeProjectId)
+    useUIStore.getState().setNewWorktreeModalOpen(true)
+  }, [newWorktreeProjectId])
+
   const queryClient = useQueryClient()
   const tabHover = useHoverIntent((sessionId: string) => {
     if (worktreeId && worktreePath) {
       void prefetchSession(queryClient, sessionId, worktreeId, worktreePath)
     }
   })
+
+  // Touch devices (iOS) have no hover intent. Load the other open sessions of
+  // the worktree when idle, so a session switch shows no loader. Skip large
+  // worktrees, because messages can be large.
+  const preloadSessionIds = useMemo(() => {
+    if (!isTouch || !isOpen) return ''
+    const open = openSessions(sessions)
+    if (open.length > MAX_PRELOADED_SESSIONS) return ''
+    return open
+      .map(session => session.id)
+      .filter(id => id !== currentSessionId)
+      .join(',')
+  }, [currentSessionId, isOpen, isTouch, sessions])
+  useEffect(() => {
+    if (!preloadSessionIds || !worktreeId || !worktreePath) return
+    return preloadWhenIdle(
+      preloadSessionIds
+        .split(',')
+        .map(
+          id => () => prefetchSession(queryClient, id, worktreeId, worktreePath)
+        )
+    )
+  }, [preloadSessionIds, queryClient, worktreeId, worktreePath])
 
   const handleTabClick = useCallback(
     (sessionId: string) => {
@@ -837,13 +781,17 @@ export const SessionChatModal = memo(function SessionChatModal({
 
   /** Mobile header: create a session with the default backend, no picker. */
   const handleCreateDefaultSession = useCallback(() => {
+    // In the tap, so iOS opens the keyboard for the new session's input.
+    if ((preferences?.default_new_session_kind ?? 'chat') === 'chat') {
+      primeKeyboardForChatInput()
+    }
     useUIStore.getState().openNewSessionModeModal({
       worktreeId,
       worktreePath,
       origin: 'modal',
       intent: 'default',
     })
-  }, [worktreeId, worktreePath])
+  }, [preferences?.default_new_session_kind, worktreeId, worktreePath])
 
   const handleClearContext = useCallback(() => {
     if (!currentSessionId || clearSessionHistory.isPending) return
@@ -916,6 +864,11 @@ export const SessionChatModal = memo(function SessionChatModal({
   const sortedCards = useMemo(
     () => visibleTabs.map(tab => tab.item),
     [visibleTabs]
+  )
+  // Running sessions other than the active one share a single last tab.
+  const tabRow = useMemo(
+    () => groupRunningTabs(visibleTabs, currentSessionId),
+    [visibleTabs, currentSessionId]
   )
 
   // Opening a hidden sub-session (sidebar, Recent, notification) shows it.
@@ -1024,10 +977,7 @@ export const SessionChatModal = memo(function SessionChatModal({
       window.removeEventListener('switch-session', handleSwitchSession)
   }, [isOpen, sortedSessions, currentSessionId, worktreeId])
 
-  const pickRemoteOrRun = useRemotePicker(worktreePath)
-
-  // Display preference of this client, not of the worktree's server
-  const { data: localPreferences } = usePreferences(LOCAL_SERVER_ID)
+  const pickRemoteOrRun = useRemotePicker(worktreePath, { worktreeId })
 
   const handleSync = useCallback(
     (e: React.MouseEvent) => {
@@ -1130,6 +1080,9 @@ export const SessionChatModal = memo(function SessionChatModal({
     // Don't close if ESC originated inside the pinned terminal
     if (terminalAncestor) return
 
+    // Mark the key as handled: on macOS, WebKit sends an Escape the page
+    // did not prevent up the native responder chain, which beeps.
+    e.preventDefault()
     handleClose()
   })
 
@@ -1141,6 +1094,61 @@ export const SessionChatModal = memo(function SessionChatModal({
   }, [isOpen])
 
   if (!isOpen || !worktreeId) return null
+
+  const titleText = isServer
+    ? (project?.name ?? '')
+    : isBase
+      ? 'Base Session'
+      : (worktree?.name ?? 'Worktree')
+  const currentTabIndex = Math.max(
+    0,
+    sortedCards.findIndex(card => card.session.id === currentSessionId)
+  )
+
+  // Desktop: the title sits in the window title bar, next to Settings.
+  // Mobile: tapping the title opens the session switcher sheet.
+  const sessionTitle = (
+    <h2
+      className={cn(
+        'flex min-w-0 items-center text-sm font-medium',
+        !isMobile && !headerInTitleBar && 'flex-1'
+      )}
+    >
+      {/* The project name has priority: it shrinks much slower than the
+          worktree title and never collapses */}
+      {project && !isMobile && !isServer && (
+        <span className="flex min-w-12 max-w-48 shrink-[0.2] items-center overflow-hidden font-normal text-muted-foreground">
+          <button
+            type="button"
+            className="min-w-0 cursor-pointer truncate transition-colors hover:text-foreground"
+            onClick={handleClose}
+          >
+            {project.name}
+          </button>
+          <span className="mx-1.5 shrink-0 text-muted-foreground/40">/</span>
+        </span>
+      )}
+      {isMobile ? (
+        <button
+          type="button"
+          className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 active:bg-muted"
+          onClick={() => setSessionSwitcherOpen(true)}
+          aria-haspopup="dialog"
+          data-testid="mobile-session-switcher-trigger"
+        >
+          <span className="min-w-0 truncate">{titleText}</span>
+          {sortedCards.length > 0 && (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 text-2xs text-muted-foreground tabular-nums">
+              {currentTabIndex + 1}/{sortedCards.length}
+            </span>
+          )}
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+        </button>
+      ) : (
+        <span className="min-w-16 truncate">{titleText}</span>
+      )}
+    </h2>
+  )
 
   const worktreeMenu = !zenMode && worktree && project && (
     <WorktreeDropdownMenu
@@ -1154,10 +1162,13 @@ export const SessionChatModal = memo(function SessionChatModal({
       onUncommittedDiffClick={handleUncommittedDiffClick}
       onBranchDiffClick={handleBranchDiffClick}
       onToggleTerminal={handleToggleModalTerminal}
-      onToggleBrowser={isNativeApp() ? handleToggleModalBrowser : undefined}
+      onToggleBrowser={
+        canShowBrowserPane() ? handleToggleModalBrowser : undefined
+      }
       packageScripts={packageScripts}
       onRunPackageScript={handlePackageScript}
       serverProject={project.server ? project : null}
+      inTitleBar={headerInTitleBar}
       onCloseSession={
         currentSessionId && !isServer
           ? () =>
@@ -1170,28 +1181,8 @@ export const SessionChatModal = memo(function SessionChatModal({
 
   const gitBadges = (
     <>
-      {!zenMode && stackedBaseBranch && (
-        <span
-          className={cn(
-            'inline-flex min-w-0 items-center gap-1 rounded border border-border/50 px-1.5 py-0.5 text-2xs font-normal text-muted-foreground',
-            isMobile ? 'shrink-0' : 'shrink'
-          )}
-        >
-          <GitBranchPlus className="h-2.5 w-2.5" />
-          <span className="max-w-16 sm:max-w-40 truncate">
-            {stackedBaseBranch}
-          </span>
-          {stackedOnPR && (
-            <>
-              <span className="text-border">·</span>
-              <GitPullRequestArrow className="h-2.5 w-2.5" />#
-              {stackedOnPR.number}
-            </>
-          )}
-        </span>
-      )}
       {!zenMode && worktree && <HeaderPrLink worktree={worktree} />}
-      {!zenMode && (
+      {!zenMode && !mobileGitSlot && (
         <GitStatusBadges
           behindCount={behindCount}
           unpushedCount={unpushedCount}
@@ -1225,84 +1216,22 @@ export const SessionChatModal = memo(function SessionChatModal({
     />
   )
 
-  // Bulk close from a tab menu: other tabs, or the tabs after the target, in
-  // the visible order. Busy sessions stay open; one confirm covers the batch.
-  // Plain function: this runs after the early return above, so it cannot be a hook.
-  const closeTabGroup = (target: Session, scope: 'others' | 'right') => {
-    const ids = new Set(
-      tabIdsToClose(
-        sortedCards.map(card => card.session.id),
-        target.id,
-        scope
-      )
-    )
-    const candidates = sortedCards.filter(card => ids.has(card.session.id))
-    const closable = candidates
-      .filter(card => !isSessionBusy(card.status))
-      .map(card => card.session)
-    const keptOpen = candidates.length - closable.length
-    if (keptOpen > 0) {
-      toast.info(
-        `Kept ${keptOpen} running session${keptOpen === 1 ? '' : 's'} open`
-      )
-    }
-    const [first, ...rest] = closable
-    if (!first) return
-
-    const run = () => {
-      const { activeSessionIds, setActiveSession } = useChatStore.getState()
-      const activeId = activeSessionIds[worktreeId]
-      if (activeId && closable.some(s => s.id === activeId)) {
-        setActiveSession(worktreeId, target.id)
-      }
-      void closeSessions(
-        worktreeId,
-        worktreePath,
-        first.id,
-        rest.map(s => s.id)
-      )
-    }
-    const { inputDrafts } = useChatStore.getState()
-    if (closable.every(s => isSessionEmpty(s, inputDrafts))) {
-      run()
-      return
-    }
-    setCloseConfirmMode('session')
-    setCloseSubSessionCount(0)
-    setCloseSessionCount(closable.length)
-    pendingCloseAction.current = run
-    setCloseConfirmOpen(true)
-  }
-
-  const renderSessionMenuItems = (session: Session) => {
-    const index = sortedCards.findIndex(card => card.session.id === session.id)
-    return (
-      <SessionContextMenuItems
-        session={session}
-        worktreeId={worktreeId}
-        resumeCommand={getResumeCommand(session)}
-        nativeClientPending={isOpeningInNativeClient}
-        onRename={() => handleStartRename(session.id, session.name)}
-        onToggleLabel={() => {
-          setLabelTargetSessionId(session.id)
-          setLabelModalOpen(true)
-        }}
-        onOpenInNativeClient={() => handleOpenInNativeClient(session)}
-        onReconnect={() => void reconnectNativeCliSession(session, worktreeId)}
-        onCloseOtherTabs={
-          sortedCards.length > 1
-            ? () => closeTabGroup(session, 'others')
-            : undefined
-        }
-        onCloseTabsToRight={
-          index !== -1 && index < sortedCards.length - 1
-            ? () => closeTabGroup(session, 'right')
-            : undefined
-        }
-        onDelete={() => removeSessionTab(session)}
-      />
-    )
-  }
+  const renderSessionMenuItems = (session: Session) => (
+    <SessionContextMenuItems
+      session={session}
+      hasLabel={!!useChatStore.getState().sessionLabels[session.id]}
+      resumeCommand={getResumeCommand(session)}
+      nativeClientPending={isOpeningInNativeClient}
+      onRename={() => handleStartRename(session.id, session.name)}
+      onToggleLabel={() => {
+        setLabelTargetSessionId(session.id)
+        setLabelModalOpen(true)
+      }}
+      onOpenInNativeClient={() => handleOpenInNativeClient(session)}
+      onReconnect={() => void reconnectNativeCliSession(session, worktreeId)}
+      onDelete={() => removeSessionTab(session)}
+    />
+  )
 
   return (
     <>
@@ -1311,8 +1240,7 @@ export const SessionChatModal = memo(function SessionChatModal({
         ref={isTouch ? swipe.containerRef : undefined}
         className={cn(
           'absolute inset-0 z-10 flex min-w-0 overflow-hidden bg-background',
-          !isMobile && 'pb-2',
-          hasBottomDock ? 'flex-col' : 'flex-row'
+          !isMobile && 'pb-2'
         )}
         data-testid="session-chat-modal-swipe"
       >
@@ -1332,23 +1260,100 @@ export const SessionChatModal = memo(function SessionChatModal({
             />
           </div>
         )}
-        {isModalTerminalOpen && modalTerminalDockMode === 'left' && (
-          <ModalTerminalDrawer
-            worktreeId={worktreeId}
-            worktreePath={worktreePath}
-            dockMode="left"
-          />
-        )}
-        <ModalBrowserDrawer worktreeId={worktreeId} dockMode="left" />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {!zenMode && (
+          {mobileGitSlot &&
+            createPortal(
+              <GitStatusBadges
+                behindCount={behindCount}
+                unpushedCount={unpushedCount}
+                diffAdded={0}
+                diffRemoved={0}
+                isSyncing={isGitSyncing}
+                onSync={handleSync}
+                onDiffClick={handleUncommittedDiffClick}
+              />,
+              mobileGitSlot
+            )}
+          {!zenMode &&
+            headerInTitleBar &&
+            titleBarSlot &&
+            titleBarMenuSlot &&
+            titleBarActionsSlot && (
+              <>
+                {createPortal(
+                  <div className="flex min-w-0 items-center gap-2">
+                    {sessionTitle}
+                    {gitBadges}
+                  </div>,
+                  titleBarSlot
+                )}
+                {createPortal(worktreeMenu, titleBarMenuSlot)}
+                {createPortal(
+                  <>
+                    {isNativeApp() && project && !isServer && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="New worktree"
+                            className="rounded-none text-foreground/70 hover:text-foreground"
+                            onClick={handleNewWorktree}
+                          >
+                            <Plus className="size-3.5" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          New worktree{' '}
+                          {newWorktreeShortcut && (
+                            <Kbd className="ml-1">
+                              {formatShortcutDisplay(newWorktreeShortcut)}
+                            </Kbd>
+                          )}
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
+                    {currentSessionId && !project?.server && (
+                      <TerminalMagicButton sessionId={currentSessionId} />
+                    )}
+                    {currentSessionId && (
+                      <DevToolsDropdown
+                        sessionId={currentSessionId}
+                        worktreeId={worktreeId}
+                        worktreePath={worktreePath}
+                        session={currentSession}
+                      />
+                    )}
+                    {!isServer && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="Close"
+                            className="rounded-none text-foreground/70 hover:text-foreground"
+                            onClick={handleClose}
+                          >
+                            <X className="size-3.5" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Close</TooltipContent>
+                      </Tooltip>
+                    )}
+                  </>,
+                  titleBarActionsSlot
+                )}
+              </>
+            )}
+          {!zenMode && !headerInTitleBar && (
             <div className="shrink-0 sm:text-left">
               <div
                 className={cn(
                   // Container queries: the modal is narrower than the window
                   // when side panels are open, so buttons hide by header width.
-                  // Border sits inside the row so the height matches the project header
-                  '@container/header flex items-center justify-between gap-2 border-b border-border/20 px-4 py-2',
+                  '@container/header flex items-center justify-between gap-2 px-4 py-2',
                   MODAL_TERMINAL_PRIMARY_ROW_CLASS
                 )}
               >
@@ -1364,32 +1369,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                       isMobile ? 'flex min-w-0 items-center gap-2' : 'contents'
                     )}
                   >
-                    <h2
-                      className={cn(
-                        'text-sm font-medium min-w-0 truncate',
-                        !isMobile && 'flex-1'
-                      )}
-                    >
-                      {project && !isMobile && !isServer && (
-                        <span className="text-muted-foreground font-normal">
-                          <button
-                            type="button"
-                            className="hover:text-foreground transition-colors cursor-pointer"
-                            onClick={handleClose}
-                          >
-                            {project.name}
-                          </button>
-                          <span className="mx-1.5 text-muted-foreground/40">
-                            /
-                          </span>
-                        </span>
-                      )}
-                      {isServer
-                        ? project?.name
-                        : isBase
-                          ? 'Base Session'
-                          : (worktree?.name ?? 'Worktree')}
-                    </h2>
+                    {sessionTitle}
                     {worktreeMenu}
                   </div>
                   {isMobile ? (
@@ -1425,46 +1405,8 @@ export const SessionChatModal = memo(function SessionChatModal({
                       {currentSessionId && !project?.server && (
                         <TerminalMagicButton sessionId={currentSessionId} />
                       )}
-                      {!isMobile && !project?.server && (
-                        <>
-                          <HeaderSurfaceToggle
-                            label="Terminal"
-                            icon={Terminal}
-                            isOpen={isModalTerminalOpen}
-                            active={hasActiveTerminal}
-                            shortcut={
-                              localPreferences?.keybindings?.toggle_terminal ??
-                              DEFAULT_KEYBINDINGS.toggle_terminal
-                            }
-                            onClick={handleToggleModalTerminal}
-                          />
-                          {isNativeApp() && (
-                            <HeaderSurfaceToggle
-                              label="Browser"
-                              icon={Globe}
-                              isOpen={isBrowserModalOpen}
-                              shortcut={
-                                localPreferences?.keybindings?.toggle_browser ??
-                                DEFAULT_KEYBINDINGS.toggle_browser
-                              }
-                              onClick={handleToggleModalBrowser}
-                            />
-                          )}
-                        </>
-                      )}
                       {/* Desktop: secondary tools that are not in the menu */}
                       <div className="hidden items-center gap-1 @3xl/header:flex">
-                        <OpenInButton
-                          worktreePath={worktreePath}
-                          serverId={worktree?.serverId}
-                          branch={worktree?.branch}
-                          server={project?.server}
-                        />
-                        <ScriptsButton
-                          projectId={worktree?.project_id}
-                          worktreePath={worktreePath}
-                          onRun={handlePackageScript}
-                        />
                         {currentSessionId && (
                           <DevToolsDropdown
                             sessionId={currentSessionId}
@@ -1494,7 +1436,7 @@ export const SessionChatModal = memo(function SessionChatModal({
           {!zenMode && showSessionTabs && (
             <div
               className={cn(
-                'relative flex shrink-0 items-center gap-0.5 border-b border-border/20 pr-4',
+                'relative flex shrink-0 items-start gap-0.5 border-b border-border/20 pr-4',
                 MODAL_TERMINAL_SECONDARY_ROW_CLASS
               )}
             >
@@ -1524,14 +1466,18 @@ export const SessionChatModal = memo(function SessionChatModal({
                   aria-label="Sessions"
                   className="flex min-w-max items-center gap-0 py-0 px-0"
                 >
-                  {visibleTabs.map((tab, idx) => {
+                  {tabRow.tabs.map(tab => {
+                    // Shortcut hints follow mod+N, which counts every tab.
+                    const idx = visibleTabs.indexOf(tab)
                     const card = tab.item
                     const session = card.session
                     const isActive = session.id === currentSessionId
                     const status = card.status
                     const config = statusConfig[status]
-                    const isGeneratingName =
-                      namingSessionIds[session.id] ?? false
+                    const isGeneratingName = isGeneratingSessionName(
+                      namingSessionIds,
+                      session
+                    )
                     return (
                       <ContextMenu key={session.id}>
                         <ContextMenuTrigger asChild>
@@ -1578,10 +1524,24 @@ export const SessionChatModal = memo(function SessionChatModal({
                               label={config.label}
                               className="h-1.5 w-1.5"
                             />
-                            {showTabShortcutHints && idx < 9 && (
-                              <kbd className="shrink-0 rounded border border-border/50 px-1 py-px text-2xs font-medium leading-none text-muted-foreground/70">
-                                {formatShortcutDisplay(`mod+${idx + 1}`)}
-                              </kbd>
+                            {/* Portaled hint below the tab, so the tab
+                                layout does not shift while mod is held. */}
+                            {idx < 9 && (
+                              <Tooltip open={showTabShortcutHints}>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute inset-0"
+                                  />
+                                </TooltipTrigger>
+                                <TooltipContent
+                                  side="bottom"
+                                  hideWhenDetached
+                                  className="px-1.5 py-0.5 text-2xs font-medium tabular-nums"
+                                >
+                                  {formatShortcutDisplay(`mod+${idx + 1}`)}
+                                </TooltipContent>
+                              </Tooltip>
                             )}
                             {renamingSessionId === session.id ? (
                               renderRenameInput(session.id, 'md:text-xs')
@@ -1607,12 +1567,6 @@ export const SessionChatModal = memo(function SessionChatModal({
                                     : session.name}
                                 </TooltipContent>
                               </Tooltip>
-                            )}
-                            {renamingSessionId !== session.id && (
-                              <SessionMarkChips
-                                labels={card.labels}
-                                definitions={markDefinitions}
-                              />
                             )}
                             {tab.collapsible &&
                               renamingSessionId !== session.id && (
@@ -1647,13 +1601,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                                 tooltip={'Remove session'}
                                 onClick={e => {
                                   e.stopPropagation()
-                                  removeSessionTab(session, {
-                                    bypassConfirm:
-                                      hasCloseConfirmBypassModifier(
-                                        e,
-                                        closeBypassModifier
-                                      ),
-                                  })
+                                  removeSessionTab(session)
                                 }}
                                 className="ml-0.5 opacity-60 sm:opacity-0 sm:group-hover/tab:opacity-60 hover:!opacity-100"
                                 size="xs"
@@ -1667,6 +1615,12 @@ export const SessionChatModal = memo(function SessionChatModal({
                       </ContextMenu>
                     )
                   })}
+                  {tabRow.running.length > 0 && (
+                    <RunningSessionsTab
+                      cards={tabRow.running.map(tab => tab.item)}
+                      onSelect={handleTabClick}
+                    />
+                  )}
                 </div>
                 <ScrollBar orientation="horizontal" className="h-1" />
               </ScrollArea>
@@ -1679,7 +1633,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                       'shrink-0 p-0',
                       isMobile
                         ? 'h-7 w-7 text-muted-foreground hover:text-foreground'
-                        : 'h-6 w-6'
+                        : 'h-7 w-6'
                     )}
                     onClick={handleCreateSession}
                     aria-label="New session"
@@ -1725,35 +1679,18 @@ export const SessionChatModal = memo(function SessionChatModal({
             )}
           </div>
         </div>
-
-        {isModalTerminalOpen && modalTerminalDockMode === 'right' && (
-          <ModalTerminalDrawer
-            worktreeId={worktreeId}
-            worktreePath={worktreePath}
-            dockMode="right"
-          />
-        )}
-        <ModalBrowserDrawer worktreeId={worktreeId} dockMode="right" />
-        {isModalTerminalOpen && modalTerminalDockMode === 'bottom' && (
-          <ModalTerminalDrawer
-            worktreeId={worktreeId}
-            worktreePath={worktreePath}
-            dockMode="bottom"
-          />
-        )}
-        {/* Browser bottom drawer sits at outer-flex bottom row alongside
-            terminal-bottom; outer flex flips to flex-col when either is
-            docked at bottom (see hasBottomDock). */}
-        <ModalBrowserDrawer worktreeId={worktreeId} dockMode="bottom" />
-        {modalTerminalDockMode === 'floating' && (
-          <ModalTerminalDrawer
-            worktreeId={worktreeId}
-            worktreePath={worktreePath}
-            dockMode="floating"
-          />
-        )}
-        <ModalBrowserDrawer worktreeId={worktreeId} dockMode="floating" />
       </div>
+      {isMobile && (
+        <MobileSessionSwitcherSheet
+          open={sessionSwitcherOpen}
+          onOpenChange={setSessionSwitcherOpen}
+          title={titleText}
+          cards={sortedCards}
+          currentSessionId={currentSessionId ?? null}
+          onSelect={handleTabClick}
+          onCloseSession={card => removeSessionTab(card.session)}
+        />
+      )}
       <LabelModal
         isOpen={labelModalOpen}
         onClose={() => {
@@ -1761,7 +1698,7 @@ export const SessionChatModal = memo(function SessionChatModal({
           setLabelTargetSessionId(null)
         }}
         sessionId={labelSessionId}
-        currentLabels={currentLabels}
+        currentLabel={currentLabel}
       />
 
       <CloseWorktreeDialog
@@ -1774,7 +1711,6 @@ export const SessionChatModal = memo(function SessionChatModal({
         finishedSubSessionCount={
           closeConfirmMode === 'session' ? closeSubSessionCount : 0
         }
-        sessionCount={closeSessionCount}
       />
     </>
   )

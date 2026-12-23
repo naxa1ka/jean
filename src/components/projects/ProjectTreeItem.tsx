@@ -3,8 +3,10 @@ import { ArrowDownUp } from '@/components/icons/reicon'
 import { DisclosureChevron } from './DisclosureChevron'
 import { ProjectAvatar } from './ProjectAvatar'
 import { cn } from '@/lib/utils'
-import type { Project, WorktreeGroup } from '@/types/projects'
+import type { Project } from '@/types/projects'
 import { isBaseSession } from '@/types/projects'
+import { useQueryClient } from '@tanstack/react-query'
+import { prefetchProjectOpen } from '@/services/project-preload'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
@@ -23,9 +25,10 @@ import {
 } from '@/components/ui/tooltip'
 import { WorktreeList } from './WorktreeList'
 import { ProjectContextMenu } from './ProjectContextMenu'
+import { ProjectMenuItems } from './ProjectMenuItems'
+import { useProjectMenuActions } from './useProjectMenuActions'
+import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
-
-const EMPTY_GROUPS: WorktreeGroup[] = []
 
 interface ProjectTreeItemProps {
   project: Project
@@ -34,6 +37,7 @@ interface ProjectTreeItemProps {
 export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
   const isMobile = useIsMobile()
   const isOffline = project.offline === true
+  const menuActions = useProjectMenuActions(project)
   const isProjectExpanded = useProjectsStore(state =>
     state.expandedProjectIds.has(project.id)
   )
@@ -129,6 +133,13 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
     isMobile,
   ])
 
+  // Warm the canvas and its reopened session, so the switch shows no loader.
+  const queryClient = useQueryClient()
+  const handleMouseEnter = useCallback(() => {
+    if (isOffline || isSelected) return
+    void prefetchProjectOpen(queryClient, project.id)
+  }, [isOffline, isSelected, queryClient, project.id])
+
   const handleDoubleClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation()
@@ -177,7 +188,9 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
     [project.id, toggleProjectExpanded]
   )
 
-  const pickRemoteOrRun = useRemotePicker(project.path)
+  const pickRemoteOrRun = useRemotePicker(project.path, {
+    projectId: project.id,
+  })
 
   const handleBaseSync = useCallback(
     (e: React.MouseEvent) => {
@@ -210,10 +223,12 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
     <div>
       {/* Project Row — only the row is the context-menu trigger, so worktree
           rows' long-press does not also open this menu on touch. */}
-      <ProjectContextMenu project={project}>
+      <ProjectContextMenu actions={menuActions}>
         <div
           className={cn(
-            'group relative flex items-center gap-1.5 px-2 py-1.5 overflow-hidden transition-colors duration-150',
+            'group relative flex items-center gap-1.5 px-5 py-1.5 overflow-hidden transition-colors duration-150',
+            // A fixed slot for ⋯ so badges never move or hide (#912)
+            !isOffline && 'pr-8',
             isOffline ? 'cursor-default opacity-70' : 'cursor-pointer',
             isSelected
               ? 'bg-primary/10 text-foreground before:absolute before:left-0 before:top-0 before:h-full before:w-[3px] before:bg-primary'
@@ -223,6 +238,7 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
           // the row.
           role="presentation"
           onClick={handleClick}
+          onMouseEnter={handleMouseEnter}
           onDoubleClick={handleDoubleClick}
           data-testid={`project-row-${project.id}`}
         >
@@ -238,12 +254,12 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
               onChange={e => setEditName(e.target.value)}
               onBlur={() => handleSubmitRename(true)}
               onKeyDown={handleRenameKeyDown}
-              className="flex-1 bg-transparent text-base outline-none ring-1 ring-primary/50 rounded px-1 md:text-sm"
+              className="flex-1 bg-transparent text-base outline-none ring-1 ring-primary/50 rounded px-1 md:text-[13px]"
               onClick={e => e.stopPropagation()}
               autoFocus
             />
           ) : (
-            <span className="flex flex-1 items-center gap-0.5 truncate text-sm">
+            <span className="flex flex-1 items-center gap-0.5 truncate text-[13px]">
               <button
                 type="button"
                 aria-current={isSelected || undefined}
@@ -274,6 +290,12 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
                   <DisclosureChevron open={isExpanded} className="size-3" />
                 </button>
               )}
+              {/* Left of the sync badge so it does not move it on hover (#912) */}
+              <CollapsedCountBadge
+                count={worktreeCount}
+                label="workspaces"
+                isExpanded={isExpanded}
+              />
             </span>
           )}
 
@@ -316,11 +338,18 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
               </Tooltip>
             )}
 
-          <CollapsedCountBadge
-            count={worktreeCount}
-            label="workspaces"
-            isExpanded={isExpanded}
-          />
+          {!isOffline && (
+            <RowOptionsMenu
+              label="Project options"
+              isMobile={isMobile}
+              contentClassName="w-64"
+            >
+              <ProjectMenuItems
+                ui={dropdownMenuPrimitives}
+                actions={menuActions}
+              />
+            </RowOptionsMenu>
+          )}
         </div>
       </ProjectContextMenu>
 
@@ -331,8 +360,6 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
           projectPath={project.path}
           worktrees={worktrees}
           defaultBranch={project.default_branch}
-          serverId={project.serverId}
-          groups={project.worktree_groups ?? EMPTY_GROUPS}
         />
       )}
     </div>

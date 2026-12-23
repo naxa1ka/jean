@@ -1,3 +1,4 @@
+import { Kbd } from '@/components/ui/kbd'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,10 +16,6 @@ import {
   useWorktreeUncommittedChanges,
 } from '@/components/projects/UncommittedChangesStep'
 import type { Worktree } from '@/types/projects'
-import { usePreferences } from '@/services/preferences'
-import { closeConfirmBypassLabel } from '@/lib/confirm-bypass'
-import { isNativeApp } from '@/lib/environment'
-import { useIsMobile } from '@/hooks/use-mobile'
 
 export type CloseConfirmMode = 'worktree' | 'session'
 
@@ -32,8 +29,6 @@ interface CloseWorktreeDialogProps {
   worktree?: Worktree
   /** Finished sub-sessions of the session to delete, offered to delete too. */
   finishedSubSessionCount?: number
-  /** Sessions the confirm deletes in session mode (bulk tab close). */
-  sessionCount?: number
 }
 
 export function CloseWorktreeDialog({
@@ -44,7 +39,6 @@ export function CloseWorktreeDialog({
   mode = 'worktree',
   worktree,
   finishedSubSessionCount = 0,
-  sessionCount = 1,
 }: CloseWorktreeDialogProps) {
   if (!open) return null
 
@@ -57,7 +51,6 @@ export function CloseWorktreeDialog({
       mode={mode}
       worktree={worktree}
       finishedSubSessionCount={finishedSubSessionCount}
-      sessionCount={sessionCount}
     />
   )
 }
@@ -70,31 +63,17 @@ function CloseWorktreeDialogContent({
   mode = 'worktree',
   worktree,
   finishedSubSessionCount = 0,
-  sessionCount = 1,
 }: CloseWorktreeDialogProps) {
   const uncommitted = useWorktreeUncommittedChanges(
     mode === 'worktree' ? worktree : undefined
   )
   const [showUncommittedStep, setShowUncommittedStep] = useState(false)
   const isSession = mode === 'session'
-  // Keyboard hint: native desktop only. Worktree delete never bypasses; the
-  // modifier + middle-click archives the worktree instead.
-  const { data: preferences } = usePreferences()
-  const isMobile = useIsMobile()
-  const bypassLabel = closeConfirmBypassLabel(
-    preferences?.close_confirm_bypass_modifier
-  )
-  const showBypassHint = isNativeApp() && !isMobile && bypassLabel !== null
   const offersSubSessions = isSession && finishedSubSessionCount > 0
   const [closeSubSessions, setCloseSubSessions] = useState(true)
-  const manySessions = isSession && sessionCount > 1
-  const title = manySessions
-    ? `Delete ${sessionCount} sessions?`
-    : isSession
-      ? 'Delete session?'
-      : 'Delete worktree?'
+  const title = isSession ? 'Delete session?' : 'Delete worktree?'
   const description = isSession
-    ? `This will delete ${manySessions ? `${sessionCount} sessions` : 'this session'}. Deleted sessions are removed from disk after 30 days.`
+    ? 'This will delete this session. Deleted sessions are removed from disk after 30 days.'
     : branchName
       ? `This will permanently delete the "${branchName}" worktree and all its sessions.`
       : 'This will permanently delete the worktree and all its sessions.'
@@ -137,13 +116,6 @@ function CloseWorktreeDialogContent({
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
-          {showBypassHint && (
-            <p className="text-xs text-muted-foreground">
-              {isSession
-                ? `Hold ${bypassLabel} while closing to skip this confirmation.`
-                : `Hold ${bypassLabel} and middle-click to archive instead.`}
-            </p>
-          )}
         </AlertDialogHeader>
         {offersSubSessions && (
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -165,7 +137,7 @@ function CloseWorktreeDialogContent({
             variant="destructive"
           >
             Delete
-            <kbd className="ml-1.5 text-xs opacity-70">↵</kbd>
+            <Kbd className="ml-1.5">↵</Kbd>
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

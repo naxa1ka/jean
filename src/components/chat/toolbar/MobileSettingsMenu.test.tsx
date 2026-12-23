@@ -3,13 +3,14 @@ import userEvent from '@testing-library/user-event'
 import { Zap } from '@/components/icons/reicon'
 import { createRef } from 'react'
 import { act } from '@testing-library/react'
-import { fireEvent, render, screen, within } from '@/test/test-utils'
+import { fireEvent, render, screen, waitFor, within } from '@/test/test-utils'
 import {
   MobileSettingsMenu,
   type MobileSettingsMenuHandle,
 } from './MobileSettingsMenu'
 import * as platform from '@/lib/platform'
 import { useTerminalStore } from '@/store/terminal-store'
+import { useGitHubItemPanelStore } from '@/store/github-item-panel-store'
 import type * as ProjectsService from '@/services/projects'
 import type * as GitHubService from '@/services/github'
 
@@ -29,6 +30,15 @@ const { usePortsMock, useWorktreeMock, preferenceState } = vi.hoisted(() => {
       project_id: 'project-1',
       base_branch: 'main',
       serverId: undefined as string | undefined,
+    } as {
+      id: string
+      path: string
+      branch: string
+      project_id: string
+      base_branch: string
+      serverId: string | undefined
+      pr_number?: number
+      pr_url?: string
     },
   }))
   const preferenceState = {
@@ -60,6 +70,7 @@ vi.mock('@/services/preferences', () => ({
       isFetched: true,
     }
   },
+  usePatchPreferences: () => ({ mutate: vi.fn() }),
 }))
 
 vi.mock('@/services/github', async importOriginal => {
@@ -112,6 +123,8 @@ beforeEach(() => {
     return 1
   })
   vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  // cmdk scrolls the highlighted model into view; jsdom has no layout.
+  Element.prototype.scrollIntoView = vi.fn()
 })
 
 const baseProps = {
@@ -127,10 +140,15 @@ const baseProps = {
   useAdaptiveThinking: false,
   isCodex: false,
   customCliProfiles: [],
+  installedBackends: ['claude' as const],
+  onModelChange: vi.fn(),
+  onBackendModelChange: vi.fn(),
   onOpenBackendModelPicker: vi.fn(),
   handleProviderChange: vi.fn(),
   handleEffortLevelChange: vi.fn(),
   handleThinkingLevelChange: vi.fn(),
+  executionMode: 'yolo' as const,
+  onSetExecutionMode: vi.fn(),
   loadedIssueContexts: [],
   loadedPRContexts: [],
   loadedDiscussionContexts: [],
@@ -187,6 +205,40 @@ describe('MobileSettingsMenu', () => {
       const effortItem = screen.getByText('Effort').closest('[role="menuitem"]')
       const effortIcon = effortItem?.querySelector('svg')
       expect(effortIcon).not.toHaveClass('mr-2')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalInnerWidth,
+      })
+    }
+  })
+
+  it('switches to plan mode from the mobile Mode row', async () => {
+    const user = userEvent.setup()
+    const onSetExecutionMode = vi.fn()
+    const originalInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 390,
+    })
+
+    try {
+      render(
+        <MobileSettingsMenu
+          {...baseProps}
+          onSetExecutionMode={onSetExecutionMode}
+        />
+      )
+
+      await user.click(screen.getByRole('button', { name: /settings/i }))
+      const modeItem = screen.getByText('Mode').closest('[role="menuitem"]')
+      expect(modeItem).toHaveTextContent('Full access')
+
+      await user.click(modeItem as HTMLElement)
+      await user.click(await screen.findByRole('button', { name: /^Plan/ }))
+      expect(onSetExecutionMode).toHaveBeenCalledWith('plan')
+      // The settings menu closes, so only one sheet is open at a time.
+      expect(screen.queryByText('Mode')).not.toBeInTheDocument()
     } finally {
       Object.defineProperty(window, 'innerWidth', {
         configurable: true,
@@ -274,7 +326,40 @@ describe('MobileSettingsMenu', () => {
     }
   })
 
-  it('opens backend/model picker via gear menu', async () => {
+  it('opens the backend/model picker sheet from the gear menu on mobile', async () => {
+    const user = userEvent.setup()
+    const onOpenBackendModelPicker = vi.fn()
+    const originalInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 390,
+    })
+
+    try {
+      render(
+        <MobileSettingsMenu
+          {...baseProps}
+          onOpenBackendModelPicker={onOpenBackendModelPicker}
+        />
+      )
+
+      await user.click(screen.getByRole('button', { name: /settings/i }))
+
+      expect(screen.getByText('Model')).toBeInTheDocument()
+      expect(screen.getByText('MCP')).toBeInTheDocument()
+
+      await user.click(screen.getByText('Model'))
+      expect(onOpenBackendModelPicker).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalInnerWidth,
+      })
+    }
+  })
+
+  // Issue #989: on desktop no sheet renders, so the row must open a submenu.
+  it('opens the backend/model picker as a submenu on desktop', async () => {
     const user = userEvent.setup()
     const onOpenBackendModelPicker = vi.fn()
 
@@ -286,12 +371,16 @@ describe('MobileSettingsMenu', () => {
     )
 
     await user.click(screen.getByRole('button', { name: /settings/i }))
-
-    expect(screen.getByText('Model')).toBeInTheDocument()
-    expect(screen.getByText('MCP')).toBeInTheDocument()
-
+    // jsdom does not fire Radix hover-open; the trigger opens on click too.
     await user.click(screen.getByText('Model'))
-    expect(onOpenBackendModelPicker).toHaveBeenCalledTimes(1)
+
+    const search = await screen.findByPlaceholderText('Search Claude models...')
+    await waitFor(() => expect(search).toHaveFocus())
+    // Typing and arrow keys stay in the search box, not menu navigation.
+    await user.keyboard('son{ArrowLeft}x')
+    expect(search).toHaveValue('soxn')
+    expect(search).toBeInTheDocument()
+    expect(onOpenBackendModelPicker).not.toHaveBeenCalled()
   })
 
   it('shows and starts the jean.json run command from the settings menu', async () => {
@@ -444,20 +533,15 @@ describe('MobileSettingsMenu', () => {
 
   it('keeps model settings usable while a session is running', async () => {
     const user = userEvent.setup()
-    const onOpenBackendModelPicker = vi.fn()
 
-    render(
-      <MobileSettingsMenu
-        {...baseProps}
-        isDisabled={false}
-        onOpenBackendModelPicker={onOpenBackendModelPicker}
-      />
-    )
+    render(<MobileSettingsMenu {...baseProps} isDisabled={false} />)
 
     await user.click(screen.getByRole('button', { name: /settings/i }))
     await user.click(screen.getByText('Model'))
 
-    expect(onOpenBackendModelPicker).toHaveBeenCalledTimes(1)
+    expect(
+      await screen.findByPlaceholderText('Search Claude models...')
+    ).toBeInTheDocument()
   })
 
   it('shows fast mode icon in the model row label', async () => {
@@ -481,8 +565,20 @@ describe('MobileSettingsMenu', () => {
     expect(screen.getByLabelText('Fast mode')).toBeInTheDocument()
   })
 
-  it('renders worktree PR row when prUrl + prNumber set; click opens externally', async () => {
+  it('renders worktree PR row when prUrl + prNumber set; click opens the side panel', async () => {
     const user = userEvent.setup()
+    useWorktreeMock.mockReturnValue({
+      data: {
+        id: 'worktree-1',
+        path: '/repo/worktree',
+        branch: 'feature',
+        project_id: 'project-1',
+        base_branch: 'main',
+        serverId: undefined,
+        pr_number: 9999,
+        pr_url: 'https://github.com/owner/repo/pull/9999',
+      },
+    })
     const openSpy = vi
       .spyOn(platform, 'openExternal')
       .mockImplementation(() => {
@@ -510,9 +606,18 @@ describe('MobileSettingsMenu', () => {
     expect(prRow?.querySelector('svg')).toBeInTheDocument()
 
     await user.click(screen.getByText('PR #9999'))
-    expect(openSpy).toHaveBeenCalledWith(
-      'https://github.com/owner/repo/pull/9999'
-    )
+    expect(
+      Object.values(useGitHubItemPanelStore.getState().items)
+    ).toMatchObject([
+      {
+        projectPath: '/repo/worktree',
+        projectId: 'project-1',
+        type: 'pr',
+        number: 9999,
+        repo: 'owner/repo',
+      },
+    ])
+    expect(openSpy).not.toHaveBeenCalled()
 
     openSpy.mockRestore()
   })

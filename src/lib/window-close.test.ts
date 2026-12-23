@@ -12,12 +12,11 @@ vi.mock('@/lib/transport', () => ({
 vi.mock('@/lib/environment', () => ({
   hasBackend: () => mockHasBackend(),
   isNativeApp: () => mockIsNativeApp(),
+  isDesktopWindow: () => mockIsNativeApp(),
 }))
 
-vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({
-    destroy: mockDestroy,
-  }),
+vi.mock('@/lib/native-window', () => ({
+  destroyWindow: () => mockDestroy(),
 }))
 
 describe('window-close helpers', () => {

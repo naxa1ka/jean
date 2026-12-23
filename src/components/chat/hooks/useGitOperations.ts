@@ -1,5 +1,6 @@
-import { useCallback, useState, type RefObject } from 'react'
+import { useCallback, useMemo, useState, type RefObject } from 'react'
 import { startJeanReviewSession } from '@/lib/jean-review'
+import { openMagicPromptInTerminal } from '@/lib/magic-prompt-session'
 import { invoke, listen } from '@/lib/transport'
 import { openExternal } from '@/lib/platform'
 import { dismissibleToast } from '@/lib/dismissible-toast'
@@ -10,7 +11,13 @@ import { generateId } from '@/lib/uuid'
 import { useChatStore } from '@/store/chat-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useUIStore } from '@/store/ui-store'
-import { chatQueryKeys, refreshWorktreeSessionsCaches } from '@/services/chat'
+import {
+  chatQueryKeys,
+  refreshWorktreeSessionsCaches,
+  useCloseSession,
+  useRestoreSession,
+} from '@/services/chat'
+import { closeSessionToastOptions } from '@/lib/close-session-toast-action'
 import { startCommitJob } from '@/services/commit-jobs'
 import { resolveDefaultModelForBackend } from '@/lib/session-defaults'
 import { buildMcpConfigJson } from '@/services/mcp'
@@ -58,6 +65,7 @@ import {
   type AppPreferences,
 } from '@/types/preferences'
 import type { InvestigateOverride } from './useMagicCommands'
+import { blockWhileOffline } from '@/lib/server-reachability'
 
 interface SessionMutation<T> {
   mutate: (args: T) => void
@@ -162,6 +170,12 @@ export function useGitOperations({
   mcpServersDataRef,
   enabledMcpServersRef,
 }: UseGitOperationsParams): UseGitOperationsReturn {
+  const { mutate: closeSession } = useCloseSession()
+  const { mutate: restoreSession } = useRestoreSession()
+  const sessionActions = useMemo(
+    () => ({ close: closeSession, restore: restoreSession }),
+    [closeSession, restoreSession]
+  )
   // Merge dialog state
   const [showMergeDialog, setShowMergeDialog] = useState(false)
   const [pendingMergeWorktree, setPendingMergeWorktree] =
@@ -398,8 +412,34 @@ export function useGitOperations({
     [project?.default_backend, preferences]
   )
 
+  // Follows `default_new_session_kind`: returns null when the conflict
+  // session stays in Jean Chat.
+  const openConflictTerminalSession = useCallback(
+    ({
+      override,
+      ...session
+    }: {
+      worktreeId: string
+      worktreePath: string
+      name: string
+      prompt: string
+      override?: InvestigateOverride
+    }) => {
+      const { backend, executionMode } =
+        resolveConflictSessionSelection(override)
+      return openMagicPromptInTerminal({
+        newSessionKind: preferences?.default_new_session_kind,
+        ...session,
+        promptBackend: backend,
+        executionMode,
+      })
+    },
+    [preferences?.default_new_session_kind, resolveConflictSessionSelection]
+  )
+
   const handleCommit = useCallback(async () => {
     if (!activeWorktreePath || !activeWorktreeId) return
+    if (blockWhileOffline(activeWorktreeId)) return
 
     const { setWorktreeLoading, clearWorktreeLoading } = useChatStore.getState()
     const { gitDiffSelectedFiles, clearGitDiffSelectedFiles } =
@@ -408,6 +448,11 @@ export function useGitOperations({
       gitDiffSelectedFiles.size > 0 ? Array.from(gitDiffSelectedFiles) : null
 
     setWorktreeLoading(activeWorktreeId, 'commit')
+    const closeTarget = {
+      worktreeId: activeWorktreeId,
+      worktreePath: activeWorktreePath,
+      sessionId: activeSessionId ?? undefined,
+    }
     const prefix =
       project?.name && worktree?.name
         ? `${project.name}/${worktree.name}`
@@ -438,9 +483,12 @@ export function useGitOperations({
           }
 
           clearGitDiffSelectedFiles()
-          triggerImmediateGitPoll()
+          triggerImmediateGitPoll(activeWorktreeId)
           window.dispatchEvent(new CustomEvent('git-commit-completed'))
-          opToast.success(`${prefix}: ${job.response.message.split('\n')[0]}`)
+          opToast.success(
+            `${prefix}: ${job.response.message.split('\n')[0]}`,
+            closeSessionToastOptions(closeTarget, sessionActions)
+          )
         }
       )
     } catch (error) {
@@ -450,6 +498,8 @@ export function useGitOperations({
   }, [
     activeWorktreeId,
     activeWorktreePath,
+    activeSessionId,
+    sessionActions,
     project?.name,
     worktree?.name,
     preferences?.magic_prompts?.commit_message,
@@ -463,6 +513,7 @@ export function useGitOperations({
   const handleCommitAndPush = useCallback(
     async (remote?: string) => {
       if (!activeWorktreePath || !activeWorktreeId) return
+      if (blockWhileOffline(activeWorktreeId)) return
 
       const { setWorktreeLoading, clearWorktreeLoading } =
         useChatStore.getState()
@@ -472,6 +523,11 @@ export function useGitOperations({
         gitDiffSelectedFiles.size > 0 ? Array.from(gitDiffSelectedFiles) : null
 
       setWorktreeLoading(activeWorktreeId, 'commit')
+      const closeTarget = {
+        worktreeId: activeWorktreeId,
+        worktreePath: activeWorktreePath,
+        sessionId: activeSessionId ?? undefined,
+      }
       const prefix =
         project?.name && worktree?.name
           ? `${project.name}/${worktree.name}`
@@ -506,7 +562,7 @@ export function useGitOperations({
             }
 
             clearGitDiffSelectedFiles()
-            triggerImmediateGitPoll()
+            triggerImmediateGitPoll(activeWorktreeId)
             window.dispatchEvent(new CustomEvent('git-commit-completed'))
 
             const result = job.response
@@ -530,9 +586,15 @@ export function useGitOperations({
                 `${prefix}: Could not push to PR branch, pushed to new branch instead`
               )
             } else if (result.commit_hash) {
-              opToast.success(`${prefix}: ${result.message.split('\n')[0]}`)
+              opToast.success(
+                `${prefix}: ${result.message.split('\n')[0]}`,
+                closeSessionToastOptions(closeTarget, sessionActions)
+              )
             } else {
-              opToast.success(`${prefix}: Pushed to remote`)
+              opToast.success(
+                `${prefix}: Pushed to remote`,
+                closeSessionToastOptions(closeTarget, sessionActions)
+              )
             }
           }
         )
@@ -544,6 +606,8 @@ export function useGitOperations({
     [
       activeWorktreeId,
       activeWorktreePath,
+      activeSessionId,
+      sessionActions,
       project?.name,
       worktree?.name,
       worktree?.pr_number,
@@ -605,8 +669,8 @@ export function useGitOperations({
           remote,
           activeWorktreeId ?? undefined
         )
-        triggerImmediateGitPoll()
-        triggerImmediateRemotePoll()
+        triggerImmediateGitPoll(activeWorktreeId)
+        triggerImmediateRemotePoll(activeWorktreeId)
         if (result.permissionDenied) {
           opToast.error(
             `No permission to push to PR #${worktree?.pr_number}. Create a separate PR instead.`,
@@ -650,7 +714,7 @@ export function useGitOperations({
   // the merge commit is pushed, so offer the push instead of faking the status.
   const notifyCleanBaseMerge = useCallback(
     (toastId: string | number) => {
-      triggerImmediateGitPoll()
+      triggerImmediateGitPoll(activeWorktreeId)
       toast.success('No conflicts — base branch merged cleanly', {
         id: toastId,
         description: 'Push the merge commit to clear the conflict on the PR.',
@@ -661,7 +725,7 @@ export function useGitOperations({
         },
       })
     },
-    [handlePush]
+    [activeWorktreeId, handlePush]
   )
 
   const handleRevertLastCommit = useCallback(async () => {
@@ -673,9 +737,9 @@ export function useGitOperations({
     try {
       const result = await invoke<RevertCommitResponse>(
         'revert_last_local_commit',
-        { worktreePath: activeWorktreePath }
+        { worktreeId: activeWorktreeId, worktreePath: activeWorktreePath }
       )
-      triggerImmediateGitPoll()
+      triggerImmediateGitPoll(activeWorktreeId)
       if (worktree?.project_id) fetchWorktreesStatus(worktree.project_id)
       revertToast.success(`Reverted: ${result.commit_message}`)
     } catch (error) {
@@ -727,6 +791,7 @@ export function useGitOperations({
           cancellationRequested = true
           toast.info('Cancelling PR creation...', { id: toastId })
           await invoke<boolean>('cancel_create_pr_with_ai_content', {
+            worktreeId: activeWorktreeId,
             worktreePath: activeWorktreePath,
           })
         },
@@ -1114,6 +1179,7 @@ export function useGitOperations({
     const mergePrToastId = toast.loading('Merging PR...')
     try {
       const result = await invoke<MergePrResponse>('merge_github_pr', {
+        worktreeId: worktree.id,
         worktreePath: worktree.path,
       })
       toast.success(result.message, { id: mergePrToastId })
@@ -1124,7 +1190,7 @@ export function useGitOperations({
         queryClient.invalidateQueries({
           queryKey: projectsQueryKeys.worktrees(worktree.project_id),
         })
-        triggerImmediateGitPoll()
+        triggerImmediateGitPoll(activeWorktreeId)
         if (worktree.project_id) fetchWorktreesStatus(worktree.project_id)
         toast.success(`Deleted "${worktree.name}"`, { id: cleanupToastId })
       } catch (cleanupError) {
@@ -1169,6 +1235,33 @@ export function useGitOperations({
             }
           )
 
+          const conflictFiles = prResult.conflicts.join('\n- ')
+          const diffSection = prResult.conflict_diff
+            ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${prResult.conflict_diff}\n\`\`\``
+            : ''
+          const baseBranch =
+            worktree.base_branch || project?.default_branch || 'main'
+          const baseRemote = worktree.base_remote || 'origin'
+          const resolveInstructions =
+            preferences?.magic_prompts?.resolve_conflicts ??
+            DEFAULT_RESOLVE_CONFLICTS_PROMPT
+
+          const conflictPrompt = `I merged \`${baseRemote}/${baseBranch}\` into this branch to resolve PR conflicts, but there are merge conflicts.
+
+Conflicts in these files:
+- ${conflictFiles}${diffSection}
+
+${resolveInstructions}`
+
+          const terminalSession = await openConflictTerminalSession({
+            worktreeId: activeWorktreeId,
+            worktreePath: worktree.path,
+            name: 'PR: resolve conflicts',
+            prompt: conflictPrompt,
+            override,
+          })
+          if (terminalSession) return
+
           const { setActiveSession, copySessionSettings, activeSessionIds } =
             useChatStore.getState()
           const currentSessionId = activeSessionIds[activeWorktreeId]
@@ -1191,24 +1284,6 @@ export function useGitOperations({
           )
 
           setActiveSession(activeWorktreeId, newSession.id)
-
-          const conflictFiles = prResult.conflicts.join('\n- ')
-          const diffSection = prResult.conflict_diff
-            ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${prResult.conflict_diff}\n\`\`\``
-            : ''
-          const baseBranch =
-            worktree.base_branch || project?.default_branch || 'main'
-          const baseRemote = worktree.base_remote || 'origin'
-          const resolveInstructions =
-            preferences?.magic_prompts?.resolve_conflicts ??
-            DEFAULT_RESOLVE_CONFLICTS_PROMPT
-
-          const conflictPrompt = `I merged \`${baseRemote}/${baseBranch}\` into this branch to resolve PR conflicts, but there are merge conflicts.
-
-Conflicts in these files:
-- ${conflictFiles}${diffSection}
-
-${resolveInstructions}`
 
           sendConflictResolutionPrompt({
             session: newSession,
@@ -1238,6 +1313,32 @@ ${resolveInstructions}`
           description: 'Opening conflict resolution session...',
         })
 
+        // Build conflict resolution prompt with diff details
+        const conflictFiles = result.conflicts.join('\n- ')
+        const diffSection = result.conflict_diff
+          ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${result.conflict_diff}\n\`\`\``
+          : ''
+
+        const resolveInstructions =
+          preferences?.magic_prompts?.resolve_conflicts ??
+          DEFAULT_RESOLVE_CONFLICTS_PROMPT
+
+        const conflictPrompt = `I have merge conflicts that need to be resolved.
+
+Conflicts in these files:
+- ${conflictFiles}${diffSection}
+
+${resolveInstructions}`
+
+        const terminalSession = await openConflictTerminalSession({
+          worktreeId: activeWorktreeId,
+          worktreePath: worktree.path,
+          name: 'Resolve conflicts',
+          prompt: conflictPrompt,
+          override,
+        })
+        if (terminalSession) return
+
         const { setActiveSession, copySessionSettings, activeSessionIds } =
           useChatStore.getState()
         const currentSessionId = activeSessionIds[activeWorktreeId]
@@ -1263,23 +1364,6 @@ ${resolveInstructions}`
 
         // Set the new session as active
         setActiveSession(activeWorktreeId, newSession.id)
-
-        // Build conflict resolution prompt with diff details
-        const conflictFiles = result.conflicts.join('\n- ')
-        const diffSection = result.conflict_diff
-          ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${result.conflict_diff}\n\`\`\``
-          : ''
-
-        const resolveInstructions =
-          preferences?.magic_prompts?.resolve_conflicts ??
-          DEFAULT_RESOLVE_CONFLICTS_PROMPT
-
-        const conflictPrompt = `I have merge conflicts that need to be resolved.
-
-Conflicts in these files:
-- ${conflictFiles}${diffSection}
-
-${resolveInstructions}`
 
         sendConflictResolutionPrompt({
           session: newSession,
@@ -1312,6 +1396,7 @@ ${resolveInstructions}`
       applyResolveConflictSessionSelection,
       cacheCreatedSession,
       resolveConflictSessionSelection,
+      openConflictTerminalSession,
       sendConflictResolutionPrompt,
       notifyCleanBaseMerge,
     ]
@@ -1342,6 +1427,35 @@ ${resolveInstructions}`
           description: 'Opening conflict resolution session...',
         })
 
+        // Build conflict resolution prompt with diff details
+        const conflictFiles = result.conflicts.join('\n- ')
+        const diffSection = result.conflict_diff
+          ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${result.conflict_diff}\n\`\`\``
+          : ''
+
+        const baseBranch =
+          worktree.base_branch || project?.default_branch || 'main'
+        const baseRemote = worktree.base_remote || 'origin'
+        const resolveInstructions =
+          preferences?.magic_prompts?.resolve_conflicts ??
+          DEFAULT_RESOLVE_CONFLICTS_PROMPT
+
+        const conflictPrompt = `I merged \`${baseRemote}/${baseBranch}\` into this branch to resolve PR conflicts, but there are merge conflicts.
+
+Conflicts in these files:
+- ${conflictFiles}${diffSection}
+
+${resolveInstructions}`
+
+        const terminalSession = await openConflictTerminalSession({
+          worktreeId: activeWorktreeId,
+          worktreePath: worktree.path,
+          name: 'PR: resolve conflicts',
+          prompt: conflictPrompt,
+          override,
+        })
+        if (terminalSession) return
+
         const { setActiveSession, copySessionSettings, activeSessionIds } =
           useChatStore.getState()
         const currentSessionId = activeSessionIds[activeWorktreeId]
@@ -1367,26 +1481,6 @@ ${resolveInstructions}`
 
         // Set the new session as active
         setActiveSession(activeWorktreeId, newSession.id)
-
-        // Build conflict resolution prompt with diff details
-        const conflictFiles = result.conflicts.join('\n- ')
-        const diffSection = result.conflict_diff
-          ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${result.conflict_diff}\n\`\`\``
-          : ''
-
-        const baseBranch =
-          worktree.base_branch || project?.default_branch || 'main'
-        const baseRemote = worktree.base_remote || 'origin'
-        const resolveInstructions =
-          preferences?.magic_prompts?.resolve_conflicts ??
-          DEFAULT_RESOLVE_CONFLICTS_PROMPT
-
-        const conflictPrompt = `I merged \`${baseRemote}/${baseBranch}\` into this branch to resolve PR conflicts, but there are merge conflicts.
-
-Conflicts in these files:
-- ${conflictFiles}${diffSection}
-
-${resolveInstructions}`
 
         sendConflictResolutionPrompt({
           session: newSession,
@@ -1419,6 +1513,7 @@ ${resolveInstructions}`
       applyResolveConflictSessionSelection,
       cacheCreatedSession,
       resolveConflictSessionSelection,
+      openConflictTerminalSession,
       sendConflictResolutionPrompt,
       notifyCleanBaseMerge,
     ]
@@ -1507,31 +1602,6 @@ ${resolveInstructions}`
             }
           )
 
-          const { setActiveSession, copySessionSettings, activeSessionIds } =
-            useChatStore.getState()
-          const currentSessionId = activeSessionIds[activeWorktreeId]
-
-          // Create a NEW session tab on the CURRENT worktree for conflict resolution
-          const newSession = await invoke<Session>('create_session', {
-            worktreeId: activeWorktreeId,
-            worktreePath: worktreeData.path,
-            name: 'Merge: resolve conflicts',
-          })
-          cacheCreatedSession(activeWorktreeId, newSession)
-
-          // Inherit model/mode/thinking settings from current session
-          if (currentSessionId)
-            copySessionSettings(currentSessionId, newSession.id)
-          const conflictSelection = resolveConflictSessionSelection()
-          applyResolveConflictSessionSelection(
-            newSession.id,
-            activeWorktreeId,
-            worktreeData.path
-          )
-
-          // Set the new session as active
-          setActiveSession(activeWorktreeId, newSession.id)
-
           // Build conflict resolution prompt with diff details
           const conflictFiles = result.conflicts.join('\n- ')
           const diffSection = result.conflict_diff
@@ -1556,6 +1626,39 @@ Then resolve the conflicts in these files:
 - ${conflictFiles}${diffSection}
 
 ${resolveInstructions}`
+
+          const terminalSession = await openConflictTerminalSession({
+            worktreeId: activeWorktreeId,
+            worktreePath: worktreeData.path,
+            name: 'Merge: resolve conflicts',
+            prompt: conflictPrompt,
+          })
+          if (terminalSession) return
+
+          const { setActiveSession, copySessionSettings, activeSessionIds } =
+            useChatStore.getState()
+          const currentSessionId = activeSessionIds[activeWorktreeId]
+
+          // Create a NEW session tab on the CURRENT worktree for conflict resolution
+          const newSession = await invoke<Session>('create_session', {
+            worktreeId: activeWorktreeId,
+            worktreePath: worktreeData.path,
+            name: 'Merge: resolve conflicts',
+          })
+          cacheCreatedSession(activeWorktreeId, newSession)
+
+          // Inherit model/mode/thinking settings from current session
+          if (currentSessionId)
+            copySessionSettings(currentSessionId, newSession.id)
+          const conflictSelection = resolveConflictSessionSelection()
+          applyResolveConflictSessionSelection(
+            newSession.id,
+            activeWorktreeId,
+            worktreeData.path
+          )
+
+          // Set the new session as active
+          setActiveSession(activeWorktreeId, newSession.id)
 
           sendConflictResolutionPrompt({
             session: newSession,
@@ -1591,6 +1694,7 @@ ${resolveInstructions}`
       applyResolveConflictSessionSelection,
       cacheCreatedSession,
       resolveConflictSessionSelection,
+      openConflictTerminalSession,
       sendConflictResolutionPrompt,
     ]
   )

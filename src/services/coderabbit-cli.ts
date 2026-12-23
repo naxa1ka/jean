@@ -4,8 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { hasBackendTransport } from '@/lib/environment'
-import { invoke, listen, useWsConnectionStatus } from '@/lib/transport'
+import {
+  invokeForOptionalServer,
+  listen,
+  useWsConnectionStatus,
+} from '@/lib/transport'
 import { logger } from '@/lib/logger'
+import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 import type {
   CodeRabbitAuthStatus,
   CodeRabbitCliStatus,
@@ -13,8 +18,6 @@ import type {
   CodeRabbitPathDetection,
   CodeRabbitReleaseInfo,
 } from '@/types/coderabbit-cli'
-
-const isTauri = hasBackendTransport
 
 export const coderabbitCliQueryKeys = {
   all: ['coderabbit-cli'] as const,
@@ -26,10 +29,11 @@ export const coderabbitCliQueryKeys = {
 }
 
 export function useCodeRabbitPathDetection(options?: { enabled?: boolean }) {
+  const serverId = useOptionalSettingsTargetServerId()
   return useQuery({
-    queryKey: coderabbitCliQueryKeys.pathDetection(),
+    queryKey: [...coderabbitCliQueryKeys.pathDetection(), serverId ?? 'local'],
     queryFn: async (): Promise<CodeRabbitPathDetection> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -38,7 +42,10 @@ export function useCodeRabbitPathDetection(options?: { enabled?: boolean }) {
         }
       }
       try {
-        return invoke<CodeRabbitPathDetection>('detect_coderabbit_in_path')
+        return await invokeForOptionalServer<CodeRabbitPathDetection>(
+          serverId,
+          'detect_coderabbit_in_path'
+        )
       } catch (error) {
         logger.debug('CodeRabbit PATH detection failed', { error })
         return {
@@ -55,16 +62,26 @@ export function useCodeRabbitPathDetection(options?: { enabled?: boolean }) {
   })
 }
 
-export function useCodeRabbitCliStatus(options?: { enabled?: boolean }) {
+export function useCodeRabbitCliStatus(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
-    queryKey: coderabbitCliQueryKeys.status(),
+    queryKey: [...coderabbitCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<CodeRabbitCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
-        return invoke<CodeRabbitCliStatus>('check_coderabbit_cli_installed')
+        return await invokeForOptionalServer<CodeRabbitCliStatus>(
+          serverId,
+          'check_coderabbit_cli_installed'
+        )
       } catch (error) {
         logger.error('Failed to check CodeRabbit CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -75,16 +92,21 @@ export function useCodeRabbitCliStatus(options?: { enabled?: boolean }) {
 }
 
 export function useCodeRabbitCliAuth(options?: { enabled?: boolean }) {
+  const serverId = useOptionalSettingsTargetServerId()
   return useQuery({
-    queryKey: coderabbitCliQueryKeys.auth(),
+    queryKey: [...coderabbitCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<CodeRabbitAuthStatus> => {
-      if (!isTauri())
-        return { authenticated: false, error: 'Not in Tauri context' }
+      if (!hasBackendTransport())
+        return { authenticated: false, error: 'No backend connection' }
       try {
-        return invoke<CodeRabbitAuthStatus>('check_coderabbit_cli_auth')
+        return await invokeForOptionalServer<CodeRabbitAuthStatus>(
+          serverId,
+          'check_coderabbit_cli_auth'
+        )
       } catch (error) {
         logger.error('Failed to check CodeRabbit CLI auth', { error })
-        return { authenticated: false, error: String(error) }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -96,19 +118,20 @@ export function useCodeRabbitCliAuth(options?: { enabled?: boolean }) {
 export function useAvailableCodeRabbitVersions(options?: {
   enabled?: boolean
 }) {
+  const serverId = useOptionalSettingsTargetServerId()
   return useQuery({
-    queryKey: coderabbitCliQueryKeys.versions(),
+    queryKey: [...coderabbitCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<CodeRabbitReleaseInfo[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       try {
-        const versions = await invoke<
+        const versions = await invokeForOptionalServer<
           {
             version: string
             tag_name: string
             published_at: string
             prerelease: boolean
           }[]
-        >('get_available_coderabbit_versions')
+        >(serverId, 'get_available_coderabbit_versions')
         return versions.map(v => ({
           version: v.version,
           tagName: v.tag_name,
@@ -129,9 +152,12 @@ export function useAvailableCodeRabbitVersions(options?: {
 
 export function useInstallCodeRabbitCli() {
   const queryClient = useQueryClient()
+  const serverId = useOptionalSettingsTargetServerId()
   return useMutation({
     mutationFn: async (version?: string) => {
-      await invoke('install_coderabbit_cli', { version: version ?? null })
+      await invokeForOptionalServer(serverId, 'install_coderabbit_cli', {
+        version: version ?? null,
+      })
     },
     retry: false,
     onSuccess: () => {
@@ -149,9 +175,10 @@ export function useInstallCodeRabbitCli() {
 
 export function useUpdateCodeRabbitCli() {
   const queryClient = useQueryClient()
+  const serverId = useOptionalSettingsTargetServerId()
   return useMutation({
     mutationFn: async () => {
-      await invoke('update_coderabbit_cli')
+      await invokeForOptionalServer(serverId, 'update_coderabbit_cli')
     },
     retry: false,
     onSuccess: () => {
@@ -178,7 +205,7 @@ export function useCodeRabbitInstallProgress(): [
   const resetProgress = useCallback(() => setProgress(null), [])
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!hasBackendTransport()) return
     let unlistenFn: (() => void) | null = null
     const setup = async () => {
       unlistenFn = await listen<CodeRabbitInstallProgress>(
@@ -197,11 +224,16 @@ export function useCodeRabbitInstallProgress(): [
   return [progress, resetProgress]
 }
 
-function checkManualVersion(version: string) {
-  return invoke<boolean>('check_coderabbit_cli_version_exists', { version })
+function checkManualVersion(version: string, serverId?: string) {
+  return invokeForOptionalServer<boolean>(
+    serverId,
+    'check_coderabbit_cli_version_exists',
+    { version }
+  )
 }
 
 export function useCodeRabbitCliSetup() {
+  const serverId = useOptionalSettingsTargetServerId()
   const status = useCodeRabbitCliStatus()
   const versions = useAvailableCodeRabbitVersions()
   const installMutation = useInstallCodeRabbitCli()
@@ -246,7 +278,8 @@ export function useCodeRabbitCliSetup() {
     installError: installMutation.error,
     progress,
     install,
-    checkManualVersion,
+    checkManualVersion: (version: string) =>
+      checkManualVersion(version, serverId),
     refetchStatus: status.refetch,
   }
 }

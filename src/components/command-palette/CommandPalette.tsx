@@ -13,19 +13,19 @@ import { useChatStore } from '@/store/chat-store'
 import { useAllSessions, useSessionMessageSearch } from '@/services/chat'
 import { openSessionInWorktree } from '@/components/chat/open-session'
 import { formatRecentActivity } from '@/components/projects/recent-activity'
+import { ServerTag } from '@/components/projects/ServerTag'
+import { spansMultipleServers } from '@/components/projects/server-filter'
 import { getBackendIcon } from '@/components/ui/backend-label'
 import { searchPreferenceEntries } from '@/components/preferences/preferences-search'
 import type { Backend } from '@/types/chat'
-import {
-  useAgentsEnabledServers,
-  useShowAgents,
-} from '@/components/agents/agents-feature'
-import { useAgentsList } from '@/services/agents'
-import { AgentIcon } from '@/components/icons/JeanAgentIcon'
 import { Badge } from '@/components/ui/badge'
 import { useProjectsStore } from '@/store/projects-store'
 import { projectAvatarUrl } from '@/lib/project-avatar'
-import { getAllCommands, executeCommand } from '@/lib/commands'
+import {
+  getAllCommands,
+  executeCommand,
+  matchesSearchTerms,
+} from '@/lib/commands'
 import { formatShortcutDisplay } from '@/types/keybindings'
 import { isNativeApp } from '@/lib/environment'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -34,6 +34,9 @@ import {
   useRemoteConnections,
 } from '@/lib/remote-connections'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
+import type { Project } from '@/types/projects'
+import { useProjectRepoKeys } from '@/services/project-server-targets'
+import { groupProjectCopies, type ProjectCopies } from './project-copies'
 import {
   isLegacyConnectionCopy,
   serverSubtitle,
@@ -121,6 +124,11 @@ export function CommandPalette() {
 
   // Fetch projects for dynamic commands
   const { data: projects = [] } = useProjects()
+  const projectsById = useMemo(
+    () => new Map(projects.map(project => [project.id, project])),
+    [projects]
+  )
+  const showServer = useMemo(() => spansMultipleServers(projects), [projects])
   const { data: appDataDir } = useAppDataDir()
 
   // Get project access timestamps for recency sorting
@@ -135,74 +143,78 @@ export function CommandPalette() {
     ? (selectedProject.serverId ?? LOCAL_SERVER_ID)
     : getActiveConnectionId()
 
-  // Agents (only when the Agents feature is on for a server)
-  const agentServers = useAgentsEnabledServers()
-  const { data: agents = [] } = useAgentsList(agentServers)
-  const multiServerAgents = new Set(agents.map(a => a.serverId)).size > 1
-  const showAgents = useShowAgents()
-  const selectedAgentId = useUIStore(state => state.selectedAgentId)
-  const agentsLeftAt = useUIStore(state => state.agentsLeftAt)
-  // On the Agents page the current project is not on screen, so list it too
-  const hiddenProjectId = showAgents ? null : selectedProjectId
+  // Copies of one repository on several Jean servers share one entry: their
+  // canvas lists the worktrees of all copies.
+  const repoKeys = useProjectRepoKeys(projects, commandPaletteOpen)
 
   // Create dynamic project commands (sorted by last-accessed, most recent first)
   // Current project is excluded so the previous project is first (quick CMD+K → Enter switching).
-  // On the Agents page it is kept, so CMD+K → Enter returns to it.
   const projectCommands = useMemo((): ProjectCommand[] => {
-    return projects
-      .filter(
-        p =>
-          !p.is_folder && p.id !== hiddenProjectId && !isLegacyConnectionCopy(p)
-      )
+    const serverIdOf = (project: Project) => project.serverId ?? LOCAL_SERVER_ID
+    const groups = groupProjectCopies(
+      projects.filter(p => !p.is_folder && !isLegacyConnectionCopy(p)),
+      repoKeys,
+      projectAccessTimestamps
+    )
+    const lastAccess = (copies: Project[]) =>
+      Math.max(...copies.map(p => projectAccessTimestamps[p.id] ?? 0))
+    const isActive = (group: ProjectCopies) =>
+      group.copies.some(p => serverIdOf(p) === activeServerId)
+    return groups
+      .filter(group => !group.copies.some(p => p.id === selectedProjectId))
       .sort((a, b) => {
-        const aIsActive = (a.serverId ?? LOCAL_SERVER_ID) === activeServerId
-        const bIsActive = (b.serverId ?? LOCAL_SERVER_ID) === activeServerId
-        if (aIsActive !== bIsActive) return aIsActive ? -1 : 1
-
-        const aTime = projectAccessTimestamps[a.id] ?? 0
-        const bTime = projectAccessTimestamps[b.id] ?? 0
-        return bTime - aTime
+        const aIsActive = isActive(a)
+        if (aIsActive !== isActive(b)) return aIsActive ? -1 : 1
+        return lastAccess(b.copies) - lastAccess(a.copies)
       })
-      .map(project => {
+      .map(({ primary: project, copies, repoKey }) => {
         const isServer = !!project.server
+        const serverNames = copies.map(p => p.serverName ?? 'Local')
+        const multiCopy = copies.length > 1
         return {
           id: `goto-project-${project.id}`,
           label: project.name,
-          // Server badge beside the name; SSH servers show their target
+          // Server badge beside the name; machines show their kind or SSH target.
+          // A project on several servers gets no badge.
           description: isServer
-            ? serverSubtitle(project) || undefined
-            : native &&
-                (project.serverId ?? LOCAL_SERVER_ID) !== LOCAL_SERVER_ID
+            ? serverSubtitle(project, native)
+            : !multiCopy && native && serverIdOf(project) !== LOCAL_SERVER_ID
               ? project.serverName
               : undefined,
-          serverName: project.serverName ?? 'Local',
+          serverName: serverNames.join(' '),
           avatarUrl: projectAvatarUrl(project, appDataDir),
           avatarFallback: project.name[0]?.toUpperCase() ?? '?',
           isServer,
           group: isServer ? 'servers' : 'projects',
-          accessedAt: projectAccessTimestamps[project.id] ?? 0,
+          accessedAt: lastAccess(copies),
           keywords: [
-            isServer ? 'server' : 'project',
+            ...(isServer ? ['machine', 'server'] : ['project']),
             'switch',
             'open',
             project.name.toLowerCase(),
-            (project.serverName ?? 'local').toLowerCase(),
+            ...serverNames.map(name => name.toLowerCase()),
           ],
           execute: () => {
-            // Leave the Agents page so the project is visible
-            useUIStore.getState().setRailSection('workspace')
             useChatStore.getState().clearActiveWorktree()
-            if (isServer) openServerProject(project.id, queryClient)
-            else useProjectsStore.getState().selectProject(project.id)
+            if (isServer) {
+              openServerProject(project.id, queryClient)
+              return
+            }
+            // Open the canvas with the worktrees of every copy.
+            if (repoKey) {
+              useProjectsStore.getState().setCanvasServerFilter(repoKey, 'all')
+            }
+            useProjectsStore.getState().selectProject(project.id)
           },
         }
       })
   }, [
     queryClient,
     projects,
+    repoKeys,
     appDataDir,
     projectAccessTimestamps,
-    hiddenProjectId,
+    selectedProjectId,
     native,
     activeServerId,
   ])
@@ -213,33 +225,10 @@ export function CommandPalette() {
 
     // Filter project commands by search
     const filteredProjectCommands = searchLower
-      ? projectCommands.filter(
-          cmd =>
-            cmd.label.toLowerCase().includes(searchLower) ||
-            cmd.keywords.some(kw => kw.includes(searchLower))
+      ? projectCommands.filter(cmd =>
+          matchesSearchTerms([cmd.label, ...cmd.keywords], searchLower)
         )
       : projectCommands
-
-    const filteredAgents =
-      agentServers.length === 0
-        ? []
-        : searchLower
-          ? agents.filter(
-              agent =>
-                agent.name.toLowerCase().includes(searchLower) ||
-                agent.serverName.toLowerCase().includes(searchLower) ||
-                'agent'.includes(searchLower)
-            )
-          : agents
-
-    // The agent was the previous view (left after the last project switch):
-    // list it first so CMD+K → Enter returns to it, like the previous project.
-    const lastAgent = filteredAgents.find(a => a.id === selectedAgentId)
-    const firstProject = filteredProjectCommands.find(cmd => !cmd.isServer)
-    const agentIsPrevious =
-      !showAgents &&
-      !!lastAgent &&
-      agentsLeftAt > (firstProject?.accessedAt ?? 0)
 
     // Group static commands
     const staticGroups = staticCommands.reduce(
@@ -256,23 +245,8 @@ export function CommandPalette() {
       staticGroups,
       projectCommands: filteredProjectCommands.filter(cmd => !cmd.isServer),
       serverCommands: filteredProjectCommands.filter(cmd => cmd.isServer),
-      agents:
-        agentIsPrevious && lastAgent
-          ? [lastAgent, ...filteredAgents.filter(a => a !== lastAgent)]
-          : filteredAgents,
-      agentIsPrevious,
     }
-  }, [
-    commandContext,
-    search,
-    searchLower,
-    projectCommands,
-    agents,
-    agentServers.length,
-    showAgents,
-    selectedAgentId,
-    agentsLeftAt,
-  ])
+  }, [commandContext, search, searchLower, projectCommands])
 
   const sessionResults = useMemo((): SessionResult[] => {
     if (!searchLower || !allSessions) return []
@@ -345,17 +319,6 @@ export function CommandPalette() {
     [closePalette]
   )
 
-  const handleAgentSelect = useCallback(
-    (agentId: string) => {
-      setCommandPaletteOpen(false)
-      setSearch('')
-      const ui = useUIStore.getState()
-      ui.setRailSection('agents')
-      ui.setSelectedAgentId(agentId)
-    },
-    [setCommandPaletteOpen]
-  )
-
   // Handle command execution
   const handleCommandSelect = useCallback(
     async (commandId: string) => {
@@ -411,35 +374,20 @@ export function CommandPalette() {
       </span>
       <span className="min-w-0 truncate">{cmd.label}</span>
       {cmd.description && (
-        <Badge variant="subtle" className="max-w-[45%] shrink truncate">
-          {cmd.description}
+        <Badge
+          variant="subtle"
+          className="min-w-0 max-w-[45%] shrink"
+          title={cmd.description}
+        >
+          <span className="truncate">{cmd.description}</span>
         </Badge>
       )}
     </CommandItem>
   )
 
-  const agentsGroup = commandGroups.agents.length > 0 && (
-    <CommandGroup heading="Agents">
-      {commandGroups.agents.map(agent => (
-        <CommandItem
-          key={agent.id}
-          value={`agent-${agent.id} ${agent.name} ${agent.serverName}`}
-          onSelect={() => handleAgentSelect(agent.id)}
-        >
-          <AgentIcon icon={agent.icon} className="size-4 shrink-0" />
-          <span className="min-w-0 truncate">{agent.name}</span>
-          {multiServerAgents && (
-            <Badge variant="subtle" className="max-w-[45%] shrink truncate">
-              {agent.serverName}
-            </Badge>
-          )}
-        </CommandItem>
-      ))}
-    </CommandGroup>
-  )
-
   const renderSessionItem = (row: SessionResult, group: string) => {
     const BackendIcon = row.backend ? getBackendIcon(row.backend) : null
+    const project = showServer ? projectsById.get(row.projectId) : undefined
     return (
       <CommandItem
         key={`${group}-${row.sessionId}`}
@@ -458,6 +406,7 @@ export function CommandPalette() {
               <span className="truncate">{row.snippet}</span>
             ) : (
               <>
+                {project && <ServerTag project={project} />}
                 <span className="truncate">
                   {row.projectName} · {row.worktreeName}
                 </span>
@@ -479,7 +428,7 @@ export function CommandPalette() {
       onOpenChange={handleOpenChange}
       title="Command Palette"
       description="Type a command or search..."
-      className="max-sm:top-4 max-sm:bottom-auto sm:max-w-2xl"
+      className="max-sm:top-[max(1rem,env(safe-area-inset-top))] max-sm:bottom-auto sm:max-w-2xl"
       disablePointerSelection
     >
       <CommandInput
@@ -495,19 +444,16 @@ export function CommandPalette() {
       <CommandList ref={listRef} className="max-h-[70dvh] sm:max-h-[300px]">
         <CommandEmpty>No results found.</CommandEmpty>
 
-        {/* Previous place first for quick CMD+K → Enter switching */}
-        {commandGroups.agentIsPrevious && agentsGroup}
         {commandGroups.projectCommands.length > 0 && (
           <CommandGroup heading="Projects">
             {commandGroups.projectCommands.map(renderProjectItem)}
           </CommandGroup>
         )}
         {commandGroups.serverCommands.length > 0 && (
-          <CommandGroup heading="Servers">
+          <CommandGroup heading="Machines">
             {commandGroups.serverCommands.map(renderProjectItem)}
           </CommandGroup>
         )}
-        {!commandGroups.agentIsPrevious && agentsGroup}
         {sessionResults.length > 0 && (
           <CommandGroup heading="Sessions">
             {sessionResults.map(row => renderSessionItem(row, 'session'))}

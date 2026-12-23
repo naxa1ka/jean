@@ -8,6 +8,8 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
+import { usePatchPreferences, usePreferences } from '@/services/preferences'
 import {
   Download,
   Loader2,
@@ -20,7 +22,12 @@ import { copyToClipboard } from '@/lib/clipboard'
 import { isNewerVersion } from '@/lib/version-utils'
 import { toast } from 'sonner'
 import { SettingsSection } from '../SettingsSection'
-import { ExtensionGroup, ExtensionLink, ExtensionRow } from '../ExtensionRow'
+import {
+  ExtensionDetail,
+  ExtensionGroup,
+  ExtensionLink,
+  ExtensionRow,
+} from '../ExtensionRow'
 
 interface UsageStep {
   label?: string
@@ -258,6 +265,7 @@ interface PluginStatus {
   unsupported_reason?: string
   backends?: BackendPluginStatus[]
   latest_version?: string | null
+  installed_version?: string | null
 }
 
 interface BackendPluginStatus {
@@ -275,18 +283,26 @@ function isPluginPresent(status: PluginStatus): boolean {
   )
 }
 
-function PluginCard({
-  plugin,
-  onInstalledChange,
-}: {
-  plugin: PluginDefinition
-  onInstalledChange: (pluginId: string, installed: boolean) => void
-}) {
+function PluginCard({ plugin }: { plugin: PluginDefinition }) {
   const [status, setStatus] = useState<PluginStatus | null>(null)
   const [checking, setChecking] = useState(true)
   const [installing, setInstalling] = useState(false)
   const [uninstalling, setUninstalling] = useState(false)
   const serverId = useOptionalSettingsTargetServerId()
+  const { data: preferences } = usePreferences()
+  const patchPreferences = usePatchPreferences()
+  const autoUpdateIds = preferences?.opinionated_auto_update ?? []
+  const autoUpdate = autoUpdateIds.includes(plugin.id)
+
+  const handleAutoUpdateChange = useCallback(
+    (enabled: boolean) => {
+      const others = autoUpdateIds.filter(id => id !== plugin.id)
+      patchPreferences.mutate({
+        opinionated_auto_update: enabled ? [...others, plugin.id] : others,
+      })
+    },
+    [autoUpdateIds, patchPreferences, plugin.id]
+  )
 
   const checkStatus = useCallback(async () => {
     setChecking(true)
@@ -297,14 +313,12 @@ function PluginCard({
         { pluginName: plugin.id }
       )
       setStatus(result)
-      onInstalledChange(plugin.id, isPluginPresent(result))
     } catch {
       setStatus({ installed: false, version: null })
-      onInstalledChange(plugin.id, false)
     } finally {
       setChecking(false)
     }
-  }, [plugin.id, onInstalledChange, serverId])
+  }, [plugin.id, serverId])
 
   React.useEffect(() => {
     checkStatus()
@@ -341,17 +355,21 @@ function PluginCard({
   const installUnsupported = status?.install_supported === false
   const canUninstall = plugin.scope === 'ai-backends'
   const busy = installing || uninstalling
+  // Skill packs report covered backends in `version`, and their release in
+  // `installed_version`; system-wide tools report their release in `version`.
+  const installedVersion =
+    plugin.scope === 'ai-backends' ? status?.installed_version : status?.version
+  const versionParts = [
+    installedVersion ? `v${installedVersion.replace(/^v/, '')}` : null,
+    plugin.scope === 'ai-backends' ? status?.version : null,
+  ].filter(Boolean)
   const versionText =
-    present && status?.version
-      ? plugin.scope === 'ai-backends'
-        ? ` (${status.version})`
-        : ` (v${status.version.replace(/^v/, '')})`
-      : null
+    present && versionParts.length > 0 ? ` (${versionParts.join(' · ')})` : null
   const updateVersion =
     present &&
-    status?.version &&
-    status.latest_version &&
-    isNewerVersion(status.latest_version, status.version)
+    installedVersion &&
+    status?.latest_version &&
+    isNewerVersion(status.latest_version, installedVersion)
       ? status.latest_version
       : null
 
@@ -406,6 +424,25 @@ function PluginCard({
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
         ) : present ? (
           <>
+            {!installUnsupported && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <Switch
+                      checked={autoUpdate}
+                      onCheckedChange={handleAutoUpdateChange}
+                      aria-label={`Auto-update ${plugin.name}`}
+                    />
+                    Auto
+                  </label>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-72">
+                  {installedVersion
+                    ? `Jean installs new ${plugin.name} releases by itself (checked every hour).`
+                    : `Jean installs ${plugin.name} again from upstream once a day.`}
+                </TooltipContent>
+              </Tooltip>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -430,7 +467,7 @@ function PluginCard({
                 Update to v{updateVersion}
               </Button>
             )}
-            {plugin.scope === 'ai-backends' && (
+            {plugin.scope === 'ai-backends' && !updateVersion && (
               <Button
                 variant={hasMissingBackend ? 'default' : 'outline'}
                 size="sm"
@@ -498,7 +535,7 @@ function PluginCard({
         )
       }
     >
-      <div className="pt-1 space-y-1">
+      <div className="space-y-1">
         <div className="text-2xs text-muted-foreground">
           Applies to:{' '}
           <span className="text-foreground/70">
@@ -517,10 +554,7 @@ function PluginCard({
       </div>
 
       {plugin.scope === 'ai-backends' && status?.backends && (
-        <div className="border-t pt-3 space-y-2">
-          <div className="text-xs font-medium text-foreground/80">
-            Backend status
-          </div>
+        <ExtensionDetail title="Backend status">
           <div className="grid gap-1.5">
             {status.backends.map(backend => (
               <div
@@ -537,14 +571,11 @@ function PluginCard({
               </div>
             ))}
           </div>
-        </div>
+        </ExtensionDetail>
       )}
 
       {plugin.usage.length > 0 && (
-        <div className="border-t pt-3 space-y-2">
-          <div className="text-xs font-medium text-foreground/80">
-            How to use
-          </div>
+        <ExtensionDetail title="How to use">
           <ul className="space-y-1.5">
             {plugin.usage.map(step => (
               <li
@@ -559,7 +590,7 @@ function PluginCard({
               </li>
             ))}
           </ul>
-        </div>
+        </ExtensionDetail>
       )}
     </ExtensionRow>
   )
@@ -610,47 +641,32 @@ const PLUGIN_SECTIONS: {
 ]
 
 export const OpinionatedPane: React.FC = () => {
-  const [installedIds, setInstalledIds] = useState<Record<string, boolean>>({})
-  const handleInstalledChange = useCallback(
-    (pluginId: string, installed: boolean) =>
-      setInstalledIds(prev =>
-        prev[pluginId] === installed ? prev : { ...prev, [pluginId]: installed }
-      ),
-    []
-  )
-
-  // Installed plugins first; Array.sort is stable, so PLUGINS order is kept otherwise.
+  // Fixed order by name, so install state never moves a card.
   const sections = PLUGIN_SECTIONS.map(section => ({
     ...section,
     plugins: PLUGINS.filter(plugin => plugin.scope === section.scope).sort(
-      (a, b) => Number(!!installedIds[b.id]) - Number(!!installedIds[a.id])
+      (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
     ),
   })).filter(section => section.plugins.length > 0)
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <SettingsSection
         title="Recommended Plugins"
         description="Curated tools that enhance your development workflow across Jean AI backends."
         anchorId="pref-opinionated-section-recommended-plugins"
       >
-        <div className="space-y-4">
-          {sections.map(section => (
-            <ExtensionGroup
-              key={section.scope}
-              id={`opinionated-plugins-${section.scope}`}
-              title={section.title}
-            >
-              {section.plugins.map(plugin => (
-                <PluginCard
-                  key={plugin.id}
-                  plugin={plugin}
-                  onInstalledChange={handleInstalledChange}
-                />
-              ))}
-            </ExtensionGroup>
-          ))}
-        </div>
+        {sections.map(section => (
+          <ExtensionGroup
+            key={section.scope}
+            id={`opinionated-plugins-${section.scope}`}
+            title={section.title}
+          >
+            {section.plugins.map(plugin => (
+              <PluginCard key={plugin.id} plugin={plugin} />
+            ))}
+          </ExtensionGroup>
+        ))}
       </SettingsSection>
     </div>
   )

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { act, render, screen, waitFor, within } from '@/test/test-utils'
+import { render, screen, waitFor, within } from '@/test/test-utils'
 import { useUIStore } from '@/store/ui-store'
 import type * as KeybindingsPaneModule from './panes/KeybindingsPane'
 import type * as MagicPromptsPaneModule from './panes/MagicPromptsPane'
@@ -49,6 +49,14 @@ vi.mock('./panes/AntigravityPane', () => ({
   AntigravityPane: () => <div>Antigravity pane</div>,
 }))
 
+vi.mock('./panes/KiroPane', () => ({
+  KiroPane: () => <div>Kiro pane</div>,
+}))
+
+vi.mock('./panes/CopilotPane', () => ({
+  CopilotPane: () => <div>Copilot pane</div>,
+}))
+
 vi.mock('./panes/BackendProviders', () => ({
   ClaudeProvidersSection: () => <div>Claude providers</div>,
   CodexProvidersSection: () => <div>Codex providers</div>,
@@ -60,6 +68,7 @@ vi.mock('@/hooks/useInstalledBackends', () => ({
     installedBackends: ['codex', 'muse'],
     isLoading: false,
   }),
+  useDisabledBackends: () => new Set(),
 }))
 
 vi.mock('./panes/AppearancePane', () => ({
@@ -102,13 +111,6 @@ vi.mock('./panes/WebAccessPane', () => ({
   WebAccessPane: () => <div>Web access pane</div>,
 }))
 
-vi.mock('./panes/MarksPane', async () => {
-  const { useSettingsTargetServerId } = await import('@/lib/settings-target')
-  return {
-    MarksPane: () => <div>Marks pane for {useSettingsTargetServerId()}</div>,
-  }
-})
-
 describe('PreferencesDialog', () => {
   beforeEach(() => {
     HTMLElement.prototype.hasPointerCapture = vi.fn(() => false)
@@ -128,7 +130,6 @@ describe('PreferencesDialog', () => {
     useUIStore.setState({
       preferencesOpen: true,
       preferencesPane: null,
-      preferencesTargetServerId: null,
     })
   })
 
@@ -235,36 +236,15 @@ describe('PreferencesDialog', () => {
 
     render(<PreferencesDialog />)
 
-    const selector = screen.getByRole('combobox', { name: 'Settings server' })
+    const [selector] = screen.getAllByRole('combobox', {
+      name: 'Settings server',
+    })
+    if (!selector) throw new Error('no settings server selector')
     expect(selector).toHaveTextContent('Local')
     await user.click(selector)
     await user.click(screen.getByRole('option', { name: 'Dev Server' }))
 
     expect(selector).toHaveTextContent('Dev Server')
-  })
-
-  it('opens Marks for the server given to openPreferencesPane', () => {
-    settingsServerMocks.native = true
-    settingsServerMocks.connections = [
-      {
-        id: 'dev-server',
-        name: 'Dev Server',
-        url: 'http://dev.test',
-        token: 'token',
-      },
-    ]
-    useUIStore.setState({ preferencesOpen: false })
-    render(<PreferencesDialog />)
-
-    act(() => {
-      useUIStore.getState().openPreferencesPane('marks', 'dev-server')
-    })
-
-    expect(screen.getByText('Marks pane for dev-server')).toBeInTheDocument()
-    expect(
-      screen.getByRole('combobox', { name: 'Settings server' })
-    ).toHaveTextContent('Dev Server')
-    expect(useUIStore.getState().preferencesTargetServerId).toBeNull()
   })
 
   it('still closes from the desktop header close button while search is open', async () => {
@@ -285,7 +265,8 @@ describe('PreferencesDialog', () => {
       within(desktopHeaderActions).getByPlaceholderText('Search settings...')
     await user.type(desktopSearchInput, 'provider')
 
-    const headerActions = dialog.querySelector<HTMLElement>('header .ml-auto')
+    const headerActions =
+      dialog.querySelector<HTMLElement>('header div.ml-auto')
     if (!headerActions) {
       throw new Error('Expected header actions to be rendered')
     }
@@ -314,7 +295,6 @@ describe('PreferencesDialog', () => {
         .map(button => button.textContent?.trim())
     ).toEqual([
       'General',
-      'Marks',
       'Appearance',
       'Keybindings',
       'Backends',
@@ -372,9 +352,9 @@ describe('PreferencesDialog', () => {
       'data-active',
       'true'
     )
-    const breadcrumb = screen.getByRole('navigation', { name: 'breadcrumb' })
-    expect(breadcrumb).toHaveTextContent('SettingsBackends')
-    expect(within(breadcrumb).queryByRole('button')).toBeNull()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Backends' })
+    ).toBeInTheDocument()
   })
 
   it('shows Web Access but hides Keybindings in the mobile pane selector', async () => {
@@ -427,6 +407,9 @@ describe('PreferencesDialog', () => {
       render(<PreferencesDialog />)
 
       const dialog = screen.getByRole('dialog')
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Search settings' })
+      )
       const mobileSearchInput = dialog.querySelector<HTMLInputElement>(
         'div.md\\:hidden input[placeholder="Search settings..."]'
       )

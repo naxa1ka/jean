@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsRestoring, useQueryClient } from '@tanstack/react-query'
 import {
   connectTransport,
   ingestBootstrapEvents,
@@ -12,8 +12,9 @@ import {
   setAppDataDir,
   hasPreloadedData,
   listen,
-  onEstablishedWsDisconnect,
-  waitUntilBackendReachable,
+  listenLocal,
+  isTransportConnected,
+  onWsRecovery,
   usesWebSocketBackend,
   signInToWebAccess,
   type InitialData,
@@ -23,19 +24,26 @@ import {
   isNativeApp,
   setNativeOpenAllowed,
   setWebAccessServerName,
+  isDesktopWindow,
 } from '@/lib/environment'
+import { hasLocalMachine, isJeanMobileShell } from '@/lib/mobile-shell'
+import { MobilePairing } from '@/components/remote/MobilePairing'
 import { useNativeWindowCloseGuard } from '@/hooks/useNativeWindowCloseGuard'
 import { QuitConfirmationDialog } from '@/components/layout/QuitConfirmationDialog'
-import { setServerPlatform } from '@/lib/platform'
-import { projectsQueryKeys } from '@/services/projects'
+import { openExternal, setServerPlatform } from '@/lib/platform'
+import { nativeInvoke, nativeListen } from '@/lib/native-bridge'
+import { projectsQueryKeys, seedProjectWorktrees } from '@/services/projects'
 import { chatQueryKeys } from '@/services/chat'
 import {
   refreshRunStates,
   refreshRunStatesOnFocus,
 } from '@/services/run-states'
+import {
+  refreshQueuedMessages,
+  resyncAfterReconnect,
+} from '@/services/reconnect-resync'
 import { serverConnectionManager } from '@/lib/server-connections'
 import { invalidateMcpServers } from '@/services/mcp'
-import { mergeWorktreesPreservingOptimistic } from '@/lib/worktree-list-cache'
 import type { Session, WorktreeSessions } from '@/types/chat'
 import type { Worktree } from '@/types/projects'
 import { initializeCommandSystem } from './lib/commands'
@@ -70,6 +78,8 @@ import { useKimiCliStatus, useKimiCliAuth } from './services/kimi-cli'
 import { useUIStore } from './store/ui-store'
 import {
   resolveInstallPendingAction,
+  normalizeReleaseNotes,
+  JEAN_DOWNLOAD_URL,
   shouldOfferUpdateCheck,
 } from './lib/app-update'
 import type { AppPreferences } from './types/preferences'
@@ -83,12 +93,12 @@ import { useExternalDisplayZoomTip } from './hooks/use-external-display-zoom-tip
 import { useImmediateSessionStateSave } from './hooks/useImmediateSessionStateSave'
 import { useCliVersionCheck } from './hooks/useCliVersionCheck'
 import { useAgentBrowserUpdateCheck } from './hooks/useAgentBrowserUpdateCheck'
+import { useSkillPackUpdateCheck } from './hooks/useSkillPackUpdateCheck'
 import { useServerUpdateCheck } from './hooks/useServerUpdateCheck'
 import { useCodexCodeModeHostRepair } from './hooks/useCodexCodeModeHostRepair'
 import { useServerQuerySync } from './hooks/useServerQuerySync'
 import { useBackgroundInvestigation } from './hooks/useBackgroundInvestigation'
 import { useMagicPromptAutoDefaults } from './hooks/useMagicPromptAutoDefaults'
-import { useMarksClientMerge } from './hooks/useMarksClientMerge'
 import useStreamingEvents from './components/chat/hooks/useStreamingEvents'
 import { hydrateRunningSnapshot } from './lib/hydrate-running-snapshot'
 import { preloadAllSounds } from './lib/sounds'
@@ -105,6 +115,7 @@ import {
   collectWorktreePaths,
 } from './lib/initial-data-cache'
 import { useExternalLinkInterceptor } from './hooks/useExternalLinkInterceptor'
+import { usePushRegistration } from './hooks/usePushRegistration'
 import { WebAccessAuthScreen } from './components/web/WebAccessAuthScreen'
 import { peekWebReloadState, saveWebReloadState } from './lib/web-reload-state'
 import {
@@ -117,8 +128,31 @@ import { RemoteConnectionRecovery } from './components/remote/RemoteConnectionRe
 import { getStartupOnboardingAction } from './lib/startup-onboarding'
 import { dismissTransientUi } from './lib/dismiss-transient-ui'
 import { JeanLoadingScreen } from './components/shared/JeanLoadingScreen'
+import { useProjectCanvasPreload } from '@/services/project-preload'
+import { ReconnectingPill } from './components/layout/ReconnectingPill'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { releaseBootLoader } from './lib/app-loader'
+import {
+  clearPersistedQueryCache,
+  refreshRestoredQueries,
+} from './lib/query-persistence'
 import { NetworkOfflineScreen } from './components/shared/NetworkOfflineScreen'
 import { relaunchAfterUIStateSave } from './lib/ui-state-relaunch'
+
+/** A newer Jean found by the Go `updater_check` command. */
+interface AppUpdate {
+  version: string
+  notes: string
+  date: string
+  /** The app cannot update itself (deb/rpm install): open the download page. */
+  manual: boolean
+}
+
+/** Payload of the `updater:progress` event while `updater_install` runs. */
+interface UpdaterProgress {
+  downloaded: number
+  total: number
+}
 
 interface AutoFixStoppedEvent {
   projectId: string
@@ -156,13 +190,37 @@ function WsAuthErrorOverlay() {
 function App() {
   useServerQuerySync()
   const webBackend = usesWebSocketBackend()
+  const isMobile = useIsMobile()
   const wsAuthError = useWsAuthError()
   // Track preloading state for web view
   const [isPreloading, setIsPreloading] = useState(webBackend)
   const [platformVersion, setPlatformVersion] = useState(0)
   const [webReconnecting, setWebReconnecting] = useState(false)
   const queryClient = useQueryClient()
+  // True until the query cache saved by the last run is restored.
+  const isRestoring = useIsRestoring()
+  useProjectCanvasPreload()
   const hasStartedTransportRef = useRef(false)
+  const restoredQueriesRefreshedRef = useRef(false)
+
+  // Refresh what the saved cache restored once the startup data is in. Web
+  // Access waits for /api/init, whose seeded queries need no refetch.
+  useEffect(() => {
+    if (isRestoring || isPreloading || restoredQueriesRefreshedRef.current) {
+      return
+    }
+    restoredQueriesRefreshedRef.current = true
+    refreshRestoredQueries(queryClient)
+  }, [isRestoring, isPreloading, queryClient])
+
+  // A refused or missing token means this browser may no longer see the
+  // server's data: drop the saved copy.
+  useEffect(() => {
+    if (webBackend && wsAuthError) void clearPersistedQueryCache()
+  }, [webBackend, wsAuthError])
+
+  // Loading screens of the first render hold the loader by now.
+  useEffect(() => releaseBootLoader(), [])
 
   useEffect(() => {
     let stopped = false
@@ -209,9 +267,9 @@ function App() {
   // Linux: route OS file drops (intercepted in Rust) to a terminal or the chat.
   useLinuxFileDrop()
 
-  // Holds the update object so the title bar indicator can trigger install later
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const pendingUpdateRef = useRef<any>(null)
+  // Holds the update found by `updater_check` so the title bar indicator can
+  // trigger install later
+  const pendingUpdateRef = useRef<AppUpdate | null>(null)
 
   useEffect(() => {
     invoke<'mac' | 'windows' | 'linux'>('get_server_platform')
@@ -240,17 +298,21 @@ function App() {
   }, [])
 
   const relaunchApp = useCallback(async () => {
-    const { relaunch } = await import('@tauri-apps/plugin-process')
-    await relaunchAfterUIStateSave(relaunch)
+    await relaunchAfterUIStateSave(() =>
+      nativeInvoke<undefined>('app_relaunch')
+    )
   }, [])
 
   const installAppUpdate = useCallback(
-    async (update: {
-      version: string
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      downloadAndInstall: (cb: (event: any) => void) => Promise<void>
-    }) => {
+    async (update: AppUpdate, { relaunch = false } = {}) => {
       const ui = useUIStore.getState()
+
+      if (update.manual) {
+        ui.setUpdateModalVersion(null)
+        ui.setPendingUpdateVersion(update.version)
+        await openExternal(JEAN_DOWNLOAD_URL)
+        return
+      }
 
       // Already installed this session — only relaunch is needed (#507).
       if (ui.updateReadyVersion) {
@@ -261,8 +323,6 @@ function App() {
         return
       }
 
-      let totalBytes = 0
-      let downloadedBytes = 0
       const toastId = toast.loading(
         `Downloading update ${update.version} (Local)...`
       )
@@ -275,27 +335,25 @@ function App() {
       ui.setUpdateModalVersion(null)
 
       try {
-        await update.downloadAndInstall(event => {
-          switch (event.event) {
-            case 'Started':
-              totalBytes = event.data.contentLength ?? 0
-              logger.info(`Downloading ${totalBytes} bytes`)
-              break
-            case 'Progress':
-              downloadedBytes += event.data.chunkLength
-              if (totalBytes > 0) {
-                const percent = Math.round((downloadedBytes / totalBytes) * 100)
-                toast.loading(`Downloading update (Local)... ${percent}%`, {
-                  id: toastId,
-                })
-              }
-              break
-            case 'Finished':
-              logger.info('Download complete, installing...')
+        const unlistenProgress = await nativeListen<UpdaterProgress>(
+          'updater:progress',
+          ({ payload: { downloaded, total } }) => {
+            if (total <= 0) return
+            if (downloaded >= total) {
               toast.loading('Installing update (Local)...', { id: toastId })
-              break
+              return
+            }
+            const percent = Math.round((downloaded / total) * 100)
+            toast.loading(`Downloading update (Local)... ${percent}%`, {
+              id: toastId,
+            })
           }
-        })
+        )
+        try {
+          await nativeInvoke('updater_install')
+        } finally {
+          unlistenProgress()
+        }
 
         // Jean-managed Codex 0.147+ needs a sibling code-mode host. Older Jean
         // versions did not install it, so repair only that missing helper after
@@ -316,6 +374,16 @@ function App() {
         store.setUpdateReadyVersion(update.version)
         store.setUpdateModalVersion(null)
         store.setPendingUpdateVersion(null)
+
+        // Requested from another device: nobody may be at this desktop to
+        // click Restart, so finish the update now.
+        if (relaunch) {
+          toast.success(`Update ${update.version} installed. Restarting...`, {
+            id: toastId,
+          })
+          await relaunchApp()
+          return
+        }
 
         toast.success(`Update ${update.version} installed (Local)!`, {
           id: toastId,
@@ -350,16 +418,18 @@ function App() {
     [relaunchApp]
   )
 
-  /** Native shell: run Tauri updater when a web client requests desktop install. */
+  /**
+   * Native shell: run the desktop updater, then restart, when another client
+   * (Web Access or the phone app) requests the install.
+   */
   const runNativeDesktopUpdateInstall = useCallback(async () => {
     if (!isNativeApp()) return
     try {
       if (pendingUpdateRef.current) {
-        await installAppUpdate(pendingUpdateRef.current)
+        await installAppUpdate(pendingUpdateRef.current, { relaunch: true })
         return
       }
-      const { check } = await import('@tauri-apps/plugin-updater')
-      const update = await check()
+      const update = await nativeInvoke<AppUpdate | null>('updater_check')
       if (!update) {
         toast.success('You are running the latest version')
         useUIStore.getState().setPendingUpdateVersion(null)
@@ -367,7 +437,7 @@ function App() {
         return
       }
       pendingUpdateRef.current = update
-      await installAppUpdate(update)
+      await installAppUpdate(update, { relaunch: true })
     } catch (error) {
       logger.error('Host-requested desktop update failed', { error })
       toast.error(`Update failed: ${String(error)}`, { duration: 8000 })
@@ -399,19 +469,20 @@ function App() {
       if (data.projects) {
         queryClient.setQueryData(projectsQueryKeys.list(), data.projects)
       }
-      // Seed worktrees for each project (preserve in-flight pending/deleting)
+      // Seed worktrees for each project (preserve in-flight pending/deleting).
+      // The payload holds what bootstrap_project returns for the selected
+      // project (its sessions and run states are seeded below), so seed the
+      // canvas bootstrap query too instead of fetching it again.
       if (data.worktreesByProject) {
         for (const [projectId, worktrees] of Object.entries(
           data.worktreesByProject
         )) {
-          const previous = queryClient.getQueryData<Worktree[]>(
-            projectsQueryKeys.worktrees(projectId)
-          )
           queryClient.setQueryData(
-            projectsQueryKeys.worktrees(projectId),
-            mergeWorktreesPreservingOptimistic(
-              worktrees as Worktree[],
-              previous
+            projectsQueryKeys.bootstrap(projectId),
+            seedProjectWorktrees(
+              queryClient,
+              projectId,
+              worktrees as Worktree[]
             )
           )
         }
@@ -849,6 +920,9 @@ function App() {
   // Ask before updating the required Agent Browser integration.
   useAgentBrowserUpdateCheck()
 
+  // Offer pstack and Caveman updates; the user starts each update.
+  useSkillPackUpdateCheck()
+
   // Headless jean-server binary updates (Web Access only)
   useServerUpdateCheck()
 
@@ -862,32 +936,45 @@ function App() {
   // Auto-continue armed sessions once their usage limit resets.
   useAutoResume()
 
+  // Phone app: register for push notifications with every online machine.
+  usePushRegistration()
+
   // Browser mode: WebSocket starts in parallel with HTTP preload (see above).
   // Bootstrap replay events are ingested into the transport buffer before live
   // listeners attach; WS buffers events until React listeners register.
   // Native remote clients keep the shell and show RemoteConnectionRecovery —
   // dismiss open overlays so they cannot trap pointer events (issue #623).
-  // Pure web-access reloads so in-memory UI state is rebuilt cleanly.
+  // Pure web-access keeps the page: the transport reopens the socket and the
+  // overlay stays up until the page has caught up with the server.
   useEffect(() => {
     if (!webBackend) return
 
-    return onEstablishedWsDisconnect(() => {
-      if (isNativeApp()) {
-        dismissTransientUi()
-        return
-      }
-      // Reloading while the network switches (Wi-Fi to cellular) lands on
-      // the browser's offline page with no way back. Reload only once the
-      // server answers again.
-      logger.info('WebSocket disconnected, waiting for server before reload')
-      setWebReconnecting(true)
-      void waitUntilBackendReachable().then(() => {
-        logger.info('WebSocket disconnected, reloading web app')
+    return onWsRecovery({
+      disconnected: () => {
+        if (isNativeApp()) {
+          dismissTransientUi()
+          return
+        }
+        logger.info('WebSocket disconnected, reconnecting')
+        setWebReconnecting(true)
+      },
+      reconnected: async () => {
+        logger.info('WebSocket reconnected, resyncing')
+        try {
+          await resyncAfterReconnect(queryClient)
+        } finally {
+          // A drop during the resync keeps the overlay for the next attempt.
+          if (isTransportConnected()) setWebReconnecting(false)
+        }
+      },
+      // A restarted or updated server cannot be resynced in this page.
+      reloadRequired: () => {
+        logger.info('Server changed while disconnected, reloading web app')
         captureWebReloadState()
         window.location.reload()
-      })
+      },
     })
-  }, [captureWebReloadState, webBackend])
+  }, [captureWebReloadState, queryClient, webBackend])
 
   // Headless background investigation - starts investigations on background
   // worktrees (CMD+Click) without opening the session modal
@@ -896,56 +983,74 @@ function App() {
   // One-time: detect installed backends and set magic prompt defaults accordingly
   useMagicPromptAutoDefaults()
 
-  // One-time: merge this client's local labels and pins into each server's mark list
-  useMarksClientMerge()
-
-  // A fresh page bootstrap is faster and more reliable than repairing stale
-  // in-memory state. The backend keeps long-running jobs and
-  // terminals alive, so reloading behaves like reopening Jean without losing
-  // backend work.
   const wsConnected = useWsConnectionStatus()
   const wsCheckingConnection = useWsConnectionChecking()
+  const connectedOnceRef = useRef(false)
   useEffect(() => {
     if (!webBackend || !wsConnected) return
+    const firstConnect = !connectedOnceRef.current
+    connectedOnceRef.current = true
+    // Web access resyncs a reconnect in the recovery handler above.
+    if (!isNativeApp() && !firstConnect) return
 
     // First connect: invalidate non-preloaded queries. If the HTTP preload
     // failed, invalidate everything so it fetches over the open WebSocket.
-    if (hasPreloadedData()) {
+    // Native reconnect: the preload is old and `cache:invalidate` events sent
+    // during the gap were lost, so preferences and projects refetch too.
+    // `cancelRefetch: false`: a query whose request waited for this socket is
+    // already loading and is not sent twice.
+    if (firstConnect && hasPreloadedData()) {
       logger.info('WebSocket connected, invalidating dynamic queries')
-      queryClient.invalidateQueries({
-        predicate: query => {
-          const key = query.queryKey[0]
-          return (
-            key !== 'projects' &&
-            key !== 'preferences' &&
-            key !== 'ui-state' &&
-            key !== 'chat'
-          )
+      queryClient.invalidateQueries(
+        {
+          predicate: query => {
+            const key = query.queryKey[0]
+            return (
+              key !== 'projects' &&
+              key !== 'preferences' &&
+              key !== 'ui-state' &&
+              key !== 'chat'
+            )
+          },
         },
-      })
+        { cancelRefetch: false }
+      )
+    } else if (!firstConnect) {
+      logger.info('WebSocket reconnected, invalidating server queries')
+      // 'ui-state' is owned by this client; 'chat' is refreshed below.
+      queryClient.invalidateQueries(
+        {
+          predicate: query => {
+            const key = query.queryKey[0]
+            return key !== 'ui-state' && key !== 'chat'
+          },
+        },
+        { cancelRefetch: false }
+      )
     } else {
       logger.warn(
         'WebSocket connected without preloaded data, invalidating all queries'
       )
-      queryClient.invalidateQueries()
+      queryClient.invalidateQueries(undefined, { cancelRefetch: false })
     }
 
     // Native desktop keeps its shell across remote socket drops, so a run
     // that finished during the gap would stay "sending" (no reload resync).
+    // Queued prompts that ran during the gap would stay listed too.
     if (isNativeApp()) {
       void refreshRunStates(queryClient, { invalidateSessions: true })
+      if (!firstConnect) void refreshQueuedMessages()
     }
   }, [wsConnected, queryClient, webBackend])
 
   // Same resync for every enabled remote server in native multi-server mode.
   useEffect(
     () =>
-      serverConnectionManager.onRemoteReconnect(serverId => {
-        void refreshRunStates(queryClient, {
-          serverId,
-          invalidateSessions: true,
-        })
-      }),
+      // The adapter holds this server's live events until the resync settles,
+      // and the server shows as `syncing` meanwhile.
+      serverConnectionManager.onRemoteReconnect(serverId =>
+        resyncAfterReconnect(queryClient, serverId)
+      ),
     [queryClient]
   )
 
@@ -955,6 +1060,7 @@ function App() {
     let unlisten: (() => void) | undefined
     void listen('ws:resync', () => {
       void refreshRunStates(queryClient, { invalidateSessions: true })
+      void refreshQueuedMessages()
     }).then(fn => {
       unlisten = fn
     })
@@ -978,7 +1084,7 @@ function App() {
 
   // Add native-app class to body for desktop-only CSS (cursor, user-select, etc.)
   useEffect(() => {
-    if (isNativeApp()) {
+    if (isDesktopWindow()) {
       document.body.classList.add('native-app')
     }
   }, [])
@@ -1007,7 +1113,8 @@ function App() {
 
   const [cliCheckReady, setCliCheckReady] = useState(false)
   useEffect(() => {
-    if (!isNativeApp()) return
+    // The phone app has no local machine whose CLIs could be checked.
+    if (!isNativeApp() || !hasLocalMachine()) return
     return scheduleIdleWork(() => setCliCheckReady(true), 2000)
   }, [])
 
@@ -1240,7 +1347,7 @@ function App() {
 
   // Kill all terminals on page refresh/close (backup for Rust-side cleanup)
   useEffect(() => {
-    if (!isNativeApp() || webBackend) return
+    if (!isNativeApp() || webBackend || !hasLocalMachine()) return
 
     const handleBeforeUnload = () => {
       if (isConnectionSwitchPending()) return
@@ -1280,7 +1387,8 @@ function App() {
     // Auto-updater logic - check for updates 5 seconds after app loads
     // (native shell only; web clients use useServerUpdateCheck → host check)
     const checkForUpdates = async () => {
-      if (!isNativeApp()) return
+      // Phone apps update through their store.
+      if (!isNativeApp() || !hasLocalMachine()) return
       const ui = useUIStore.getState()
       // Don't re-offer while deferred, downloading, or already installed (#507)
       if (
@@ -1294,9 +1402,7 @@ function App() {
       }
 
       try {
-        const { check } = await import('@tauri-apps/plugin-updater')
-
-        const update = await check()
+        const update = await nativeInvoke<AppUpdate | null>('updater_check')
         if (update) {
           // Re-check guards after the async network call — install may have started
           const after = useUIStore.getState()
@@ -1307,17 +1413,18 @@ function App() {
               isUpdateInstalling: after.isUpdateInstalling,
             })
           ) {
-            try {
-              await update.close?.()
-            } catch {
-              // Resource may already be released
-            }
             return
           }
 
           logger.info(`Update available: ${update.version}`)
           pendingUpdateRef.current = update
-          useUIStore.getState().setUpdateModalVersion(update.version)
+          useUIStore
+            .getState()
+            .setUpdateModalVersion(
+              update.version,
+              normalizeReleaseNotes(update.notes),
+              update.manual
+            )
         }
       } catch (checkError) {
         logger.error(`Update check failed: ${String(checkError)}`)
@@ -1360,7 +1467,7 @@ function App() {
 
     // Listen for update object from manual "Check for Updates" menu
     const handleUpdateAvailable = (e: Event) => {
-      pendingUpdateRef.current = (e as CustomEvent).detail
+      pendingUpdateRef.current = (e as CustomEvent<AppUpdate>).detail
     }
     window.addEventListener('update-available', handleUpdateAvailable)
 
@@ -1381,7 +1488,12 @@ function App() {
         webAccessSoundsEnabled: prefs?.web_access_sounds_enabled ?? true,
       })
 
-      if (isNativeApp() && !webBackend && !isConnectionSwitchPending()) {
+      if (
+        isNativeApp() &&
+        !webBackend &&
+        hasLocalMachine() &&
+        !isConnectionSwitchPending()
+      ) {
         // Kill any orphaned terminals from previous native app session/reload.
         // Web access clients must not kill server-owned terminals when their
         // browser tab reloads, sleeps, or is discarded.
@@ -1398,151 +1510,160 @@ function App() {
           })
       }
 
-      // Clean up old recovery files on startup.
-      cleanupOldFiles().catch(error => {
-        logger.warn('Failed to cleanup old recovery files', { error })
-      })
+      // Recovery files and detached runs belong to a local machine.
+      if (hasLocalMachine()) {
+        // Clean up old recovery files on startup.
+        cleanupOldFiles().catch(error => {
+          logger.warn('Failed to cleanup old recovery files', { error })
+        })
 
-      // Check for and resume any detached sessions that are still running.
-      invoke<ResumableSession[]>('check_resumable_sessions')
-        .then(async resumable => {
-          if (!hasPreloadedData()) {
-            queryClient.invalidateQueries({ queryKey: chatQueryKeys.all })
-          }
+        // Check for and resume any detached sessions that are still running.
+        invoke<ResumableSession[]>('check_resumable_sessions')
+          .then(async resumable => {
+            if (!hasPreloadedData()) {
+              queryClient.invalidateQueries({ queryKey: chatQueryKeys.all })
+            }
 
-          if (resumable.length === 0) return
+            if (resumable.length === 0) return
 
-          logger.info('Found resumable sessions', { count: resumable.length })
+            logger.info('Found resumable sessions', { count: resumable.length })
 
-          for (const session of resumable) {
-            logger.info('Resuming session', {
-              session_id: session.session_id,
-              worktree_id: session.worktree_id,
-            })
-            const store = useChatStore.getState()
-            store.addSendingSession(
-              session.session_id,
-              session.started_at * 1000,
-              false
-            )
+            for (const session of resumable) {
+              logger.info('Resuming session', {
+                session_id: session.session_id,
+                worktree_id: session.worktree_id,
+              })
+              const store = useChatStore.getState()
+              store.addSendingSession(
+                session.session_id,
+                session.started_at * 1000,
+                false
+              )
 
-            let sessionSnapshot = queryClient.getQueryData<Session>(
-              chatQueryKeys.session(session.session_id)
-            )
-            let worktreePath = store.getWorktreePath(session.worktree_id)
-            if (!worktreePath) {
-              try {
-                const worktree = await invoke<{ path: string }>(
-                  'get_worktree',
-                  {
+              let sessionSnapshot = queryClient.getQueryData<Session>(
+                chatQueryKeys.session(session.session_id)
+              )
+              let worktreePath = store.getWorktreePath(session.worktree_id)
+              if (!worktreePath) {
+                try {
+                  const worktree = await invoke<{ path: string }>(
+                    'get_worktree',
+                    {
+                      worktreeId: session.worktree_id,
+                    }
+                  )
+                  if (worktree.path) {
+                    worktreePath = worktree.path
+                    store.registerWorktreePath(
+                      session.worktree_id,
+                      worktree.path
+                    )
+                  }
+                } catch (error) {
+                  logger.warn(
+                    'Failed to resolve worktree path for resumable run',
+                    {
+                      session_id: session.session_id,
+                      worktree_id: session.worktree_id,
+                      error,
+                    }
+                  )
+                }
+              }
+              if (worktreePath) {
+                try {
+                  sessionSnapshot = await invoke<Session>('get_session', {
+                    sessionId: session.session_id,
                     worktreeId: session.worktree_id,
-                  }
-                )
-                if (worktree.path) {
-                  worktreePath = worktree.path
-                  store.registerWorktreePath(session.worktree_id, worktree.path)
-                }
-              } catch (error) {
-                logger.warn(
-                  'Failed to resolve worktree path for resumable run',
-                  {
-                    session_id: session.session_id,
-                    worktree_id: session.worktree_id,
-                    error,
-                  }
-                )
-              }
-            }
-            if (worktreePath) {
-              try {
-                sessionSnapshot = await invoke<Session>('get_session', {
-                  sessionId: session.session_id,
-                  worktreeId: session.worktree_id,
-                  worktreePath,
-                })
-                queryClient.setQueryData(
-                  chatQueryKeys.session(session.session_id),
-                  sessionSnapshot
-                )
-              } catch (error) {
-                logger.warn(
-                  'Failed to load session snapshot for resumable run',
-                  {
-                    session_id: session.session_id,
-                    error,
-                  }
-                )
-              }
-            }
-
-            const lastMsg = sessionSnapshot?.messages.at(-1)
-            if (
-              lastMsg?.role === 'assistant' &&
-              lastMsg.id.startsWith('running-')
-            ) {
-              let snapshotContent = lastMsg.content
-              if (!snapshotContent && lastMsg.content_blocks?.length) {
-                const textParts: string[] = []
-                for (const block of lastMsg.content_blocks) {
-                  if (block.type === 'text') {
-                    textParts.push(block.text)
-                  }
-                }
-                snapshotContent = textParts.join('')
-              }
-
-              if (snapshotContent) {
-                const existingContent =
-                  store.streamingContents[session.session_id] ?? ''
-                if (!existingContent.startsWith(snapshotContent)) {
-                  store.setStreamingContent(
-                    session.session_id,
-                    snapshotContent + existingContent
+                    worktreePath,
+                    previewToolOutputs: true,
+                  })
+                  queryClient.setQueryData(
+                    chatQueryKeys.session(session.session_id),
+                    sessionSnapshot
+                  )
+                } catch (error) {
+                  logger.warn(
+                    'Failed to load session snapshot for resumable run',
+                    {
+                      session_id: session.session_id,
+                      error,
+                    }
                   )
                 }
               }
 
-              // All backends need snapshot dedupe: Grok/Pi/Kimi re-emit tool
-              // updates and resume tails from the start of the run log. Without
-              // this, web reconnect while a turn is running doubles the stream.
-              hydrateRunningSnapshot(session.session_id, lastMsg, {
-                allowWhileSending: true,
-                dedupeReplayedOutput: true,
-              })
+              const lastMsg = sessionSnapshot?.messages.at(-1)
+              if (
+                lastMsg?.role === 'assistant' &&
+                lastMsg.id.startsWith('running-')
+              ) {
+                let snapshotContent = lastMsg.content
+                if (!snapshotContent && lastMsg.content_blocks?.length) {
+                  const textParts: string[] = []
+                  for (const block of lastMsg.content_blocks) {
+                    if (block.type === 'text') {
+                      textParts.push(block.text)
+                    }
+                  }
+                  snapshotContent = textParts.join('')
+                }
 
-              queryClient.setQueryData<Session>(
-                chatQueryKeys.session(session.session_id),
-                old =>
-                  old
-                    ? {
-                        ...old,
-                        messages: old.messages.filter(m => m.id !== lastMsg.id),
-                      }
-                    : old
-              )
-            }
+                if (snapshotContent) {
+                  const existingContent =
+                    store.streamingContents[session.session_id] ?? ''
+                  if (!existingContent.startsWith(snapshotContent)) {
+                    store.setStreamingContent(
+                      session.session_id,
+                      snapshotContent + existingContent
+                    )
+                  }
+                }
 
-            if (session.execution_mode) {
-              store.setExecutingMode(
-                session.session_id,
-                session.execution_mode as 'plan' | 'build' | 'yolo'
-              )
-            }
-            invoke('resume_session', {
-              sessionId: session.session_id,
-              worktreeId: session.worktree_id,
-            }).catch(error => {
-              logger.error('Failed to resume session', {
-                session_id: session.session_id,
-                error,
+                // All backends need snapshot dedupe: Grok/Pi/Kimi re-emit tool
+                // updates and resume tails from the start of the run log. Without
+                // this, web reconnect while a turn is running doubles the stream.
+                hydrateRunningSnapshot(session.session_id, lastMsg, {
+                  allowWhileSending: true,
+                  dedupeReplayedOutput: true,
+                })
+
+                queryClient.setQueryData<Session>(
+                  chatQueryKeys.session(session.session_id),
+                  old =>
+                    old
+                      ? {
+                          ...old,
+                          messages: old.messages.filter(
+                            m => m.id !== lastMsg.id
+                          ),
+                        }
+                      : old
+                )
+              }
+
+              if (session.execution_mode) {
+                store.setExecutingMode(
+                  session.session_id,
+                  session.execution_mode as 'plan' | 'build' | 'yolo'
+                )
+              }
+              invoke('resume_session', {
+                sessionId: session.session_id,
+                worktreeId: session.worktree_id,
+              }).catch(error => {
+                logger.error('Failed to resume session', {
+                  session_id: session.session_id,
+                  error,
+                })
+                useChatStore.getState().removeSendingSession(session.session_id)
               })
-              useChatStore.getState().removeSendingSession(session.session_id)
-            })
-          }
-        })
-        .catch(error => {
-          logger.error('Failed to check resumable sessions', { error })
-        })
+            }
+          })
+          .catch(error => {
+            logger.error('Failed to check resumable sessions', { error })
+          })
+      }
 
       clearConnectionSwitch()
     }, 2500)
@@ -1560,13 +1681,14 @@ function App() {
   }, [webBackend, queryClient])
 
   // Web clients request desktop install via apply_server_update → this event.
-  // Only the *host* native shell should run Tauri's updater (not a remote client
-  // that happens to receive the same event over the WebSocket).
+  // Only the *host* native shell should run the desktop updater. listenLocal:
+  // `listen` also receives this event from remote servers, and a desktop that
+  // has another Jean desktop as a remote would then update itself.
   useEffect(() => {
     if (!isNativeApp()) return
     let unlisten: (() => void) | undefined
-    listen<{ version?: string }>('host:install-desktop-update', () => {
-      if (!isLocalBackend()) return
+    listenLocal<{ version?: string }>('host:install-desktop-update', () => {
+      if (!isLocalBackend() || !hasLocalMachine()) return
       void runNativeDesktopUpdateInstall()
     }).then(fn => {
       unlisten = fn
@@ -1583,6 +1705,10 @@ function App() {
   // on WS when preload failed and we have nothing to show.
   const blockOnWs =
     webBackend && !wsConnected && !wsAuthError && !hasPreloadedData()
+  // A start with a saved cache renders the last known data at once; preload
+  // and the socket update it when they arrive. Only a first run waits.
+  const hasCachedProjects =
+    queryClient.getQueryData(projectsQueryKeys.list()) !== undefined
 
   // A browser session that has not authenticated yet has nothing to show
   // behind the sign-in prompt. Render it alone instead of booting the whole
@@ -1597,13 +1723,16 @@ function App() {
     )
   }
 
-  if (isPreloading || blockOnWs) {
+  const waitingForStartupData =
+    isRestoring || ((isPreloading || blockOnWs) && !hasCachedProjects)
+
+  if (waitingForStartupData) {
     return (
       <>
         <JeanLoadingScreen />
         {webBackend && <WsAuthErrorOverlay />}
         <NetworkOfflineScreen />
-        {isNativeApp() && <QuitConfirmationDialog />}
+        {isDesktopWindow() && <QuitConfirmationDialog />}
       </>
     )
   }
@@ -1612,19 +1741,21 @@ function App() {
     <ErrorBoundary>
       <ThemeProvider>
         <MainWindow />
-        {webBackend && webReconnecting ? (
-          <JeanLoadingScreen message="Reconnecting to Jean..." onTop />
-        ) : (
-          webBackend &&
-          wsCheckingConnection && (
-            <JeanLoadingScreen message="Checking connection to Jean..." onTop />
-          )
-        )}
+        {webBackend &&
+          (webReconnecting || wsCheckingConnection) &&
+          // A phone keeps the last data under a small sign; elsewhere the
+          // logo screen, as at startup, so a reconnect looks the same.
+          (isMobile || isJeanMobileShell() ? (
+            <ReconnectingPill />
+          ) : (
+            <JeanLoadingScreen logo onTop />
+          ))}
         {webBackend && <WsAuthErrorOverlay />}
         <NetworkOfflineScreen />
         {/* App-level dialog so quit confirmation wins over loading overlay
             even if MainWindow's copy is covered / not yet mounted. */}
-        {isNativeApp() && <QuitConfirmationDialog />}
+        {isDesktopWindow() && <QuitConfirmationDialog />}
+        {isJeanMobileShell() && <MobilePairing />}
       </ThemeProvider>
     </ErrorBoundary>
   )

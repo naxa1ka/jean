@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useIsMutating, useQueries } from '@tanstack/react-query'
+import { useQueries } from '@tanstack/react-query'
 import {
   draggable,
   dropTargetForElements,
@@ -10,58 +10,39 @@ import {
   attachClosestEdge,
   type Edge,
 } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge'
-import {
-  isBaseSession,
-  type Worktree,
-  type WorktreeGroup,
-} from '@/types/projects'
+import { isBaseSession, type Worktree } from '@/types/projects'
 import type { WorktreeSessions } from '@/types/chat'
 import { invoke } from '@/lib/transport'
 import { cn } from '@/lib/utils'
 import { useIsTouchDevice } from '@/hooks/use-touch-device'
 import { chatQueryKeys } from '@/services/chat'
-import {
-  isTauri,
-  useMoveWorktreeToGroup,
-  useReorderWorktreeGroups,
-  useReorderWorktrees,
-  WORKTREE_GROUP_MUTATION_KEY,
-} from '@/services/projects'
-import { groupWorktrees, worktreeGroupCollapseKey } from '@/lib/worktree-groups'
-import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
+import { isTauri, useReorderWorktrees } from '@/services/projects'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
-import { useMarkDefinitions } from '@/lib/marks'
-import type { MarkDefinition } from '@/types/preferences'
 import {
   compareWorktreesForCanvasSort,
   getWorktreeLastActivity,
 } from './worktree-sort-utils'
 import { WorktreeItem } from './WorktreeItem'
 import { WorktreeItemSkeleton } from './WorktreeItemSkeleton'
-import { WorktreeGroupHeader } from './WorktreeGroupHeader'
 import {
   DRAG_SCOPE_WORKTREE_LIST,
-  DRAG_TYPE_WORKTREE,
   isWorktreeDragData,
-  isWorktreeGroupDragData,
-  UNGROUPED_GROUP_ID,
 } from '@/lib/drag-and-drop/types'
+import { reorderWithClosestEdge } from '@/lib/drag-and-drop/reorder'
 import { announceDrag } from '@/lib/drag-and-drop/live-region'
 import { DropIndicator } from '@/components/drag-and-drop/DropIndicator'
 import {
   applyWorktreeDropSnapshot,
   emptyWorktreeDropSnapshot,
-  getSnapshotFromWorktreeListElement,
-  getWorktreeListDropSnapshot,
-  getWorktreeListElement,
+  getSnapshotFromWorktreeDropTarget,
+  getSnapshotFromWorktreeElement,
+  getWorktreeDropTargetForScope,
+  getWorktreeElementFromEventTarget,
+  getWorktreeElementFromPoint,
   type WorktreeDropSnapshot,
   type WorktreeReorderDragState,
 } from '@/lib/drag-and-drop/worktree-reorder-ux'
-import {
-  resolveWorktreeGroupDrop,
-  type WorktreeGroupDropSource,
-} from '@/lib/drag-and-drop/worktree-group-drop'
 
 interface SortableWorktreeProps {
   worktree: Worktree
@@ -71,9 +52,6 @@ interface SortableWorktreeProps {
   disabled: boolean
   isDragging: boolean
   closestEdge: Edge | null
-  markDefinitions: readonly MarkDefinition[]
-  /** Stable: whether the dragged item (pdnd source data) may drop on this row */
-  canDropOn: (sourceData: Record<string, unknown>, targetId: string) => boolean
 }
 
 const SortableWorktree = memo(function SortableWorktree({
@@ -84,8 +62,6 @@ const SortableWorktree = memo(function SortableWorktree({
   disabled,
   isDragging,
   closestEdge,
-  markDefinitions,
-  canDropOn,
 }: SortableWorktreeProps) {
   const elementRef = useRef<HTMLDivElement | null>(null)
 
@@ -103,12 +79,18 @@ const SortableWorktree = memo(function SortableWorktree({
       dropTargetForElements({
         element,
         canDrop: ({ source }) => {
-          return !disabled && canDropOn(source.data, worktree.id)
+          return (
+            !disabled &&
+            isWorktreeDragData(source.data) &&
+            source.data.projectId === projectId &&
+            source.data.scope === DRAG_SCOPE_WORKTREE_LIST &&
+            source.data.worktreeId !== worktree.id
+          )
         },
         getData: ({ input, element }) => {
           return attachClosestEdge(
             {
-              type: DRAG_TYPE_WORKTREE,
+              type: 'worktree-section',
               projectId,
               worktreeId: worktree.id,
               scope: DRAG_SCOPE_WORKTREE_LIST,
@@ -129,7 +111,7 @@ const SortableWorktree = memo(function SortableWorktree({
           element,
           canDrag: () => !disabled,
           getInitialData: () => ({
-            type: DRAG_TYPE_WORKTREE,
+            type: 'worktree-section',
             projectId,
             worktreeId: worktree.id,
             scope: DRAG_SCOPE_WORKTREE_LIST,
@@ -139,7 +121,7 @@ const SortableWorktree = memo(function SortableWorktree({
     }
 
     return combine(...cleanupFns)
-  }, [canDropOn, disabled, projectId, worktree.id, worktree.status])
+  }, [disabled, projectId, worktree.id, worktree.status])
 
   // Pending or deleting worktrees show skeleton
   if (worktree.status === 'pending' || worktree.status === 'deleting') {
@@ -159,7 +141,6 @@ const SortableWorktree = memo(function SortableWorktree({
         projectId={projectId}
         projectPath={projectPath}
         defaultBranch={defaultBranch}
-        markDefinitions={markDefinitions}
       />
     </div>
   )
@@ -181,28 +162,6 @@ interface WorktreeListProps {
   projectPath: string
   worktrees: Worktree[]
   defaultBranch: string
-  /** Server that owns the project (undefined = current transport) */
-  serverId?: string
-  groups?: readonly WorktreeGroup[]
-}
-
-const NO_GROUPS: readonly WorktreeGroup[] = []
-
-type DraggingKind = WorktreeGroupDropSource['kind']
-
-interface ListDragState extends WorktreeReorderDragState {
-  draggingKind: DraggingKind
-}
-
-const IDLE_DRAG_STATE: ListDragState = {
-  draggingId: null,
-  draggingKind: 'worktree',
-  targetId: null,
-  closestEdge: null,
-}
-
-function sameIds(a: readonly string[], b: readonly string[]) {
-  return a.length === b.length && a.every((id, index) => id === b[index])
 }
 
 export function WorktreeList({
@@ -210,22 +169,8 @@ export function WorktreeList({
   projectPath,
   worktrees,
   defaultBranch,
-  serverId,
-  groups = NO_GROUPS,
 }: WorktreeListProps) {
   const reorderWorktrees = useReorderWorktrees()
-  const moveWorktreeToGroup = useMoveWorktreeToGroup()
-  const reorderWorktreeGroups = useReorderWorktreeGroups()
-  const containerRef = useRef<HTMLDivElement | null>(null)
-  const groupsSupported = useWorktreeGroupsSupported(serverId)
-  const activeGroups = groupsSupported && groups.length > 0 ? groups : NO_GROUPS
-  const isGroupMutating =
-    useIsMutating({ mutationKey: WORKTREE_GROUP_MUTATION_KEY }) > 0
-  const collapsedGroupKeys = useProjectsStore(
-    state => state.collapsedWorktreeGroupKeys
-  )
-  // Read once per list (all worktrees of a project share one server).
-  const markDefinitions = useMarkDefinitions(worktrees[0]?.serverId)
   // draggable="true" makes mobile browsers lift the row on long-press, which
   // fights the context menu; touch has no reorder gesture anyway.
   const isTouchDevice = useIsTouchDevice()
@@ -291,12 +236,15 @@ export function WorktreeList({
       latestActivityByWorktreeId.set(worktree.id, worktree.created_at)
     }
     for (const worktree of readyWorktrees) {
-      const sessions = sessionsByWorktreeId.get(worktree.id)?.sessions ?? []
+      const sessionData = sessionsByWorktreeId.get(worktree.id)
       latestActivityByWorktreeId.set(
         worktree.id,
         getWorktreeLastActivity(
-          sessions,
-          worktree.created_at,
+          sessionData?.sessions ?? [],
+          Math.max(
+            worktree.created_at,
+            sessionData?.deleted_session_activity_at ?? 0
+          ),
           sendingSessionIds
         )
       )
@@ -337,308 +285,221 @@ export function WorktreeList({
     [sortedWorktrees]
   )
 
-  // Full ordered list of reorderable rows (collapsed groups included).
-  const fullOrderedIds = useMemo(
+  const draggableIds = useMemo(
     () =>
       sortedWorktrees.flatMap(worktree =>
-        isBaseSession(worktree) || canReorderWorktree(worktree)
-          ? [worktree.id]
-          : []
+        canReorderWorktree(worktree) ? [worktree.id] : []
       ),
     [canReorderWorktree, sortedWorktrees]
   )
 
-  const sourceFor = useCallback(
-    (kind: DraggingKind, id: string): WorktreeGroupDropSource =>
-      kind === 'group'
-        ? { kind, projectId, groupId: id }
-        : { kind, projectId, worktreeId: id },
-    [projectId]
-  )
-
-  const resolveDrop = useCallback(
-    (source: WorktreeGroupDropSource, snapshot: WorktreeDropSnapshot) => {
-      if (!snapshot.targetId) return null
-      return resolveWorktreeGroupDrop({
-        projectId,
-        fullOrderedIds,
-        worktreesById: worktreeById,
-        groups: activeGroups,
-        source,
-        target:
-          snapshot.kind === 'header'
-            ? {
-                kind: 'header',
-                projectId,
-                groupId: snapshot.groupId ?? snapshot.targetId,
-                edge: snapshot.closestEdge,
-              }
-            : {
-                kind: 'row',
-                projectId,
-                worktreeId: snapshot.targetId,
-                edge: snapshot.closestEdge,
-              },
-      })
-    },
-    [activeGroups, fullOrderedIds, projectId, worktreeById]
-  )
-  const resolveDropRef = useRef(resolveDrop)
-  useEffect(() => {
-    resolveDropRef.current = resolveDrop
-  }, [resolveDrop])
-
-  // pdnd source data of this list -> resolver source (null = not ours)
-  const sourceFromData = useCallback(
-    (data: Record<string, unknown>): WorktreeGroupDropSource | null => {
-      if (
-        isWorktreeDragData(data) &&
-        data.projectId === projectId &&
-        data.scope === DRAG_SCOPE_WORKTREE_LIST
-      ) {
-        return sourceFor('worktree', data.worktreeId)
-      }
-      if (
-        isWorktreeGroupDragData(data) &&
-        data.projectId === projectId &&
-        data.scope === DRAG_SCOPE_WORKTREE_LIST
-      ) {
-        return sourceFor('group', data.groupId)
-      }
-      return null
-    },
-    [projectId, sourceFor]
-  )
-
-  // Stable for memoized rows and headers; reads the latest list.
-  const canDropOn = useCallback(
-    (sourceData: Record<string, unknown>, targetId: string) => {
-      const source = sourceFromData(sourceData)
-      return (
-        source !== null &&
-        resolveDropRef.current(source, { targetId, closestEdge: 'top' }) !==
-          null
-      )
-    },
-    [sourceFromData]
-  )
-  const canDropOnHeader = useCallback(
-    (sourceData: Record<string, unknown>, groupId: string) => {
-      const source = sourceFromData(sourceData)
-      return (
-        source !== null &&
-        resolveDropRef.current(source, {
-          targetId: groupId,
-          closestEdge: 'top',
-          kind: 'header',
-          groupId,
-        }) !== null
-      )
-    },
-    [sourceFromData]
-  )
-
-  const [dragState, setDragState] = useState<ListDragState>(IDLE_DRAG_STATE)
+  const draggableIdSet = useMemo(() => new Set(draggableIds), [draggableIds])
+  const [dragState, setDragState] = useState<WorktreeReorderDragState>({
+    draggingId: null,
+    targetId: null,
+    closestEdge: null,
+  })
   const latestDropTargetRef = useRef<WorktreeDropSnapshot>(
     emptyWorktreeDropSnapshot
   )
   const dragStateRef = useRef(dragState)
-  // pdnd onDrop, the document capture drop and the container drop all see
-  // the same drop: the first one commits, the others only clean up.
-  const dropHandledRef = useRef(false)
 
   useEffect(() => {
     dragStateRef.current = dragState
   }, [dragState])
 
-  const commitDrop = useCallback(
-    (source: WorktreeGroupDropSource, snapshot: WorktreeDropSnapshot) => {
-      const result = resolveDrop(source, snapshot)
-      if (!result) {
-        announceDrag('Drop cancelled')
-        return
-      }
-      const switchToManualSort = worktreeSortMode !== 'manual'
-      if (result.kind === 'reorderGroups') {
-        reorderWorktreeGroups.mutate({ projectId, groupIds: result.groupIds })
-        announceDrag('Group reordered')
-        return
-      }
-      if (source.kind !== 'worktree') return
-      if (result.kind === 'reorder') {
-        if (sameIds(result.worktreeIds, fullOrderedIds)) return
-        reorderWorktrees.mutate({
-          projectId,
-          worktreeIds: result.worktreeIds,
-          switchToManualSort,
-        })
-        announceDrag('Worktree reordered')
-        return
-      }
-      moveWorktreeToGroup.mutate({
-        projectId,
-        worktreeId: source.worktreeId,
-        groupId: result.groupId,
-        worktreeIds: result.worktreeIds,
-        switchToManualSort,
+  const getWorktreeDropTarget = useCallback(
+    (dropTargets: { data: Record<string | symbol, unknown> }[]) =>
+      getWorktreeDropTargetForScope(dropTargets, DRAG_SCOPE_WORKTREE_LIST),
+    []
+  )
+
+  const reorderFromDrop = useCallback(
+    (activeId: string, overId: string, closestEdge: Edge | null) => {
+      if (activeId === overId) return
+
+      const oldIndex = draggableIds.indexOf(activeId)
+      const newIndex = draggableIds.indexOf(overId)
+
+      if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) return
+
+      const reorderedDraggableIds = reorderWithClosestEdge({
+        items: draggableIds,
+        startIndex: oldIndex,
+        indexOfTarget: newIndex,
+        closestEdgeOfTarget: closestEdge,
       })
-      announceDrag(
-        result.groupId
-          ? 'Worktree moved to group'
-          : 'Worktree moved to Ungrouped'
-      )
+      const nextDraggableIds = [...reorderedDraggableIds]
+      const fullOrderedIds = sortedWorktrees.map(worktree => {
+        if (!draggableIdSet.has(worktree.id)) return worktree.id
+        return nextDraggableIds.shift() ?? worktree.id
+      })
+
+      reorderWorktrees.mutate({
+        projectId,
+        worktreeIds: fullOrderedIds.filter(id => {
+          const worktree = worktreeById.get(id)
+          return (
+            worktree != null &&
+            (isBaseSession(worktree) || canReorderWorktree(worktree))
+          )
+        }),
+        switchToManualSort: worktreeSortMode !== 'manual',
+      })
+
+      announceDrag('Worktree reordered')
     },
     [
-      fullOrderedIds,
-      moveWorktreeToGroup,
+      canReorderWorktree,
+      draggableIdSet,
+      draggableIds,
       projectId,
-      reorderWorktreeGroups,
       reorderWorktrees,
-      resolveDrop,
+      sortedWorktrees,
+      worktreeById,
       worktreeSortMode,
     ]
   )
 
-  /** Clears drag state; returns the drop to commit, or null when already handled. */
-  const finishDrag = useCallback(() => {
-    const { draggingId, draggingKind } = dragStateRef.current
-    const snapshot = latestDropTargetRef.current
-    latestDropTargetRef.current = emptyWorktreeDropSnapshot
-    setDragState(IDLE_DRAG_STATE)
-    if (dropHandledRef.current || !draggingId) return null
-    dropHandledRef.current = true
-    return { source: sourceFor(draggingKind, draggingId), snapshot }
-  }, [sourceFor])
+  const nativeDropHandledRef = useRef(false)
 
   useEffect(() => {
     return monitorForElements({
-      canMonitor: ({ source }) => sourceFromData(source.data) !== null,
+      canMonitor: ({ source }) =>
+        isWorktreeDragData(source.data) &&
+        source.data.projectId === projectId &&
+        source.data.scope === DRAG_SCOPE_WORKTREE_LIST,
       onDragStart: ({ source }) => {
-        const dragSource = sourceFromData(source.data)
-        if (!dragSource) return
+        if (!isWorktreeDragData(source.data)) return
         latestDropTargetRef.current = emptyWorktreeDropSnapshot
-        dropHandledRef.current = false
-        const isGroup = dragSource.kind === 'group'
-        const nextState: ListDragState = {
-          ...IDLE_DRAG_STATE,
-          draggingId: isGroup ? dragSource.groupId : dragSource.worktreeId,
-          draggingKind: dragSource.kind,
-        }
-        // Native fallbacks may fire before the next render.
-        dragStateRef.current = nextState
-        setDragState(nextState)
-        announceDrag(
-          isGroup ? 'Started dragging group' : 'Started dragging worktree'
-        )
+        setDragState({
+          draggingId: source.data.worktreeId,
+          targetId: null,
+          closestEdge: null,
+        })
+        announceDrag('Started dragging worktree')
       },
       onDropTargetChange: ({ location }) => {
-        const snapshot = getWorktreeListDropSnapshot(
-          location.current.dropTargets,
-          DRAG_SCOPE_WORKTREE_LIST,
-          projectId
+        const snapshot = getSnapshotFromWorktreeDropTarget(
+          getWorktreeDropTarget(location.current.dropTargets)
         )
         latestDropTargetRef.current = snapshot
         setDragState(state => applyWorktreeDropSnapshot(state, snapshot))
       },
       onDrag: ({ location }) => {
-        const snapshot = getWorktreeListDropSnapshot(
-          location.current.dropTargets,
-          DRAG_SCOPE_WORKTREE_LIST,
-          projectId
+        const snapshot = getSnapshotFromWorktreeDropTarget(
+          getWorktreeDropTarget(location.current.dropTargets)
         )
         latestDropTargetRef.current = snapshot
         setDragState(state => applyWorktreeDropSnapshot(state, snapshot))
       },
-      onDrop: ({ location }) => {
-        const targetSnapshot = getWorktreeListDropSnapshot(
-          location.current.dropTargets,
-          DRAG_SCOPE_WORKTREE_LIST,
-          projectId
-        )
-        if (targetSnapshot.targetId) {
-          latestDropTargetRef.current = targetSnapshot
+      onDrop: ({ source, location }) => {
+        if (nativeDropHandledRef.current) {
+          nativeDropHandledRef.current = false
+          return
         }
-        const drop = finishDrag()
-        if (drop) commitDrop(drop.source, drop.snapshot)
+        setDragState({ draggingId: null, targetId: null, closestEdge: null })
+        if (!isWorktreeDragData(source.data)) return
+        const targetSnapshot = getSnapshotFromWorktreeDropTarget(
+          getWorktreeDropTarget(location.current.dropTargets)
+        )
+        const fallback = latestDropTargetRef.current
+        const snapshot = targetSnapshot.targetId ? targetSnapshot : fallback
+        latestDropTargetRef.current = emptyWorktreeDropSnapshot
+        const { targetId, closestEdge } = snapshot
+        if (!targetId) {
+          announceDrag('Worktree move cancelled')
+          return
+        }
+        reorderFromDrop(source.data.worktreeId, targetId, closestEdge)
       },
     })
-  }, [commitDrop, finishDrag, projectId, sourceFromData])
-
-  // Native HTML5 fallback: snapshot of the row / header under the pointer,
-  // only when the resolver accepts the drop there.
-  const nativeSnapshotAt = useCallback(
-    (eventTarget: EventTarget | null, clientY: number) => {
-      const { draggingId, draggingKind } = dragStateRef.current
-      if (!draggingId) return null
-      const element = getWorktreeListElement({
-        eventTarget,
-        container: containerRef.current,
-        scope: DRAG_SCOPE_WORKTREE_LIST,
-        projectId,
-      })
-      const snapshot = getSnapshotFromWorktreeListElement({
-        element,
-        draggingId,
-        clientY,
-      })
-      const source = sourceFor(draggingKind, draggingId)
-      return resolveDropRef.current(source, snapshot) ? snapshot : null
-    },
-    [projectId, sourceFor]
-  )
+  }, [getWorktreeDropTarget, projectId, reorderFromDrop])
 
   const handleNativeDragOver = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
-      const snapshot = nativeSnapshotAt(event.target, event.clientY)
-      if (!snapshot) return
+      if (!dragState.draggingId) return
+      const target = getWorktreeElementFromEventTarget({
+        eventTarget: event.target,
+        scope: DRAG_SCOPE_WORKTREE_LIST,
+      })
+      const snapshot = getSnapshotFromWorktreeElement({
+        element: target,
+        draggingId: dragState.draggingId,
+        clientY: event.clientY,
+      })
+      if (!snapshot.targetId) return
+
       event.preventDefault()
       latestDropTargetRef.current = snapshot
       setDragState(state => applyWorktreeDropSnapshot(state, snapshot))
     },
-    [nativeSnapshotAt]
+    [dragState.draggingId]
   )
 
   const handleNativeDrop = useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
-      if (!dragStateRef.current.draggingId) return
+      if (!dragState.draggingId) return
       event.preventDefault()
       event.stopPropagation()
-      const drop = finishDrag()
-      if (drop) commitDrop(drop.source, drop.snapshot)
+      const fallback = latestDropTargetRef.current
+      nativeDropHandledRef.current = true
+      setDragState({ draggingId: null, targetId: null, closestEdge: null })
+      latestDropTargetRef.current = emptyWorktreeDropSnapshot
+      if (fallback.targetId) {
+        reorderFromDrop(
+          dragState.draggingId,
+          fallback.targetId,
+          fallback.closestEdge
+        )
+      }
     },
-    [commitDrop, finishDrag]
+    [dragState.draggingId, reorderFromDrop]
   )
 
   const handleNativeDragEnd = useCallback(() => {
     latestDropTargetRef.current = emptyWorktreeDropSnapshot
-    setDragState(IDLE_DRAG_STATE)
+    setDragState({ draggingId: null, targetId: null, closestEdge: null })
   }, [])
 
   useEffect(() => {
     const handleDocumentDragOver = (event: DragEvent) => {
-      const snapshot = nativeSnapshotAt(
-        document.elementFromPoint(event.clientX, event.clientY),
-        event.clientY
-      )
-      if (!snapshot) return
+      const draggingId = dragStateRef.current.draggingId
+      if (!draggingId) return
+      const target = getWorktreeElementFromPoint({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        scope: DRAG_SCOPE_WORKTREE_LIST,
+      })
+      const snapshot = getSnapshotFromWorktreeElement({
+        element: target,
+        draggingId,
+        clientY: event.clientY,
+      })
+      if (!snapshot.targetId) return
+
       event.preventDefault()
       latestDropTargetRef.current = snapshot
       setDragState(state => applyWorktreeDropSnapshot(state, snapshot))
     }
 
     const handleDocumentDrop = (event: DragEvent) => {
-      if (!dragStateRef.current.draggingId) return
-      if (!latestDropTargetRef.current.targetId) return
+      const draggingId = dragStateRef.current.draggingId
+      if (!draggingId) return
+      const fallback = latestDropTargetRef.current
+      if (!fallback.targetId) return
       event.preventDefault()
       event.stopPropagation()
-      const drop = finishDrag()
-      if (drop) commitDrop(drop.source, drop.snapshot)
+      nativeDropHandledRef.current = true
+      setDragState({ draggingId: null, targetId: null, closestEdge: null })
+      latestDropTargetRef.current = emptyWorktreeDropSnapshot
+      reorderFromDrop(draggingId, fallback.targetId, fallback.closestEdge)
     }
 
     const handleDocumentDragEnd = () => {
       if (!dragStateRef.current.draggingId) return
       latestDropTargetRef.current = emptyWorktreeDropSnapshot
-      setDragState(IDLE_DRAG_STATE)
+      setDragState({ draggingId: null, targetId: null, closestEdge: null })
     }
 
     document.addEventListener('dragover', handleDocumentDragOver, true)
@@ -650,124 +511,36 @@ export function WorktreeList({
       document.removeEventListener('drop', handleDocumentDrop, true)
       document.removeEventListener('dragend', handleDocumentDragEnd, true)
     }
-  }, [commitDrop, finishDrag, nativeSnapshotAt])
-
-  // Hovering a collapsed header while dragging a worktree expands it.
-  const hoveredHeaderKey =
-    dragState.draggingId &&
-    dragState.draggingKind === 'worktree' &&
-    dragState.kind === 'header' &&
-    dragState.groupId
-      ? worktreeGroupCollapseKey(
-          projectId,
-          dragState.groupId === UNGROUPED_GROUP_ID ? null : dragState.groupId
-        )
-      : null
-  const isHoveredHeaderCollapsed =
-    hoveredHeaderKey !== null && collapsedGroupKeys.has(hoveredHeaderKey)
-  useEffect(() => {
-    if (!hoveredHeaderKey || !isHoveredHeaderCollapsed) return
-    const timeoutId = window.setTimeout(() => {
-      useProjectsStore
-        .getState()
-        .setWorktreeGroupCollapsed(hoveredHeaderKey, false)
-      announceDrag('Group expanded')
-    }, 500)
-    return () => window.clearTimeout(timeoutId)
-  }, [hoveredHeaderKey, isHoveredHeaderCollapsed])
-
-  const grouped = useMemo(
-    () =>
-      activeGroups.length > 0
-        ? groupWorktrees(sortedWorktrees, activeGroups)
-        : null,
-    [activeGroups, sortedWorktrees]
-  )
-
-  const dragDisabled =
-    isTouchDevice ||
-    reorderWorktrees.isPending ||
-    moveWorktreeToGroup.isPending ||
-    reorderWorktreeGroups.isPending ||
-    isGroupMutating
-
-  const renderRow = (worktree: Worktree) => {
-    const isTarget =
-      dragState.kind !== 'header' && dragState.targetId === worktree.id
-    return (
-      <SortableWorktree
-        key={worktree.id}
-        worktree={worktree}
-        projectId={projectId}
-        projectPath={projectPath}
-        defaultBranch={defaultBranch}
-        disabled={dragDisabled || !canReorderWorktree(worktree)}
-        isDragging={dragState.draggingId === worktree.id}
-        closestEdge={isTarget ? dragState.closestEdge : null}
-        markDefinitions={markDefinitions}
-        canDropOn={canDropOn}
-      />
-    )
-  }
-
-  // Rows of a collapsed group are not mounted.
-  const renderGroup = (group: WorktreeGroup | null, members: Worktree[]) => {
-    const groupDomId = group?.id ?? UNGROUPED_GROUP_ID
-    const isTarget =
-      dragState.draggingId !== null &&
-      dragState.kind === 'header' &&
-      dragState.groupId === groupDomId
-    return (
-      <div key={groupDomId}>
-        <WorktreeGroupHeader
-          projectId={projectId}
-          group={group}
-          worktrees={members}
-          sessionsByWorktreeId={sessionsByWorktreeId}
-          scope={DRAG_SCOPE_WORKTREE_LIST}
-          dragDisabled={dragDisabled}
-          canDropOnHeader={canDropOnHeader}
-          highlight={
-            isTarget
-              ? dragState.draggingKind === 'worktree'
-                ? 'combine'
-                : dragState.closestEdge
-              : null
-          }
-          isDragging={
-            dragState.draggingKind === 'group' &&
-            dragState.draggingId === groupDomId
-          }
-        />
-        {!collapsedGroupKeys.has(
-          worktreeGroupCollapseKey(projectId, group?.id ?? null)
-        ) && members.map(renderRow)}
-      </div>
-    )
-  }
+  }, [reorderFromDrop])
 
   return (
     <div
-      ref={containerRef}
-      className="ml-4 border-l border-border/20 py-0.5"
+      className="ml-7 border-l border-border/20 py-0.5"
       onPointerDown={event => event.stopPropagation()}
       onKeyDown={event => event.stopPropagation()}
       onDragOver={handleNativeDragOver}
       onDrop={handleNativeDrop}
       onDragEnd={handleNativeDragEnd}
     >
-      {grouped ? (
-        <>
-          {grouped.pending.map(renderRow)}
-          {grouped.base && renderRow(grouped.base)}
-          {grouped.groups.map(bucket =>
-            renderGroup(bucket.group, bucket.worktrees)
-          )}
-          {renderGroup(null, grouped.ungrouped)}
-        </>
-      ) : (
-        sortedWorktrees.map(renderRow)
-      )}
+      {sortedWorktrees.map(worktree => {
+        const isTarget = dragState.targetId === worktree.id
+        return (
+          <SortableWorktree
+            key={worktree.id}
+            worktree={worktree}
+            projectId={projectId}
+            projectPath={projectPath}
+            defaultBranch={defaultBranch}
+            disabled={
+              isTouchDevice ||
+              reorderWorktrees.isPending ||
+              !canReorderWorktree(worktree)
+            }
+            isDragging={dragState.draggingId === worktree.id}
+            closestEdge={isTarget ? dragState.closestEdge : null}
+          />
+        )
+      })}
     </div>
   )
 }

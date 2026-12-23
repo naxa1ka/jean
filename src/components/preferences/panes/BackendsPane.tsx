@@ -1,13 +1,24 @@
 import { GitBranch, Rabbit, type LucideIcon } from '@/components/icons/reicon'
 import { BackendLabel, getBackendIcon } from '@/components/ui/backend-label'
-import { useInstalledBackends } from '@/hooks/useInstalledBackends'
+import { Switch } from '@/components/ui/switch'
+import {
+  useDisabledBackends,
+  useInstalledBackends,
+} from '@/hooks/useInstalledBackends'
+import { usePatchPreferences, usePreferences } from '@/services/preferences'
 import { useSettingsTargetServerId } from '@/lib/settings-target'
 import { cn } from '@/lib/utils'
 import type { PreferencePane } from '@/store/ui-store'
-import type { CliBackend } from '@/types/preferences'
+import { backendOptions, type CliBackend } from '@/types/preferences'
+import { InlineField } from '../InlineField'
+import { SettingsSection } from '../SettingsSection'
+import { toggleBackendPatch } from './disabled-backends'
 import { GeneralPane } from './GeneralPane'
 import { AntigravityPane } from './AntigravityPane'
 import { MusePane } from './MusePane'
+import { CliExtraArgsSection } from './CliExtraArgsSection'
+import { KiroPane } from './KiroPane'
+import { CopilotPane } from './CopilotPane'
 import {
   ClaudeProvidersSection,
   CodexProvidersSection,
@@ -26,6 +37,8 @@ const CLI_BACKEND_PANES = [
   'devin',
   'antigravity',
   'muse',
+  'kiro',
+  'copilot',
 ] as const satisfies readonly (CliBackend & PreferencePane)[]
 
 const TOOL_PANES = [
@@ -50,12 +63,79 @@ export function isBackendPane(pane: PreferencePane): pane is BackendPane {
   return BACKEND_PANES.includes(pane)
 }
 
+function isCliBackendPane(
+  pane: BackendPane
+): pane is (typeof CLI_BACKEND_PANES)[number] {
+  return (CLI_BACKEND_PANES as readonly string[]).includes(pane)
+}
+
 function BackendContent({ backend }: { backend: BackendPane }) {
+  const serverId = useSettingsTargetServerId()
+  const disabled = useDisabledBackends(serverId)
+  if (!isCliBackendPane(backend)) return <BackendSettings backend={backend} />
+  // A disabled backend shows only its switch: the settings below would probe
+  // its CLI.
+  if (disabled.has(backend)) return <BackendEnabledSection backend={backend} />
+  return (
+    <>
+      <BackendEnabledSection backend={backend} />
+      <BackendSettings backend={backend} />
+      <CliExtraArgsSection backend={backend} />
+    </>
+  )
+}
+
+function BackendEnabledSection({ backend }: { backend: CliBackend }) {
+  const serverId = useSettingsTargetServerId()
+  const { data: preferences } = usePreferences(serverId)
+  const patchPreferences = usePatchPreferences()
+  const { installedBackends } = useInstalledBackends({ serverId })
+  const name =
+    backendOptions.find(option => option.value === backend)?.label ?? backend
+  const disabledBackends = preferences?.disabled_backends ?? []
+  const enabled = !disabledBackends.includes(backend)
+
+  return (
+    <SettingsSection title="Backend">
+      <InlineField
+        label={`Enable ${name}`}
+        description={
+          enabled
+            ? `Turn off to hide ${name} from model pickers and block its runs. To remove a Jean-managed CLI, uninstall it below first.`
+            : `${name} is hidden and Jean does not run it. Turn it on to change its settings or uninstall its CLI.`
+        }
+      >
+        <Switch
+          aria-label={`Enable ${name}`}
+          checked={enabled}
+          disabled={!preferences}
+          onCheckedChange={checked =>
+            patchPreferences.mutate(
+              toggleBackendPatch(
+                backend,
+                checked,
+                disabledBackends,
+                preferences?.default_backend,
+                installedBackends
+              )
+            )
+          }
+        />
+      </InlineField>
+    </SettingsSection>
+  )
+}
+
+function BackendSettings({ backend }: { backend: BackendPane }) {
   switch (backend) {
     case 'antigravity':
       return <AntigravityPane />
     case 'muse':
       return <MusePane />
+    case 'kiro':
+      return <KiroPane />
+    case 'copilot':
+      return <CopilotPane />
     case 'claude':
       return (
         <>
@@ -123,6 +203,7 @@ export function BackendsPane({
 }) {
   const serverId = useSettingsTargetServerId()
   const { installedBackends } = useInstalledBackends({ serverId })
+  const disabled = useDisabledBackends(serverId)
   const installed = new Set<CliBackend>(installedBackends)
   const orderedBackends = [
     ...CLI_BACKEND_PANES.filter(id => installed.has(id)),
@@ -130,7 +211,7 @@ export function BackendsPane({
   ]
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-10">
       <div
         role="tablist"
         aria-label="Backends"
@@ -147,6 +228,9 @@ export function BackendsPane({
             >
               <Icon aria-hidden="true" />
               <BackendLabel backend={id} />
+              {disabled.has(id) && (
+                <span className="text-xs text-muted-foreground">Off</span>
+              )}
             </BackendTab>
           )
         })}
@@ -162,7 +246,7 @@ export function BackendsPane({
           </BackendTab>
         ))}
       </div>
-      <div id={`pref-pane-${backend}`} role="tabpanel" className="space-y-8">
+      <div id={`pref-pane-${backend}`} role="tabpanel" className="space-y-10">
         <BackendContent backend={backend} />
       </div>
     </div>

@@ -14,11 +14,11 @@ describe('SessionChatModal responsive header actions', () => {
     expect(source).not.toContain('@/components/shared/FailedRunsBadge')
   })
 
-  it('shows terminal and browser toggles in the desktop header', () => {
-    expect(source).toContain('label="Terminal"')
-    expect(source).toContain('label="Browser"')
-    expect(source).toContain('onClick={handleToggleModalTerminal}')
-    expect(source).toContain('onClick={handleToggleModalBrowser}')
+  it('leaves terminal, browser, Open In and Scripts to the right panel', () => {
+    expect(source).not.toContain('<OpenInSubmenu')
+    expect(source).not.toContain('<ScriptsSubmenu')
+    expect(source).not.toContain('label="Terminal"')
+    expect(source).not.toContain('label="Browser"')
   })
 
   it('does not duplicate run actions in the desktop header', () => {
@@ -30,11 +30,11 @@ describe('SessionChatModal responsive header actions', () => {
   it('routes compact terminal and browser actions through the worktree menu', () => {
     expect(source).toContain('onToggleTerminal={handleToggleModalTerminal}')
     expect(source).toMatch(
-      /onToggleBrowser=\{\s*isNativeApp\(\) \? handleToggleModalBrowser : undefined\s*\}/
+      /onToggleBrowser=\{\s*canShowBrowserPane\(\) \? handleToggleModalBrowser : undefined\s*\}/
     )
   })
 
-  it('hides Open In and Scripts by header width, not window width', () => {
+  it('hides secondary tools by header width, not window width', () => {
     // The modal is narrower than the window when side panels are open
     expect(source).toContain('@container/header')
     expect(source).toContain(

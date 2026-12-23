@@ -25,9 +25,10 @@ import type {
 } from '@/types/chat'
 import type { Project } from '@/types/projects'
 import { useQueryClient } from '@tanstack/react-query'
+import { getMagicPreferences } from '@/services/magic'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import { chatQueryKeys } from '@/services/chat'
-import { projectsQueryKeys } from '@/services/projects'
+import { projectsQueryKeys, useOpenProjectOnGitHub } from '@/services/projects'
 import { triggerImmediateGitPoll, performGitPull } from '@/services/git-status'
 import { startJeanReviewSession } from '@/lib/jean-review'
 
@@ -43,6 +44,7 @@ export function useCommandContext(
   const queryClient = useQueryClient()
   const themeContext = useContext(ThemeProviderContext)
   const { installedBackends } = useInstalledBackends()
+  const openProjectOnGitHub = useOpenProjectOnGitHub()
 
   // Preferences
   const openPreferences = useCallback(() => {
@@ -273,15 +275,20 @@ export function useCommandContext(
     )
   }, [])
 
-  // Helper to get target path (worktree or project)
-  const getTargetPath = useCallback(() => {
+  // Helper to get target path (worktree or project) with the id of its owner,
+  // so routing picks the owner's Jean server when two servers share the path
+  const getTarget = useCallback((): {
+    path: string
+    worktreeId?: string
+    projectId?: string
+  } | null => {
     const { selectedWorktreeId, selectedProjectId } =
       useProjectsStore.getState()
 
     // Try worktree path first
     if (selectedWorktreeId) {
       const path = useChatStore.getState().getWorktreePath(selectedWorktreeId)
-      if (path) return path
+      if (path) return { path, worktreeId: selectedWorktreeId }
     }
 
     // Fall back to project path
@@ -290,7 +297,7 @@ export function useCommandContext(
         projectsQueryKeys.list()
       )
       const project = projects?.find(p => p.id === selectedProjectId)
-      if (project) return project.path
+      if (project) return { path: project.path, projectId: project.id }
     }
 
     return null
@@ -298,59 +305,67 @@ export function useCommandContext(
 
   // Open In - Finder
   const openInFinder = useCallback(async () => {
-    const worktreePath = getTargetPath()
-    if (!worktreePath) {
+    const target = getTarget()
+    if (!target) {
       notify('No project or worktree selected', undefined, { type: 'error' })
       return
     }
 
     try {
-      await invoke('open_worktree_in_finder', { worktreePath })
+      await invoke('open_worktree_in_finder', {
+        worktreePath: target.path,
+        worktreeId: target.worktreeId,
+        projectId: target.projectId,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       notify(message, undefined, { type: 'error' })
     }
-  }, [getTargetPath])
+  }, [getTarget])
 
   // Open In - Terminal
   // eslint-disable-next-line react-hooks/preserve-manual-memoization
   const openInTerminal = useCallback(async () => {
-    const worktreePath = getTargetPath()
-    if (!worktreePath) {
+    const target = getTarget()
+    if (!target) {
       notify('No project or worktree selected', undefined, { type: 'error' })
       return
     }
 
     try {
       await invoke('open_worktree_in_terminal', {
-        worktreePath,
+        worktreePath: target.path,
+        worktreeId: target.worktreeId,
+        projectId: target.projectId,
         terminal: preferences?.terminal,
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       notify(message, undefined, { type: 'error' })
     }
-  }, [getTargetPath, preferences?.terminal])
+  }, [getTarget, preferences?.terminal])
 
   // Open In - Editor
   // eslint-disable-next-line react-hooks/preserve-manual-memoization
   const openInEditor = useCallback(async () => {
-    const worktreePath = getTargetPath()
-    if (!worktreePath) {
+    const target = getTarget()
+    if (!target) {
       notify('No project or worktree selected', undefined, { type: 'error' })
       return
     }
 
     try {
       await invoke('open_worktree_in_editor', {
-        worktreePath,
+        worktreePath: target.path,
+        worktreeId: target.worktreeId,
+        projectId: target.projectId,
         editor: preferences?.editor,
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       notify(message, undefined, { type: 'error' })
     }
-  }, [getTargetPath, preferences?.editor])
+  }, [getTarget, preferences?.editor])
 
   // Open In - GitHub
   const openOnGitHub = useCallback(async () => {
@@ -360,13 +375,8 @@ export function useCommandContext(
       return
     }
 
-    try {
-      await invoke('open_project_on_github', { projectId: selectedProjectId })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      notify(message, undefined, { type: 'error' })
-    }
-  }, [])
+    openProjectOnGitHub.mutate(selectedProjectId)
+  }, [openProjectOnGitHub])
 
   // Open In - Modal
   const openOpenInModal = useCallback(() => {
@@ -547,7 +557,7 @@ export function useCommandContext(
 
   // Git - Pull changes from remote
   const doGitPull = useCallback(async () => {
-    const worktreePath = getTargetPath()
+    const worktreePath = getTarget()?.path
     if (!worktreePath) {
       notify('No project or worktree selected', undefined, { type: 'error' })
       return
@@ -595,11 +605,11 @@ export function useCommandContext(
       baseBranch,
       remote: baseRemote,
     })
-  }, [getTargetPath, queryClient])
+  }, [getTarget, queryClient])
 
   // Git - Refresh git status immediately
   const refreshGitStatus = useCallback(() => {
-    triggerImmediateGitPoll()
+    triggerImmediateGitPoll(useChatStore.getState().activeWorktreeId)
     notify('Git status refreshed', undefined, { type: 'info' })
   }, [])
 
@@ -808,32 +818,32 @@ export function useCommandContext(
 
     const toastId = toast.loading('Regenerating session title...')
     try {
+      const magicPreferences = await getMagicPreferences(
+        queryClient,
+        { worktreeId },
+        preferences
+      )
       await invoke('regenerate_session_name', {
         worktreeId,
         worktreePath,
         sessionId,
-        customPrompt: preferences?.magic_prompts?.session_naming ?? null,
-        model: preferences?.magic_prompt_models?.session_naming_model ?? null,
+        customPrompt: magicPreferences.magic_prompts?.session_naming ?? null,
+        model:
+          magicPreferences.magic_prompt_models?.session_naming_model ?? null,
         customProfileName: resolveMagicPromptProvider(
-          preferences?.magic_prompt_providers,
+          magicPreferences.magic_prompt_providers,
           'session_naming_provider',
-          preferences?.default_provider
+          magicPreferences.default_provider
         ),
         reasoningEffort:
-          preferences?.magic_prompt_efforts?.session_naming_effort ?? null,
+          magicPreferences.magic_prompt_efforts?.session_naming_effort ?? null,
       })
       toast.success('Session title will update shortly', { id: toastId })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       toast.error(`Failed to regenerate: ${message}`, { id: toastId })
     }
-  }, [
-    preferences?.magic_prompts?.session_naming,
-    preferences?.magic_prompt_models?.session_naming_model,
-    preferences?.magic_prompt_providers,
-    preferences?.default_provider,
-    preferences?.magic_prompt_efforts?.session_naming_effort,
-  ])
+  }, [queryClient, preferences])
 
   // State getter - Check if run script is available
   const hasRunScript = useCallback(() => {

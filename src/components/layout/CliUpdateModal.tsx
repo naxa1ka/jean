@@ -11,9 +11,12 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useUIStore } from '@/store/ui-store'
+import { SettingsTargetProvider } from '@/lib/settings-target'
+import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { claudeCliQueryKeys } from '@/services/claude-cli'
 import { ghCliQueryKeys } from '@/services/gh-cli'
 import { glabCliQueryKeys } from '@/services/glab-cli'
+import { teaCliQueryKeys } from '@/services/tea-cli'
 import { codexCliQueryKeys } from '@/services/codex-cli'
 import { opencodeCliQueryKeys } from '@/services/opencode-cli'
 import { piCliQueryKeys } from '@/services/pi-cli'
@@ -27,6 +30,7 @@ import {
   ClaudeCliReinstallModal,
   GhCliReinstallModal,
   GlabCliReinstallModal,
+  TeaCliReinstallModal,
   CodexCliReinstallModal,
   OpenCodeCliReinstallModal,
   PiCliReinstallModal,
@@ -41,6 +45,9 @@ export function CliUpdateModal() {
   const queryClient = useQueryClient()
   const cliUpdateModalOpen = useUIStore(state => state.cliUpdateModalOpen)
   const cliUpdateModalType = useUIStore(state => state.cliUpdateModalType)
+  const cliUpdateModalServerId = useUIStore(
+    state => state.cliUpdateModalServerId
+  )
   const closeCliUpdateModal = useUIStore(state => state.closeCliUpdateModal)
 
   const handleOpenChange = (open: boolean) => {
@@ -53,6 +60,9 @@ export function CliUpdateModal() {
         queryClient.invalidateQueries({ queryKey: githubQueryKeys.all })
       } else if (cliUpdateModalType === 'glab') {
         queryClient.invalidateQueries({ queryKey: glabCliQueryKeys.all })
+        queryClient.invalidateQueries({ queryKey: githubQueryKeys.all })
+      } else if (cliUpdateModalType === 'tea') {
+        queryClient.invalidateQueries({ queryKey: teaCliQueryKeys.all })
         queryClient.invalidateQueries({ queryKey: githubQueryKeys.all })
       } else if (cliUpdateModalType === 'codex') {
         queryClient.invalidateQueries({ queryKey: codexCliQueryKeys.all })
@@ -81,8 +91,12 @@ export function CliUpdateModal() {
 
   // Render both modals - each has lazy mounting (returns null when closed)
   // Only the one matching cliUpdateModalType will actually render hooks
+  // The modal renders outside Settings: act on the server Settings targeted
+  // when it opened the modal (null = local machine).
   return (
-    <>
+    <SettingsTargetProvider
+      serverId={cliUpdateModalServerId ?? LOCAL_SERVER_ID}
+    >
       <ClaudeCliReinstallModal
         open={cliUpdateModalOpen && cliUpdateModalType === 'claude'}
         onOpenChange={handleOpenChange}
@@ -93,6 +107,10 @@ export function CliUpdateModal() {
       />
       <GlabCliReinstallModal
         open={cliUpdateModalOpen && cliUpdateModalType === 'glab'}
+        onOpenChange={handleOpenChange}
+      />
+      <TeaCliReinstallModal
+        open={cliUpdateModalOpen && cliUpdateModalType === 'tea'}
         onOpenChange={handleOpenChange}
       />
       <CodexCliReinstallModal
@@ -127,6 +145,6 @@ export function CliUpdateModal() {
         open={cliUpdateModalOpen && cliUpdateModalType === 'devin'}
         onOpenChange={handleOpenChange}
       />
-    </>
+    </SettingsTargetProvider>
   )
 }

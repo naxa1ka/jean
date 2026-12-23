@@ -17,8 +17,6 @@ import type {
 import { hasBackendTransport } from '@/lib/environment'
 import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 
-const isTauri = hasBackendTransport
-
 export const opencodeCliQueryKeys = {
   all: ['opencode-cli'] as const,
   status: () => [...opencodeCliQueryKeys.all, 'status'] as const,
@@ -47,7 +45,7 @@ export function useOpencodePathDetection(options?: { enabled?: boolean }) {
       version: string | null
       package_manager: string | null
     }> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -90,7 +88,8 @@ export function useOpencodeCliStatus(options?: {
   return useQuery({
     queryKey: [...opencodeCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<OpencodeCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
         console.debug('[ONBOARDING:SVC] opencode: checking installed status...')
         const status = await invokeForOptionalServer<OpencodeCliStatus>(
@@ -102,7 +101,8 @@ export function useOpencodeCliStatus(options?: {
       } catch (error) {
         console.debug('[ONBOARDING:SVC] opencode: status check FAILED:', error)
         logger.error('Failed to check OpenCode CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -113,13 +113,17 @@ export function useOpencodeCliStatus(options?: {
 }
 export const useOpenCodeCliStatus = useOpencodeCliStatus
 
-export function useOpencodeCliAuth(options?: { enabled?: boolean }) {
-  const serverId = useOptionalSettingsTargetServerId()
+export function useOpencodeCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
     queryKey: [...opencodeCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<OpencodeAuthStatus> => {
-      if (!isTauri()) {
-        return { authenticated: false, error: 'Not in Tauri context' }
+      if (!hasBackendTransport()) {
+        return { authenticated: false, error: 'No backend connection' }
       }
       try {
         console.debug('[ONBOARDING:SVC] opencode: checking auth status...')
@@ -132,10 +136,8 @@ export function useOpencodeCliAuth(options?: { enabled?: boolean }) {
       } catch (error) {
         console.debug('[ONBOARDING:SVC] opencode: auth check FAILED:', error)
         logger.error('Failed to check OpenCode CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -150,7 +152,7 @@ export function useAvailableOpencodeVersions(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...opencodeCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<OpencodeReleaseInfo[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       return await invokeForOptionalServer<OpencodeReleaseInfo[]>(
         serverId,
         'get_available_opencode_versions'
@@ -173,7 +175,7 @@ export function useAvailableOpencodeModels(options?: {
   return useQuery({
     queryKey: [...opencodeCliQueryKeys.models(), serverId ?? 'local'],
     queryFn: async (): Promise<string[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       try {
         return await invokeForOptionalServer<string[]>(
           serverId,
@@ -201,7 +203,7 @@ export function useRefreshOpencodeModels() {
 
   return useMutation({
     mutationFn: async (): Promise<string[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       try {
         return await invokeForOptionalServer<string[]>(
           serverId,
@@ -248,7 +250,7 @@ export function useOpencodeInstallProgress(): [
   const resetProgress = useCallback(() => setProgress(null), [])
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!hasBackendTransport()) return
     let unlistenFn: (() => void) | null = null
 
     const setup = async () => {

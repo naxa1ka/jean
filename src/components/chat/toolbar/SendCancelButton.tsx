@@ -46,7 +46,7 @@ export function SendCancelButton({
             type="button"
             onClick={onCancel}
             className={cn(
-              'flex h-8 items-center justify-center gap-1.5 px-3 text-xs font-medium bg-destructive text-white hover:bg-destructive/90 [--btn-edge:color-mix(in_oklab,var(--destructive)_55%,black)]',
+              'flex h-8 items-center justify-center gap-1.5 px-3 text-xs font-medium bg-destructive text-destructive-foreground hover:bg-destructive/90 [--btn-edge:color-mix(in_oklab,var(--destructive)_55%,black)]',
               raised
             )}
           >
@@ -96,12 +96,7 @@ export function SendCancelButton({
               >
                 <span>{actionLabel}</span>
                 {!isMobile && (
-                  <Kbd
-                    modHint={actionWithModifier}
-                    className="h-4 bg-primary-foreground/15 text-2xs text-primary-foreground"
-                  >
-                    {actionShortcut}
-                  </Kbd>
+                  <Kbd modHint={actionWithModifier}>{actionShortcut}</Kbd>
                 )}
               </button>
             </TooltipTrigger>
@@ -169,9 +164,7 @@ export function SendCancelButton({
               className="send-background-label items-center gap-1.5"
             >
               <span>Send in background</span>
-              <Kbd className="h-4 bg-primary-foreground/15 text-2xs text-primary-foreground">
-                {backgroundShortcut}
-              </Kbd>
+              <Kbd>{backgroundShortcut}</Kbd>
             </span>
           )}
         </button>

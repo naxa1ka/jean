@@ -1,3 +1,4 @@
+import { cn } from '@/lib/utils'
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import {
   Settings,
@@ -14,16 +15,9 @@ import {
   Terminal,
   Server,
   Cpu,
-  Bookmark,
+  Search,
   type LucideIcon,
 } from '@/components/icons/reicon'
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { ModalCloseButton } from '@/components/ui/modal-close-button'
 import {
@@ -56,6 +50,8 @@ import { KimiIcon } from '@/components/icons/KimiIcon'
 import { DevinIcon } from '@/components/icons/DevinIcon'
 import { AntigravityIcon } from '@/components/icons/AntigravityIcon'
 import { MuseIcon } from '@/components/icons/MuseIcon'
+import { KiroIcon } from '@/components/icons/KiroIcon'
+import { CopilotIcon } from '@/components/icons/CopilotIcon'
 import type { MagicPrompts } from '@/types/preferences'
 import { GeneralPane } from './panes/GeneralPane'
 import {
@@ -72,7 +68,6 @@ import { UsagePane } from './panes/UsagePane'
 import { IntegrationsPane } from './panes/IntegrationsPane'
 import { WebAccessPane } from './panes/WebAccessPane'
 import { OpinionatedPane } from './panes/OpinionatedPane'
-import { MarksPane } from './panes/MarksPane'
 import {
   getPreferenceSearchEntries,
   searchPreferenceEntries,
@@ -83,9 +78,55 @@ import { isNativeApp } from '@/lib/environment'
 import { useRemoteConnections } from '@/lib/remote-connections'
 import { useServerConnectionSnapshots } from '@/lib/server-connections'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
-import { SettingsTargetProvider } from '@/lib/settings-target'
+import {
+  SettingsTargetProvider,
+  resolveSettingsTarget,
+} from '@/lib/settings-target'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 
 const SETTINGS_TARGET_KEY = 'jean-settings-target-server'
+
+/** Picks the machine whose settings the dialog edits. */
+function SettingsServerSelect({
+  value,
+  onValueChange,
+  hasLocal,
+}: {
+  value: string
+  onValueChange: (serverId: string) => void
+  hasLocal: boolean
+}) {
+  const remoteConnections = useRemoteConnections()
+  const serverSnapshots = useServerConnectionSnapshots()
+  return (
+    <Select value={value} onValueChange={onValueChange}>
+      <SelectTrigger
+        size="sm"
+        aria-label="Settings server"
+        className="w-full rounded-lg border-border/50 bg-muted/50 px-2 text-xs text-muted-foreground shadow-none hover:bg-muted/80 hover:text-foreground"
+      >
+        <Server className="size-3.5" />
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="start">
+        {hasLocal && <SelectItem value={LOCAL_SERVER_ID}>Local</SelectItem>}
+        {remoteConnections.map(connection => {
+          const status = serverSnapshots.get(connection.id)?.status
+          const statusLabel =
+            status && status !== 'online'
+              ? ` (${status.replace('-', ' ')})`
+              : ''
+          return (
+            <SelectItem key={connection.id} value={connection.id}>
+              {connection.name}
+              {statusLabel}
+            </SelectItem>
+          )
+        })}
+      </SelectContent>
+    </Select>
+  )
+}
 
 type NavigationId = Exclude<PreferencePane, BackendPane> | 'backends'
 
@@ -98,7 +139,6 @@ interface NavigationItem {
 
 const navigationItems: NavigationItem[] = [
   { id: 'general', name: 'General', icon: Settings },
-  { id: 'marks', name: 'Marks', icon: Bookmark },
   { id: 'appearance', name: 'Appearance', icon: Palette },
   { id: 'keybindings', name: 'Keybindings', icon: Keyboard, desktopOnly: true },
   { id: 'backends', name: 'Backends', icon: Cpu },
@@ -135,6 +175,8 @@ const paneIconMap: Record<PreferencePane, LucideIcon> = {
   devin: DevinIcon,
   antigravity: AntigravityIcon,
   muse: MuseIcon,
+  kiro: KiroIcon,
+  copilot: CopilotIcon,
   github: GitBranch,
   coderabbit: Rabbit,
   opinionated: Sparkles,
@@ -146,7 +188,6 @@ const paneIconMap: Record<PreferencePane, LucideIcon> = {
   'mcp-servers': Plug,
   integrations: Puzzle,
   'web-access': Globe,
-  marks: Bookmark,
 }
 
 /** Group search results by pane, preserving Fuse.js ranking order within each group. */
@@ -205,17 +246,21 @@ export function PreferencesDialog() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchContainerRef = useRef<HTMLDivElement>(null)
   const mobileSearchContainerRef = useRef<HTMLDivElement>(null)
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null)
+  const [mobileSearchShown, setMobileSearchShown] = useState(false)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const remoteConnections = useRemoteConnections()
-  const serverSnapshots = useServerConnectionSnapshots()
-  const showServerTarget = isNativeApp() && remoteConnections.length > 0
+  const hasLocal = hasLocalMachine()
+  const showServerTarget =
+    isNativeApp() && remoteConnections.length > (hasLocal ? 0 : 1)
+  const remoteIds = remoteConnections.map(connection => connection.id)
   const [settingsServerId, setSettingsServerId] = useState(() => {
     if (!isNativeApp() || typeof window === 'undefined') return LOCAL_SERVER_ID
-    const saved = window.localStorage.getItem(SETTINGS_TARGET_KEY)
-    return saved &&
-      remoteConnections.some(connection => connection.id === saved)
-      ? saved
-      : LOCAL_SERVER_ID
+    return resolveSettingsTarget(
+      window.localStorage.getItem(SETTINGS_TARGET_KEY),
+      remoteIds,
+      hasLocal
+    )
   })
 
   const handleSettingsServerChange = useCallback((serverId: string) => {
@@ -223,37 +268,15 @@ export function PreferencesDialog() {
     window.localStorage.setItem(SETTINGS_TARGET_KEY, serverId)
   }, [])
 
-  // `openPreferencesPane(pane, serverId)` also selects the target server
-  const preferencesTargetServerId = useUIStore(
-    state => state.preferencesTargetServerId
-  )
+  const resolvedServerId = isNativeApp()
+    ? resolveSettingsTarget(settingsServerId, remoteIds, hasLocal)
+    : LOCAL_SERVER_ID
   useEffect(() => {
-    if (!preferencesOpen || !preferencesTargetServerId) return
-    useUIStore.setState({ preferencesTargetServerId: null })
-    if (
-      preferencesTargetServerId === LOCAL_SERVER_ID ||
-      remoteConnections.some(
-        connection => connection.id === preferencesTargetServerId
-      )
-    ) {
-      handleSettingsServerChange(preferencesTargetServerId)
+    if (resolvedServerId !== settingsServerId) {
+      setSettingsServerId(resolvedServerId)
+      window.localStorage.setItem(SETTINGS_TARGET_KEY, resolvedServerId)
     }
-  }, [
-    preferencesOpen,
-    preferencesTargetServerId,
-    remoteConnections,
-    handleSettingsServerChange,
-  ])
-
-  useEffect(() => {
-    if (
-      settingsServerId !== LOCAL_SERVER_ID &&
-      !remoteConnections.some(connection => connection.id === settingsServerId)
-    ) {
-      setSettingsServerId(LOCAL_SERVER_ID)
-      window.localStorage.setItem(SETTINGS_TARGET_KEY, LOCAL_SERVER_ID)
-    }
-  }, [remoteConnections, settingsServerId])
+  }, [resolvedServerId, settingsServerId])
 
   const searchResults = useMemo(
     () => searchPreferenceEntries(searchValue, 30),
@@ -598,14 +621,14 @@ export function PreferencesDialog() {
   )
 
   return (
-    <SettingsTargetProvider serverId={settingsServerId}>
+    <SettingsTargetProvider serverId={resolvedServerId}>
       <Dialog open={preferencesOpen} onOpenChange={handleOpenChange}>
         <DialogContent
           showCloseButton={false}
           aria-describedby={undefined}
           aria-modal={true}
           onEscapeKeyDown={handleDialogEscape}
-          className="flex h-[94dvh] max-h-[94dvh] w-[96vw] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:h-[94dvh] sm:max-h-[94dvh] sm:w-[96vw] sm:max-w-[96vw]"
+          className="flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:h-[94dvh] sm:max-h-[94dvh] sm:w-[96vw] sm:max-w-[96vw] sm:rounded-lg sm:border"
         >
           <DialogTitle className="sr-only">Settings</DialogTitle>
           <SidebarProvider className="!min-h-0 !h-full flex-1 items-stretch overflow-hidden">
@@ -639,37 +662,11 @@ export function PreferencesDialog() {
               </div>
               {showServerTarget && (
                 <div className="px-3 pb-1 pt-3">
-                  <Select
-                    value={settingsServerId}
+                  <SettingsServerSelect
+                    value={resolvedServerId}
                     onValueChange={handleSettingsServerChange}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Settings server"
-                      className="w-full rounded-lg border-border/50 bg-muted/50 px-2 text-xs text-muted-foreground shadow-none hover:bg-muted/80 hover:text-foreground"
-                    >
-                      <Server className="size-3.5" />
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="start">
-                      <SelectItem value={LOCAL_SERVER_ID}>Local</SelectItem>
-                      {remoteConnections.map(connection => {
-                        const status = serverSnapshots.get(
-                          connection.id
-                        )?.status
-                        const statusLabel =
-                          status && status !== 'online'
-                            ? ` (${status.replace('-', ' ')})`
-                            : ''
-                        return (
-                          <SelectItem key={connection.id} value={connection.id}>
-                            {connection.name}
-                            {statusLabel}
-                          </SelectItem>
-                        )
-                      })}
-                    </SelectContent>
-                  </Select>
+                    hasLocal={hasLocal}
+                  />
                 </div>
               )}
               <SidebarContent>
@@ -702,43 +699,86 @@ export function PreferencesDialog() {
             </Sidebar>
 
             <main className="flex flex-1 flex-col overflow-hidden">
-              <header className="flex h-14 shrink-0 items-center gap-2">
+              <header className="box-content flex h-14 shrink-0 items-center gap-2 pt-[env(safe-area-inset-top)] sm:pt-0">
                 <div className="flex flex-1 items-center gap-2 px-4">
-                  {/* Mobile pane selector */}
-                  <Select
-                    value={navigationIdForPane(activePane)}
-                    onValueChange={v =>
-                      handleNavigationSelect(v as NavigationId)
-                    }
-                  >
-                    <SelectTrigger className="md:hidden w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {mobileNavigationItems.map(item => (
-                        <SelectItem key={item.id} value={item.id}>
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <ModalCloseButton
-                    size="lg"
-                    className="md:hidden"
-                    onClick={() => handleOpenChange(false)}
-                  />
-                  <Breadcrumb className="hidden md:block">
-                    <BreadcrumbList>
-                      <BreadcrumbItem>Settings</BreadcrumbItem>
-                      <BreadcrumbSeparator />
-                      <BreadcrumbItem>
-                        <BreadcrumbPage>
-                          {navigationName(activePane)}
-                        </BreadcrumbPage>
-                      </BreadcrumbItem>
-                    </BreadcrumbList>
-                  </Breadcrumb>
-
+                  {/* Mobile: the pane menu is the page title; search replaces it when open */}
+                  {mobileSearchShown ? (
+                    <>
+                      <div className="min-w-0 flex-1 md:hidden">
+                        <PreferencesSearchBar
+                          variant="mobile"
+                          searchValue={searchValue}
+                          onSearchValueChange={setSearchValue}
+                          searchOpen={searchOpen}
+                          onSearchOpenChange={setSearchOpen}
+                          selectedId={effectiveSearchSelection}
+                          onSelectedIdChange={setSearchSelection}
+                          isSearching={isSearching}
+                          searchResults={searchResults}
+                          groupedResults={groupedResults}
+                          paneIconMap={paneIconMap}
+                          onResultSelect={entry => {
+                            handleSearchResultSelect(entry)
+                            setMobileSearchShown(false)
+                          }}
+                          inputRef={mobileSearchInputRef}
+                          containerRef={mobileSearchContainerRef}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="shrink-0 px-1 text-sm text-muted-foreground md:hidden"
+                        onClick={() => {
+                          setSearchValue('')
+                          setSearchOpen(false)
+                          setMobileSearchShown(false)
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <Select
+                        value={navigationIdForPane(activePane)}
+                        onValueChange={v =>
+                          handleNavigationSelect(v as NavigationId)
+                        }
+                      >
+                        <SelectTrigger
+                          aria-label="Settings page"
+                          className="md:hidden h-9 w-auto min-w-0 gap-1.5 border-0 bg-transparent px-1 text-lg font-medium shadow-none dark:bg-transparent"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {mobileNavigationItems.map(item => (
+                            <SelectItem key={item.id} value={item.id}>
+                              {item.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <button
+                        type="button"
+                        aria-label="Search settings"
+                        className="ml-auto inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
+                        onClick={() => {
+                          setMobileSearchShown(true)
+                          requestAnimationFrame(() =>
+                            mobileSearchInputRef.current?.focus()
+                          )
+                        }}
+                      >
+                        <Search className="size-4" />
+                      </button>
+                      <ModalCloseButton
+                        size="lg"
+                        className="md:hidden"
+                        onClick={() => handleOpenChange(false)}
+                      />
+                    </>
+                  )}
                   <div className="ml-auto hidden md:flex items-center gap-2">
                     <ModalCloseButton
                       className="relative z-10 shrink-0"
@@ -750,104 +790,113 @@ export function PreferencesDialog() {
 
               <div
                 ref={scrollContainerRef}
-                className="flex min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-6 sm:px-8 lg:px-12 lg:py-10 min-h-0 [&>div[id^=pref-pane]]:mx-auto [&>div[id^=pref-pane]]:w-full [&>div[id^=pref-pane]]:max-w-4xl"
+                className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
               >
-                <PreferencesSearchBar
-                  variant="mobile"
-                  searchValue={searchValue}
-                  onSearchValueChange={setSearchValue}
-                  searchOpen={searchOpen}
-                  onSearchOpenChange={setSearchOpen}
-                  selectedId={effectiveSearchSelection}
-                  onSelectedIdChange={setSearchSelection}
-                  isSearching={isSearching}
-                  searchResults={searchResults}
-                  groupedResults={groupedResults}
-                  paneIconMap={paneIconMap}
-                  onResultSelect={handleSearchResultSelect}
-                  containerRef={mobileSearchContainerRef}
-                />
+                <div
+                  className={cn(
+                    'mx-auto flex w-full flex-col gap-8 pt-2 pb-[calc(env(safe-area-inset-bottom)+2.5rem)] sm:pb-10 md:gap-10 md:py-10',
+                    activePane === 'magic-prompts'
+                      ? 'max-w-[1200px]'
+                      : 'max-w-[760px]'
+                  )}
+                >
+                  {showServerTarget && (
+                    <div className="md:hidden">
+                      <SettingsServerSelect
+                        value={resolvedServerId}
+                        onValueChange={handleSettingsServerChange}
+                        hasLocal={hasLocal}
+                      />
+                    </div>
+                  )}
+                  <h1 className="hidden text-[30px] leading-9 font-medium tracking-tight text-foreground md:block">
+                    {navigationName(activePane)}
+                  </h1>
 
-                {activePane === 'general' && (
-                  <div id="pref-pane-general" className="min-w-0 max-w-full">
-                    <GeneralPane />
-                  </div>
-                )}
-                {isBackendPane(activePane) && (
-                  <div id="pref-pane-backends" className="min-w-0 max-w-full">
-                    <BackendsPane
-                      backend={activePane}
-                      onBackendChange={handlePaneSelect}
-                    />
-                  </div>
-                )}
-                {activePane === 'appearance' && (
-                  <div id="pref-pane-appearance" className="min-w-0 max-w-full">
-                    <AppearancePane />
-                  </div>
-                )}
-                {activePane === 'keybindings' && (
-                  <div
-                    id="pref-pane-keybindings"
-                    className="min-w-0 max-w-full"
-                  >
-                    <KeybindingsPane searchTargetAction={searchTargetAction} />
-                  </div>
-                )}
-                {activePane === 'terminal' && (
-                  <div id="pref-pane-terminal" className="min-w-0 max-w-full">
-                    <TerminalPane />
-                  </div>
-                )}
-                {activePane === 'magic-prompts' && (
-                  <div
-                    id="pref-pane-magic-prompts"
-                    className="min-w-0 max-w-full"
-                  >
-                    <MagicPromptsPane
-                      searchTargetPromptKey={searchTargetPromptKey}
-                    />
-                  </div>
-                )}
-                {activePane === 'mcp-servers' && (
-                  <div
-                    id="pref-pane-mcp-servers"
-                    className="min-w-0 max-w-full"
-                  >
-                    <McpServersPane />
-                  </div>
-                )}
-                {activePane === 'usage' && (
-                  <div id="pref-pane-usage" className="min-w-0 max-w-full">
-                    <UsagePane />
-                  </div>
-                )}
-                {activePane === 'integrations' && (
-                  <div
-                    id="pref-pane-integrations"
-                    className="min-w-0 max-w-full"
-                  >
-                    <IntegrationsPane />
-                  </div>
-                )}
-                {activePane === 'opinionated' && (
-                  <div
-                    id="pref-pane-opinionated"
-                    className="min-w-0 max-w-full"
-                  >
-                    <OpinionatedPane />
-                  </div>
-                )}
-                {activePane === 'marks' && (
-                  <div id="pref-pane-marks" className="min-w-0 max-w-full">
-                    <MarksPane />
-                  </div>
-                )}
-                {activePane === 'web-access' && (
-                  <div id="pref-pane-web-access" className="min-w-0 max-w-full">
-                    <WebAccessPane />
-                  </div>
-                )}
+                  {activePane === 'general' && (
+                    <div id="pref-pane-general" className="min-w-0 max-w-full">
+                      <GeneralPane />
+                    </div>
+                  )}
+                  {isBackendPane(activePane) && (
+                    <div id="pref-pane-backends" className="min-w-0 max-w-full">
+                      <BackendsPane
+                        backend={activePane}
+                        onBackendChange={handlePaneSelect}
+                      />
+                    </div>
+                  )}
+                  {activePane === 'appearance' && (
+                    <div
+                      id="pref-pane-appearance"
+                      className="min-w-0 max-w-full"
+                    >
+                      <AppearancePane />
+                    </div>
+                  )}
+                  {activePane === 'keybindings' && (
+                    <div
+                      id="pref-pane-keybindings"
+                      className="min-w-0 max-w-full"
+                    >
+                      <KeybindingsPane
+                        searchTargetAction={searchTargetAction}
+                      />
+                    </div>
+                  )}
+                  {activePane === 'terminal' && (
+                    <div id="pref-pane-terminal" className="min-w-0 max-w-full">
+                      <TerminalPane />
+                    </div>
+                  )}
+                  {activePane === 'magic-prompts' && (
+                    <div
+                      id="pref-pane-magic-prompts"
+                      className="min-w-0 max-w-full"
+                    >
+                      <MagicPromptsPane
+                        searchTargetPromptKey={searchTargetPromptKey}
+                      />
+                    </div>
+                  )}
+                  {activePane === 'mcp-servers' && (
+                    <div
+                      id="pref-pane-mcp-servers"
+                      className="min-w-0 max-w-full"
+                    >
+                      <McpServersPane />
+                    </div>
+                  )}
+                  {activePane === 'usage' && (
+                    <div id="pref-pane-usage" className="min-w-0 max-w-full">
+                      <UsagePane />
+                    </div>
+                  )}
+                  {activePane === 'integrations' && (
+                    <div
+                      id="pref-pane-integrations"
+                      className="min-w-0 max-w-full"
+                    >
+                      <IntegrationsPane />
+                    </div>
+                  )}
+                  {activePane === 'opinionated' && (
+                    <div
+                      id="pref-pane-opinionated"
+                      className="min-w-0 max-w-full"
+                    >
+                      <OpinionatedPane />
+                    </div>
+                  )}
+                  {activePane === 'web-access' && (
+                    <div
+                      id="pref-pane-web-access"
+                      className="min-w-0 max-w-full"
+                    >
+                      <WebAccessPane />
+                    </div>
+                  )}
+                </div>
               </div>
             </main>
           </SidebarProvider>

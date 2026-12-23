@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { isNativeApp } from '@/lib/environment'
 import {
   Tooltip,
   TooltipContent,
@@ -46,15 +47,18 @@ interface ServersListProps {
 const iconButtonClass =
   'flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
 
-/** Servers section at the top of the Workspace view. */
+/** Machines section at the top of the Workspace view. */
 export function ServersList({ servers }: ServersListProps) {
   const queryClient = useQueryClient()
   const isMobile = useIsMobile()
+  const native = isNativeApp()
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
   const removeServer = useRemoveServerProject()
   const [removing, setRemoving] = useState<Project | null>(null)
   const [settingUp, setSettingUp] = useState<Project | null>(null)
-  const [collapsed, setCollapsed] = useState(false)
+  const collapsed = useProjectsStore(
+    state => state.sidebarSectionCollapsed.servers ?? false
+  )
 
   const handleOpen = useCallback(
     (project: Project) => {
@@ -77,23 +81,27 @@ export function ServersList({ servers }: ServersListProps) {
 
   return (
     <>
-      {/* Nothing to show: the Add server action is in the Workspace "+" menu */}
+      {/* Nothing to show: the Add SSH machine action is in the Workspace "+" menu */}
       {servers.length > 0 && (
         <div className="py-1">
           <div className={SECTION_HEADER_CLASS}>
-            <span className={SECTION_LABEL_CLASS}>Servers</span>
+            <span className={SECTION_LABEL_CLASS}>Machines</span>
             <button
               type="button"
               className={SECTION_TOGGLE_CLASS}
-              onClick={() => setCollapsed(value => !value)}
-              aria-label={showServers ? 'Hide servers' : 'Show servers'}
+              onClick={() =>
+                useProjectsStore
+                  .getState()
+                  .setSidebarSectionCollapsed('servers', !collapsed)
+              }
+              aria-label={showServers ? 'Hide machines' : 'Show machines'}
               aria-expanded={showServers}
             >
               <DisclosureChevron open={showServers} />
             </button>
           </div>
           {showServers && (
-            <ul className="flex flex-col gap-px px-1.5 pb-1">
+            <ul className="flex flex-col gap-px px-2 pb-1">
               {servers.map(project => {
                 return (
                   <li key={project.id} className="group relative">
@@ -101,17 +109,17 @@ export function ServersList({ servers }: ServersListProps) {
                       type="button"
                       onClick={() => handleOpen(project)}
                       className={cn(
-                        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 pr-20 text-left transition-colors hover:bg-muted/50',
+                        'flex w-full items-center gap-2 rounded-md px-3 py-1.5 pr-20 text-left transition-colors hover:bg-muted/50',
                         selectedProjectId === project.id && 'bg-muted'
                       )}
                     >
                       <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate text-sm">{project.name}</span>
-                        {serverSubtitle(project) && (
-                          <span className="truncate text-2xs text-muted-foreground">
-                            {serverSubtitle(project)}
-                          </span>
-                        )}
+                        <span className="truncate text-[13px]">
+                          {project.name}
+                        </span>
+                        <span className="truncate text-2xs text-muted-foreground">
+                          {serverSubtitle(project, native)}
+                        </span>
                         {usesAdminUser(project) && (
                           <span className="truncate text-2xs text-warning">
                             Uses root · set up a restricted user
@@ -182,9 +190,9 @@ export function ServersList({ servers }: ServersListProps) {
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This deletes the server entry and its chat sessions only. Your
-              projects, worktrees and other servers stay. Nothing changes on the
-              server itself.
+              This deletes the machine entry and its chat sessions only. Your
+              projects, worktrees and other machines stay. Nothing changes on
+              the machine itself.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

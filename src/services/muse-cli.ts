@@ -14,8 +14,6 @@ import type {
   MusePathDetection,
 } from '@/types/muse-cli'
 
-const isTauri = hasBackendTransport
-
 export const museCliQueryKeys = {
   all: ['muse-cli'] as const,
   status: () => [...museCliQueryKeys.all, 'status'] as const,
@@ -64,7 +62,7 @@ export function useMusePathDetection(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...museCliQueryKeys.pathDetection(), serverId ?? 'local'],
     queryFn: async (): Promise<MusePathDetection> => {
-      if (!isTauri()) return NOT_FOUND
+      if (!hasBackendTransport()) return NOT_FOUND
       try {
         return await invokeForOptionalServer<MusePathDetection>(
           serverId,
@@ -90,7 +88,8 @@ export function useMuseCliStatus(options?: {
   return useQuery({
     queryKey: [...museCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<MuseCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
         return await invokeForOptionalServer<MuseCliStatus>(
           serverId,
@@ -98,7 +97,8 @@ export function useMuseCliStatus(options?: {
         )
       } catch (error) {
         logger.error('Failed to check Muse CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -108,15 +108,19 @@ export function useMuseCliStatus(options?: {
   })
 }
 
-export function useMuseCliAuth(options?: { enabled?: boolean }) {
-  const serverId = useOptionalSettingsTargetServerId()
+export function useMuseCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
     queryKey: [...museCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<MuseAuthStatus> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           authenticated: false,
-          error: 'Not in Tauri context',
+          error: 'No backend connection',
           timedOut: false,
         }
       }
@@ -127,11 +131,8 @@ export function useMuseCliAuth(options?: { enabled?: boolean }) {
         )
       } catch (error) {
         logger.error('Failed to check Muse CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-          timedOut: false,
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -149,7 +150,7 @@ export function useAvailableMuseModels(options?: {
   return useQuery({
     queryKey: [...museCliQueryKeys.models(), serverId ?? 'local'],
     queryFn: async (): Promise<MuseModelInfo[]> => {
-      if (!isTauri()) return MUSE_FALLBACK_MODELS
+      if (!hasBackendTransport()) return MUSE_FALLBACK_MODELS
       try {
         const models = await invokeForOptionalServer<MuseModelInfo[]>(
           serverId,

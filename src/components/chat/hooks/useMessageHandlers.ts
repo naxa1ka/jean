@@ -2,6 +2,7 @@ import { useCallback, type RefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { invoke, listen } from '@/lib/transport'
+import { blockWhileOffline } from '@/lib/server-reachability'
 import {
   chatQueryKeys,
   markPlanApproved as markPlanApprovedService,
@@ -248,6 +249,8 @@ function mapCodexReasoningToEffort(
       return 'max'
     case 'ultra':
       return 'ultra'
+    case 'persistent':
+      return 'persistent'
     default:
       return undefined
   }
@@ -258,7 +261,7 @@ function getDefaultModelForBackend(
   preferences: AppPreferences | undefined
 ): string {
   if (backend === 'codex') {
-    return preferences?.selected_codex_model ?? 'gpt-6.1-sol'
+    return preferences?.selected_codex_model ?? 'gpt-6.3-astra'
   }
   if (backend === 'opencode') {
     return preferences?.selected_opencode_model ?? 'opencode/gpt-6.1-sol'
@@ -477,6 +480,7 @@ export function useMessageHandlers({
 
         // Reply via OpenCode Question API to unblock the in-flight HTTP POST
         invoke('answer_opencode_question', {
+          worktreeId,
           worktreePath,
           toolCallId: toolCallId,
           answers: openCodeAnswers,
@@ -668,6 +672,7 @@ export function useMessageHandlers({
       const worktreeId = activeWorktreeIdRef.current
       const worktreePath = activeWorktreePathRef.current
       if (!sessionId || !worktreeId || !worktreePath) return
+      if (blockWhileOffline(worktreeId)) return
 
       // Mark plan as approved in the message (persisted to disk)
       // Optimistically update the UI to hide the approve button
@@ -843,6 +848,7 @@ export function useMessageHandlers({
       const worktreeId = activeWorktreeIdRef.current
       const worktreePath = activeWorktreePathRef.current
       if (!sessionId || !worktreeId || !worktreePath) return
+      if (blockWhileOffline(worktreeId)) return
 
       // Mark plan as approved in the message (persisted to disk)
       // Optimistically update the UI to hide the approve button
@@ -1235,6 +1241,7 @@ export function useMessageHandlers({
       const worktreeId = activeWorktreeIdRef.current
       const worktreePath = activeWorktreePathRef.current
       if (!sessionId || !worktreeId || !worktreePath) return
+      if (blockWhileOffline(worktreeId)) return
 
       // Get the message to extract plan content
       const sessionData = queryClient.getQueryData<Session>(
@@ -1675,6 +1682,7 @@ export function useMessageHandlers({
       const worktreePath = activeWorktreePathRef.current
       const projectId = projectIdRef.current
       if (!sessionId || !worktreeId || !worktreePath || !projectId) return
+      if (blockWhileOffline(worktreeId)) return
 
       // Get the message to extract plan content
       const sessionData = queryClient.getQueryData<Session>(
@@ -2832,6 +2840,7 @@ export function useMessageHandlers({
       const replyDir = request.working_dir?.trim() || worktreePath
 
       invoke('respond_opencode_permission', {
+        worktreeId,
         worktreePath: replyDir,
         requestId: request.request_id,
         reply,

@@ -14,11 +14,11 @@ Transient global state related to the UI (e.g., `isSidebarVisible`, `isCommandPa
 
 ### All Persisted State -> Tanstack Query
 
-Data that originates from outside of the react app, either from the Rust backend (eg read from disk) or from external services and APIs uses TanStack Query. All `invoke` calls should be wrapped in `useQuery` or `useMutation` hooks within the `src/services/` directory. This handles loading, error, and caching states automatically.
+Data that originates from outside of the react app, either from the Go backend (eg read from disk) or from external services and APIs uses TanStack Query. All `invoke` calls should be wrapped in `useQuery` or `useMutation` hooks within the `src/services/` directory. This handles loading, error, and caching states automatically.
 
 ### Data on local disk
 
-Certain settings data should be persisted to local storage (in addition to or instead of to any remote backend system). This should usually be written to the applications support directory (eg. ``~/Library/Application Support/com.myapp.app/recovery/` on macOS). This is handled by Tauri's [filesystem plugin](https://v2.tauri.app/plugin/file-system/) and should be accessed and written in the same way as any other state which is not "owned" by the React App... ie via Tanstack Query.
+Certain settings data should be persisted to local storage (in addition to or instead of to any remote backend system). This should usually be written to Jean's data directory (eg. `~/Library/Application Support/com.jean.desktop/` on macOS). Go commands read and write these files, so access them in the same way as any other state which is not "owned" by the React App... ie via Tanstack Query.
 
 ## The "Onion" Pattern: Three-Layer State Architecture
 
@@ -28,7 +28,7 @@ The most critical architectural decision is how to organize state management. We
 
 Use TanStack Query for state that:
 
-- Comes from the Tauri backend (file system, external APIs)
+- Comes from the Go backend (file system, external APIs)
 - Benefits from caching and automatic refetching
 - Needs to be synchronized across components
 - Has loading, error, and success states
@@ -150,6 +150,16 @@ export function useUIStatePersistence() {
 - Validates worktrees still exist before restoring
 - Saves are scoped by client id (`ui-clients/<client-id>.json`). Shared pins and pinned canvas labels stay in `ui-state.json`
 
+### Saved query cache (instant start)
+
+`src/main.tsx` wraps the app in `PersistQueryClientProvider`. Every start restores the last known projects, worktrees, session lists, preferences and UI state from IndexedDB, renders them at once, and then refetches them in the background (`refreshRestoredQueries`, called from `App.tsx`).
+
+- `PERSISTED_QUERIES` in `src/lib/query-persistence.ts` is the only list of saved query key prefixes. To save another query, add a rule there. Never save session message bodies (`['chat', 'session', id]`): they are large and change on every stream chunk.
+- A rule that holds secrets (tokens, API keys) needs a `redact` function. The saved copy drops them; the live cache keeps them. `query-persistence.test.ts` fails if a known secret reaches storage.
+- The IndexedDB key names the active connection (`queryCacheStorageKey`), so a client that switches servers never shows another server's data.
+- Sign-out and a refused Web Access token delete the saved copy (`clearPersistedQueryCache`).
+- The saved cache is dropped when the app version changes or after 7 days.
+
 ### useSessionStatePersistence
 
 Handles per-session state that's stored in session files (not ui-state.json):
@@ -184,11 +194,11 @@ export const useUIStore = create<UIState>()(
 )
 ```
 
-### TanStack Query with Tauri Commands
+### TanStack Query with Go Commands
 
 ```typescript
 import { useQuery, useMutation } from '@tanstack/react-query'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/lib/transport'
 
 // Query hook
 export function useUserProfile(userId: string) {

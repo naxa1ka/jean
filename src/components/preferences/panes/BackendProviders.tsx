@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
-import { invoke } from '@/lib/transport'
+import { invokeForOptionalServer } from '@/lib/transport'
+import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 import { Pencil, Plus, Trash2 } from '@/components/icons/reicon'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,6 +16,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { usePreferences, usePatchPreferences } from '@/services/preferences'
+import { isRestoredFromCache } from '@/lib/query-persistence'
 import {
   type CodexProviderProfile,
   type CustomCliProfile,
@@ -179,7 +181,10 @@ const QwenCloudEndpointSelect: React.FC<{
 )
 
 export const ClaudeProvidersSection: React.FC = () => {
-  const { data: preferences } = usePreferences()
+  const { data: preferences, dataUpdatedAt } = usePreferences()
+  // The stored cache keeps profiles without their credential env vars. Saving
+  // the list from that copy would erase them on the server.
+  const profilesRestored = isRestoredFromCache(dataUpdatedAt)
   const patchPreferences = usePatchPreferences()
   const profiles = preferences?.custom_cli_profiles ?? []
   const customModels = preferences?.custom_claude_models ?? []
@@ -191,14 +196,19 @@ export const ClaudeProvidersSection: React.FC = () => {
       description="Custom Claude CLI settings profiles (Anthropic-compatible endpoints)."
       anchorId="pref-providers-section-claude-cli"
     >
-      <CliProfilesEditor
-        profiles={profiles}
-        onSave={updated =>
-          patchPreferences.mutate({ custom_cli_profiles: updated })
-        }
-      />
+      {profilesRestored ? (
+        <p className="text-sm text-muted-foreground">Loading profiles…</p>
+      ) : (
+        <CliProfilesEditor
+          profiles={profiles}
+          onSave={updated =>
+            patchPreferences.mutate({ custom_cli_profiles: updated })
+          }
+        />
+      )}
 
       <InlineField
+        layout="stacked"
         label="Custom model IDs"
         description="Claude models released after this Jean build. They appear in the Claude model picker."
       >
@@ -223,7 +233,7 @@ export const ClaudeProvidersSection: React.FC = () => {
               })
             }
           >
-            <SelectTrigger className="w-full sm:w-80">
+            <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -273,7 +283,7 @@ export const CodexProvidersSection: React.FC = () => {
               })
             }
           >
-            <SelectTrigger className="w-full sm:w-80">
+            <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -317,6 +327,7 @@ const CliProfilesEditor: React.FC<{
   profiles: CustomCliProfile[]
   onSave: (profiles: CustomCliProfile[]) => void
 }> = ({ profiles, onSave }) => {
+  const serverId = useOptionalSettingsTargetServerId()
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const [isAdding, setIsAdding] = useState(false)
   const [editName, setEditName] = useState('')
@@ -344,7 +355,7 @@ const CliProfilesEditor: React.FC<{
     setJsonError(null)
 
     try {
-      await invoke<string>('save_cli_profile', {
+      await invokeForOptionalServer<string>(serverId, 'save_cli_profile', {
         name,
         settingsJson: editJson,
       })
@@ -408,7 +419,9 @@ const CliProfilesEditor: React.FC<{
     const profile = profiles[index]
     if (profile) {
       try {
-        await invoke('delete_cli_profile', { name: profile.name })
+        await invokeForOptionalServer(serverId, 'delete_cli_profile', {
+          name: profile.name,
+        })
       } catch (e) {
         console.error('Failed to delete CLI profile file:', e)
       }
@@ -776,6 +789,7 @@ const PiProvidersEditor: React.FC<{
   providers: PiProviderProfile[]
   onSave: (providers: PiProviderProfile[]) => void
 }> = ({ providers, onSave }) => {
+  const serverId = useOptionalSettingsTargetServerId()
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const [isAdding, setIsAdding] = useState(false)
   const [editName, setEditName] = useState('')
@@ -851,10 +865,14 @@ const PiProvidersEditor: React.FC<{
     setFetchNotice(null)
     if (!silent) setError(null)
     try {
-      const ids = await invoke<string[]>('fetch_qwencloud_models', {
-        baseUrl,
-        apiKeyEnv: (apiKeyEnvOverride ?? editApiKeyEnv).trim() || undefined,
-      })
+      const ids = await invokeForOptionalServer<string[]>(
+        serverId,
+        'fetch_qwencloud_models',
+        {
+          baseUrl,
+          apiKeyEnv: (apiKeyEnvOverride ?? editApiKeyEnv).trim() || undefined,
+        }
+      )
       if (!applyFetchedModels(ids, qwenOnly)) {
         if (!silent) {
           setError(
@@ -974,7 +992,7 @@ const PiProvidersEditor: React.FC<{
     setSaving(true)
     setError(null)
     try {
-      await invoke('upsert_pi_provider', { profile })
+      await invokeForOptionalServer(serverId, 'upsert_pi_provider', { profile })
     } catch (e) {
       setError(`Failed to write models.json: ${e}`)
       setSaving(false)
@@ -998,7 +1016,9 @@ const PiProvidersEditor: React.FC<{
     const provider = providers[index]
     if (provider) {
       try {
-        await invoke('delete_pi_provider', { name: provider.name })
+        await invokeForOptionalServer(serverId, 'delete_pi_provider', {
+          name: provider.name,
+        })
       } catch (e) {
         console.error('Failed to delete PI provider from models.json:', e)
       }

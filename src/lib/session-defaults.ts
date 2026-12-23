@@ -1,3 +1,4 @@
+import type { EffortLevel } from '@/types/chat'
 import type { CliBackend } from '@/types/preferences'
 import { DEFAULT_MODEL } from '@/store/chat-store'
 import { getModelImpliedBackend } from '@/lib/model-utils'
@@ -14,6 +15,8 @@ interface BackendModelPreferences {
   selected_devin_model?: string
   selected_antigravity_model?: string
   selected_muse_model?: string
+  selected_kiro_model?: string
+  selected_copilot_model?: string
 }
 
 export interface ModelOption {
@@ -46,7 +49,7 @@ export function resolveDefaultModelForBackend(
   availableModels?: ModelOption[]
 ): string {
   if (backend === 'codex') {
-    return preferences?.selected_codex_model ?? 'gpt-6.1-sol'
+    return preferences?.selected_codex_model ?? 'gpt-6.3-astra'
   }
   if (backend === 'opencode') {
     return preferences?.selected_opencode_model ?? 'opencode/gpt-6.1-sol'
@@ -78,6 +81,12 @@ export function resolveDefaultModelForBackend(
   if (backend === 'muse') {
     return preferences?.selected_muse_model ?? 'muse/default'
   }
+  if (backend === 'kiro') {
+    return preferences?.selected_kiro_model ?? 'kiro/auto'
+  }
+  if (backend === 'copilot') {
+    return preferences?.selected_copilot_model ?? 'copilot/auto'
+  }
   return preferences?.selected_model ?? DEFAULT_MODEL
 }
 
@@ -99,4 +108,44 @@ export function resolveSelectedModelForBackend(
     return sessionModel
   }
   return resolveDefaultModelForBackend(backend, preferences, availableModels)
+}
+
+const CODEX_EFFORT_DEFAULTS: Record<string, EffortLevel> = {
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+}
+const GROK_EFFORT_DEFAULTS: Record<string, EffortLevel> = {
+  ...CODEX_EFFORT_DEFAULTS,
+  max: 'max',
+}
+
+/** The effort level a new session of this backend starts with. */
+export function resolveDefaultEffortLevel(
+  backend: CliBackend,
+  preferences:
+    | {
+        default_effort_level?: string | null
+        default_codex_reasoning_effort?: string | null
+        default_grok_reasoning_effort?: string | null
+      }
+    | null
+    | undefined
+): EffortLevel {
+  if (backend === 'codex') {
+    return (
+      CODEX_EFFORT_DEFAULTS[
+        preferences?.default_codex_reasoning_effort ?? 'high'
+      ] ?? 'high'
+    )
+  }
+  if (backend === 'grok') {
+    return (
+      GROK_EFFORT_DEFAULTS[
+        preferences?.default_grok_reasoning_effort ?? 'high'
+      ] ?? 'high'
+    )
+  }
+  return (preferences?.default_effort_level as EffortLevel) ?? 'high'
 }

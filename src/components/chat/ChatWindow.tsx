@@ -1,4 +1,5 @@
 import { AcpPermissionsRequest } from './AcpPermissionsRequest'
+import { Kbd } from '@/components/ui/kbd'
 import {
   useCallback,
   useDeferredValue,
@@ -12,6 +13,7 @@ import {
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useSessionOpenSync } from './hooks/useSessionOpenSync'
 import { formatShortcutDisplay, DEFAULT_KEYBINDINGS } from '@/types/keybindings'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { ChatSearchBar } from './ChatSearchBar'
@@ -36,14 +38,11 @@ import { hydrateRunningSnapshot } from '@/lib/hydrate-running-snapshot'
 import { generateId } from '@/lib/uuid'
 import {
   ArrowDown,
-  ArrowUp,
   ClipboardList,
   GitBranch,
   GitMerge,
   Layers,
   Loader2,
-  Plus,
-  Square,
 } from '@/components/icons/reicon'
 import {
   useSession,
@@ -91,10 +90,9 @@ import {
 import { useLoadedLinearIssueContexts } from '@/services/linear'
 import { useLoadedSentryContexts } from '@/services/sentry'
 import { useChatStore, DEFAULT_THINKING_LEVEL } from '@/store/chat-store'
-import { usePreferences, usePatchPreferences } from '@/services/preferences'
+import { usePatchPreferences } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import { getLabelTextColor } from '@/lib/label-colors'
-import { resolveMark, useMarkDefinitions } from '@/lib/marks'
-import { getResourceServerId } from '@/lib/marks-level'
 import { parseServerResourceKey } from '@/lib/server-resource'
 import { SettingsTargetProvider } from '@/lib/settings-target'
 import {
@@ -104,6 +102,7 @@ import {
   resolveMagicPromptBackend,
   resolveMagicPromptProvider,
   resolveProviderModelId,
+  fromProviderAliasModel,
   toProviderAliasModel,
   type CliBackend,
   type CodexProviderProfile,
@@ -136,7 +135,6 @@ import {
   isPlanToolCall,
   normalizeCodexQuestions,
 } from '@/types/chat'
-import { getFilename, normalizePath } from '@/lib/path-utils'
 import { registerChatComposer } from '@/lib/chat-composer-metrics'
 import { cn } from '@/lib/utils'
 import { MermaidBlock } from '@/components/ui/markdown'
@@ -155,18 +153,12 @@ import { refreshRunStates } from '@/services/run-states'
 import { isFirstWorktreeSession } from './setup-script-visibility'
 import { TodoWidget } from './TodoWidget'
 import { AgentWidget } from './AgentWidget'
-import {
-  assistantTextParts,
-  normalizeTodosForDisplay,
-  restoreOmittedStreamingPrefix,
-} from './tool-call-utils'
+import { normalizeTodosForDisplay } from './tool-call-utils'
 import { ImagePreview } from './ImagePreview'
 import { TextFilePreview } from './TextFilePreview'
 import { SkillBadge } from './SkillBadge'
 import { FilePreview } from './FilePreview'
 import { ChatInput } from './ChatInput'
-import { useAgentMentionCandidates } from './hooks/useAgentMentionCandidates'
-import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { SessionDebugPanel } from './SessionDebugPanel'
 import { ChatToolbar } from './ChatToolbar'
 import { SendCancelButton } from './toolbar/SendCancelButton'
@@ -184,8 +176,8 @@ import { useShowTableInChat } from './hooks/useShowTableInChat'
 import type { ApprovalModelOverride } from './ApprovalModelSubmenu'
 import { resolveApprovalLabel } from './approval-label-utils'
 import { CompactStreamingTicker } from './CompactStreamingTicker'
-import { latestAgentStatus } from './agent-status'
 import { CompactMessageList } from './CompactMessageList'
+import { useLoadOlderRuns } from './hooks/useLoadOlderRuns'
 import {
   getCurrentPromptStartIndex,
   remapIndexForWindow,
@@ -194,7 +186,10 @@ import { StreamingStatusBar } from './StreamingStatusBar'
 import { ChatErrorFallback } from './ChatErrorFallback'
 import { logger } from '@/lib/logger'
 import { saveCrashState } from '@/lib/recovery'
-import { resolveSelectedModelForBackend } from '@/lib/session-defaults'
+import {
+  resolveDefaultEffortLevel,
+  resolveSelectedModelForBackend,
+} from '@/lib/session-defaults'
 import {
   isBackendAutoSteerEnabled,
   isSteerCapableBackend,
@@ -202,24 +197,15 @@ import {
 import { ErrorBanner } from './ErrorBanner'
 import type { MessageListHandle } from './message-list-handle'
 import { RecentContexts } from './RecentContexts'
-import {
-  buildPromptAttachmentMetadata,
-  encodePromptAttachmentMetadata,
-  isAgentUpdateTurn,
-  splitAgentUpdateTurns,
-  stripAllMarkers,
-} from './message-content-utils'
 import { useUIStore } from '@/store/ui-store'
 import { buildMcpConfigJson } from '@/services/mcp'
 import { CHECK_GITHUB_ISSUES_PROMPT } from '@/lib/github-discovery-prompt'
 import { routeCurrentSessionMagicPrompt } from '@/lib/magic-prompt-pty'
+import type { CustomMagicCommandDetail } from '@/lib/custom-magic-command'
 import { buildCommentAndCloseIssuePrompt } from '@/lib/github-issue-close-prompt'
 import { buildCommitInSessionPrompt } from '@/lib/commit-in-session-prompt'
-import {
-  agentExecutionMode,
-  NO_SESSION_LABELS,
-  type McpServerInfo,
-} from '@/types/chat'
+import { withCloseSessionStep } from '@/lib/close-session-prompt'
+import type { McpServerInfo } from '@/types/chat'
 import { useGitStatus } from '@/services/git-status'
 import { useRemotePicker } from '@/hooks/useRemotePicker'
 import {
@@ -227,7 +213,7 @@ import {
   providerSupportsAdaptiveThinking,
   targetUsesEffort,
 } from '@/lib/model-utils'
-import { copyToClipboard, copyHtmlToClipboard } from '@/lib/clipboard'
+import { copyPromptToClipboard, findTurnPrompt } from './user-prompt-chrome'
 import {
   useClaudeCliAuth,
   useClaudeCliStatus,
@@ -245,9 +231,9 @@ import {
   useModelCatalog,
 } from '@/services/model-catalog'
 import { useAvailablePiModels } from '@/services/pi-cli'
-import { usePrStatus } from '@/services/pr-status'
+import { usePrStatus, usePrStatusEvents } from '@/services/pr-status'
 import type { PrDisplayStatus, CheckStatus } from '@/types/pr-status'
-import type { QueuedMessage, Session } from '@/types/chat'
+import type { ExecutionMode, QueuedMessage, Session } from '@/types/chat'
 import type { DiffRequest } from '@/types/git-diff'
 import {
   getEffectiveSessionWaiting,
@@ -279,14 +265,22 @@ const LinkedProjectsModal = lazyWithPreload(() =>
     default: mod.LinkedProjectsModal,
   }))
 )
+// The terminal (xterm) is large and only shown on request, so the chat
+// renders without waiting for it.
+const TerminalPanel = lazyWithPreload(() =>
+  import('./TerminalPanel').then(mod => ({ default: mod.TerminalPanel }))
+)
+const FullScreenTerminalSurface = lazyWithPreload(() =>
+  import('./FullScreenTerminalSurface').then(mod => ({
+    default: mod.FullScreenTerminalSurface,
+  }))
+)
 import {
   ResizablePanelGroup,
   ResizablePanel,
   ResizableHandle,
   type ImperativePanelHandle,
 } from '@/components/ui/resizable'
-import { TerminalPanel } from './TerminalPanel'
-import { FullScreenTerminalSurface } from './FullScreenTerminalSurface'
 import { useTerminalStore } from '@/store/terminal-store'
 
 // Extracted hooks (useStreamingEvents is now in App.tsx for global persistence)
@@ -300,7 +294,6 @@ import { useChatWindowEvents } from './hooks/useChatWindowEvents'
 import { useInvestigateHandlers } from './hooks/useInvestigateHandlers'
 import { useMcpServerResolution } from './hooks/useMcpServerResolution'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
-import { ReplyBubbles } from './ReplyBubble'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useToolbarHandlers } from './hooks/useToolbarHandlers'
 import { useMessageSending } from './hooks/useMessageSending'
@@ -324,7 +317,6 @@ const MESSAGES_BOTTOM_INSET = 'calc(var(--chat-composer-height, 0px) + 1.5rem)'
 // Using these constants ensures referential equality for empty states
 const EMPTY_TOOL_CALLS: ToolCall[] = []
 const EMPTY_CONTENT_BLOCKS: ContentBlock[] = []
-const EMPTY_TEXT_PARTS: string[] = []
 const EMPTY_PENDING_IMAGES: PendingImage[] = []
 const EMPTY_PENDING_TEXT_FILES: PendingTextFile[] = []
 const EMPTY_PENDING_FILES: PendingFile[] = []
@@ -363,11 +355,6 @@ function useStableMutation<T extends { mutate: unknown; mutateAsync: unknown }>(
   return useMemo(() => ({ mutate, mutateAsync }), [mutate, mutateAsync])
 }
 
-/** Tool calls that wait for the user and must stay visible in a quiet chat. */
-function needsUserInput(toolCall: ToolCall): boolean {
-  return isAskUserQuestion(toolCall) || isPlanToolCall(toolCall)
-}
-
 interface ChatWindowProps {
   /** When true, hides terminal panel and other elements not needed in modal */
   isModal?: boolean
@@ -375,17 +362,6 @@ interface ChatWindowProps {
   worktreeId?: string
   /** Override worktree path (used in modal mode to avoid setting global state) */
   worktreePath?: string
-  /**
-   * Quiet chat (agents): history shows only prose (no tool calls), and while
-   * a turn runs only this label and the timer instead of tool activity.
-   * Questions and plans still render because they need the user.
-   */
-  workingLabel?: string
-  /**
-   * Agent chat (not inside a project): `@` mentions agents, remote Jeans,
-   * and projects instead of files.
-   */
-  agentChat?: boolean
 }
 
 // PERFORMANCE: memoized - props are primitives, so parents re-rendering
@@ -400,6 +376,8 @@ export const ChatWindow = memo(function ChatWindow(
         LoadContextModal.preload,
         LinkedProjectsModal.preload,
         MermaidBlock.preload,
+        TerminalPanel.preload,
+        FullScreenTerminalSurface.preload,
       ]),
     []
   )
@@ -416,12 +394,13 @@ export const ChatWindow = memo(function ChatWindow(
   )
 })
 
+/** A session refetch faster than this does not show the Syncing pill. */
+const SESSION_SYNC_BADGE_DELAY_MS = 400
+
 const ChatWindowContent = memo(function ChatWindowContent({
   isModal = false,
   worktreeId: propWorktreeId,
   worktreePath: propWorktreePath,
-  workingLabel,
-  agentChat = false,
 }: ChatWindowProps = {}) {
   const isMobile = useIsMobile()
   const zenMode = useUIStore(state => state.zenMode)
@@ -459,14 +438,9 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const completedDurationMs = useChatStore(state =>
     activeSessionId ? (state.completedDurations[activeSessionId] ?? null) : null
   )
-  // Session marks for the top-right badges
-  const sessionLabels = useChatStore(state =>
-    activeSessionId
-      ? (state.sessionLabels[activeSessionId] ?? NO_SESSION_LABELS)
-      : NO_SESSION_LABELS
-  )
-  const markDefinitions = useMarkDefinitions(
-    activeWorktreeId ? getResourceServerId(activeWorktreeId) : undefined
+  // Session label for top-right badge
+  const sessionLabel = useChatStore(state =>
+    activeSessionId ? (state.sessionLabels[activeSessionId] ?? null) : null
   )
 
   // Function selectors - these return stable function references
@@ -618,10 +592,25 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const isSessionSwitching = sessionRenderTarget !== activeSessionTarget
 
   // Load the active session's messages (uses deferred ID for concurrent rendering)
-  const { data: session, isLoading } = useSession(
+  const {
+    data: session,
+    isLoading,
+    isFetching: isSessionFetching,
+  } = useSession(
     deferredSessionId,
     sessionRenderTarget.worktreeId,
     sessionRenderTarget.worktreePath
+  )
+  // Cached messages show at once. The pill covers only the refetch that
+  // starts when a running session opens, and waits a moment so a fast one
+  // does not flash it. A stopped session's cache is kept current by
+  // cache:invalidate, so its refetch runs silently.
+  const isCachedSessionRunning =
+    isSendingForSession || !!session?.messages.at(-1)?.id.startsWith('running-')
+  const isSessionSyncing = useSessionOpenSync(
+    deferredSessionId,
+    !!session && isSessionFetching && isCachedSessionRunning,
+    SESSION_SYNC_BADGE_DELAY_MS
   )
 
   // Opening a session asks the backend for that session's run state, so a
@@ -780,7 +769,8 @@ const ChatWindowContent = memo(function ChatWindowContent({
     isSessionSwitching,
   ])
 
-  const { data: preferences } = usePreferences()
+  // Magic settings merged with this worktree's project overrides.
+  const preferences = useMagicPreferences({ worktreeId: activeWorktreeId })
   const patchPreferences = usePatchPreferences()
   const sessionModalOpen = useUIStore(state => state.sessionChatModalOpen)
   const focusChatShortcut = formatShortcutDisplay(
@@ -818,9 +808,8 @@ const ChatWindowContent = memo(function ChatWindowContent({
 
   // Fetch projects to get project path for run toggle
   const { data: projects } = useProjects()
-  const project = worktree
-    ? projects?.find(p => p.id === worktree.project_id)
-    : null
+  const projectId = worktree?.project_id
+  const project = projectId ? projects?.find(p => p.id === projectId) : null
 
   // Git status for pull indicator
   const { data: gitStatus } = useGitStatus(activeWorktreeId ?? null)
@@ -882,6 +871,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
     gitStatus?.branch_diff_removed ?? worktree?.cached_branch_diff_removed ?? 0
 
   // PR status for dynamic PR button
+  usePrStatusEvents() // Listen for PR status updates
   const { data: prStatus } = usePrStatus(activeWorktreeId ?? null)
   // Use live status if available, otherwise fall back to cached
   const displayStatus =
@@ -893,9 +883,13 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const mergeableStatus = prStatus?.mergeable ?? undefined
 
   // Run scripts for this worktree (used by CMD+R keybinding)
-  const { data: runScripts = [] } = useRunScripts(activeWorktreePath ?? null)
+  const { data: runScripts = [] } = useRunScripts(
+    activeWorktreePath ?? null,
+    activeWorktreeId
+  )
   const { data: packageScripts = [] } = usePackageScripts(
-    activeWorktreePath ?? null
+    activeWorktreePath ?? null,
+    activeWorktreeId ? { worktreeId: activeWorktreeId } : null
   )
   const handleRunCommand = useCallback(
     (command: string) => {
@@ -1040,10 +1034,14 @@ const ChatWindowContent = memo(function ChatWindowContent({
   )
   // A custom provider offers only the opus/sonnet/haiku aliases, so the
   // first-party default (`claude-opus-5-5`) becomes its alias (`opus`).
+  // The other way, an alias saved under a provider that is not active now
+  // becomes the first-party id (`opus` -> `claude-opus-5-5`).
   const selectedModel =
-    selectedBackend === 'claude' && isCustomProvider
-      ? toProviderAliasModel(resolvedModel)
-      : resolvedModel
+    selectedBackend !== 'claude'
+      ? resolvedModel
+      : isCustomProvider
+        ? toProviderAliasModel(resolvedModel)
+        : fromProviderAliasModel(resolvedModel)
   const buildNewContextLabel = resolveApprovalLabel(
     'build',
     preferences,
@@ -1070,26 +1068,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
     defaultThinkingLevel
 
   // Per-session effort level, falls back to preferences default (backend-aware)
-  const defaultEffortLevel = isCodexBackend
-    ? ((
-        {
-          low: 'low',
-          medium: 'medium',
-          high: 'high',
-          xhigh: 'xhigh',
-        } as Record<string, EffortLevel>
-      )[preferences?.default_codex_reasoning_effort ?? 'high'] ?? 'high')
-    : isGrokBackend
-      ? ((
-          {
-            low: 'low',
-            medium: 'medium',
-            high: 'high',
-            xhigh: 'xhigh',
-            max: 'max',
-          } as Record<string, EffortLevel>
-        )[preferences?.default_grok_reasoning_effort ?? 'high'] ?? 'high')
-      : ((preferences?.default_effort_level as EffortLevel) ?? 'high')
+  const defaultEffortLevel = resolveDefaultEffortLevel(
+    selectedBackend,
+    preferences
+  )
   const sessionEffortLevel = useChatStore(state =>
     deferredSessionId ? state.effortLevels[deferredSessionId] : undefined
   )
@@ -1184,25 +1166,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
       ? (state.streamingContentBlocks[activeSessionId] ?? EMPTY_CONTENT_BLOCKS)
       : EMPTY_CONTENT_BLOCKS
   )
-  // Quiet (agent) chats hide tool activity: show the agent's text while it
-  // works, one bubble per part, so the user sees its progress messages
-  const quietStreamingParts = useMemo(
-    () =>
-      workingLabel
-        ? assistantTextParts(
-            restoreOmittedStreamingPrefix(
-              streamingContent,
-              currentStreamingContentBlocks
-            ),
-            streamingContent
-          )
-        : EMPTY_TEXT_PARTS,
-    [workingLabel, currentStreamingContentBlocks, streamingContent]
-  )
-  const agentStatus = useMemo(
-    () => (workingLabel ? latestAgentStatus(currentToolCalls) : undefined),
-    [workingLabel, currentToolCalls]
-  )
   // Per-session input - check if there's any input for submit button state
   // PERFORMANCE: Track hasValue via callback from ChatInput instead of store subscription
   // ChatInput notifies on mount, session change, and empty/non-empty boundary changes
@@ -1218,9 +1181,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
         defaultExecutionMode)
       : defaultExecutionMode
   )
-  const executionMode = agentChat
-    ? agentExecutionMode(selectedBackend, storedExecutionMode)
-    : storedExecutionMode
+  const executionMode = storedExecutionMode
   // Whether this session is waiting for user input (AskUserQuestion/ExitPlanMode)
   const rawIsWaitingForInput = useChatStore(state =>
     activeSessionId
@@ -1497,16 +1458,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const enabledMcpServersRef = useRef(enabledMcpServers)
   const mcpServersDataRef = useRef<McpServerInfo[]>(availableMcpServers)
   const selectedBackendRef = useRef(selectedBackend)
-  const mentionCandidates = useAgentMentionCandidates(
-    agentChat,
-    targetServerId ?? LOCAL_SERVER_ID
-  )
-  const mentionCandidatesRef = useRef(mentionCandidates)
 
   // Keep refs in sync with current values (layout effect keeps render pure)
   useLayoutEffect(() => {
     activeSessionIdRef.current = activeSessionId
-    mentionCandidatesRef.current = mentionCandidates
     activeWorktreeIdRef.current = activeWorktreeId
     activeWorktreePathRef.current = activeWorktreePath
     selectedModelRef.current = selectedModel
@@ -1629,6 +1584,16 @@ const ChatWindowContent = memo(function ChatWindowContent({
       !isLoading && !isSessionsLoading && !isSessionSwitching && !!session,
     isSending,
   })
+
+  // A session opens with its latest run; older runs load on scroll to top.
+  const hasOlderRuns = (session?.loaded_run_start_index ?? 0) > 0
+  const { loading: isLoadingOlderRuns, loadOlder: loadOlderRuns } =
+    useLoadOlderRuns(
+      deferredSessionId,
+      hasOlderRuns && !isSessionSwitching,
+      scrollViewportRef,
+      session?.messages.length ?? 0
+    )
 
   // The composer floats over the messages so text stays visible beside it.
   // Publish its height as a CSS var: messages pad by it so the last line can
@@ -1902,7 +1867,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
     mcpServersDataRef,
     enabledMcpServersRef,
     selectedBackendRef,
-    mentionCandidatesRef,
     preferences,
     sendMessage,
     createSession,
@@ -2043,11 +2007,19 @@ const ChatWindowContent = memo(function ChatWindowContent({
     handleClearClaudeGoal,
   ])
 
-  // Sends a magic prompt to this session with the selected backend/model/mode
+  // Sends a magic prompt to this session with the selected backend/model/mode.
+  // `executionMode` switches the session's mode for this and later runs.
   const sendMagicPrompt = useCallback(
-    (message: string) => {
+    (prompt: string, closeSession = false, executionMode?: ExecutionMode) => {
+      const message = withCloseSessionStep(
+        prompt,
+        closeSession ? activeSessionId : null
+      )
       if (routeCurrentSessionMagicPrompt(activeSessionId, message) !== 'chat') {
         return
+      }
+      if (executionMode && activeSessionId) {
+        setExecutionMode(activeSessionId, executionMode)
       }
       sendMessageNow({
         id: generateId(),
@@ -2058,7 +2030,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
         pendingTextFiles: [],
         model: selectedModelRef.current,
         provider: selectedProviderRef.current,
-        executionMode: executionModeRef.current,
+        executionMode: executionMode ?? executionModeRef.current,
         thinkingLevel: selectedThinkingLevelRef.current,
         effortLevel: usesEffortFor(
           selectedBackendRef.current,
@@ -2071,31 +2043,56 @@ const ChatWindowContent = memo(function ChatWindowContent({
         queuedAt: Date.now(),
       })
     },
-    [activeSessionId, getMcpConfig, sendMessageNow]
+    [activeSessionId, getMcpConfig, sendMessageNow, setExecutionMode]
   )
 
-  const handleCommitInSession = useCallback(() => {
-    const closeIssueNumbers = preferences?.commit_close_issue
-      ? [
-          ...(worktree?.issue_number ? [worktree.issue_number] : []),
-          ...(loadedIssueContexts ?? []).map(ctx => ctx.number),
-        ]
-      : []
-    sendMagicPrompt(buildCommitInSessionPrompt(closeIssueNumbers))
-  }, [
-    loadedIssueContexts,
-    preferences?.commit_close_issue,
-    sendMagicPrompt,
-    worktree?.issue_number,
-  ])
+  // Custom magic command with target current_session: send in the active
+  // session of this worktree. False tells the runner to open a new session.
+  const handleCustomCommand = useCallback(
+    (detail: CustomMagicCommandDetail) => {
+      if (!activeSessionId || detail.worktreeId !== activeWorktreeId) {
+        return false
+      }
+      sendMagicPrompt(detail.prompt, false, detail.executionMode)
+      return true
+    },
+    [activeSessionId, activeWorktreeId, sendMagicPrompt]
+  )
 
-  const handleCommentAndCloseIssue = useCallback(() => {
-    if (!loadedIssueContexts?.length) {
-      toast.error('No GitHub issue attached to this session or worktree')
-      return
-    }
-    sendMagicPrompt(buildCommentAndCloseIssuePrompt(loadedIssueContexts))
-  }, [loadedIssueContexts, sendMagicPrompt])
+  const handleCommitInSession = useCallback(
+    (closeSession = false) => {
+      const closeIssueNumbers = preferences?.commit_close_issue
+        ? [
+            ...(worktree?.issue_number ? [worktree.issue_number] : []),
+            ...(loadedIssueContexts ?? []).map(ctx => ctx.number),
+          ]
+        : []
+      sendMagicPrompt(
+        buildCommitInSessionPrompt(closeIssueNumbers),
+        closeSession
+      )
+    },
+    [
+      loadedIssueContexts,
+      preferences?.commit_close_issue,
+      sendMagicPrompt,
+      worktree?.issue_number,
+    ]
+  )
+
+  const handleCommentAndCloseIssue = useCallback(
+    (closeSession = false) => {
+      if (!loadedIssueContexts?.length) {
+        toast.error('No GitHub issue attached to this session or worktree')
+        return
+      }
+      sendMagicPrompt(
+        buildCommentAndCloseIssuePrompt(loadedIssueContexts),
+        closeSession
+      )
+    },
+    [loadedIssueContexts, sendMagicPrompt]
+  )
 
   // Git operations hook - handles commit, PR, review, merge operations
   const {
@@ -2136,7 +2133,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
   })
 
   // Wrap push/pull/commit-and-push with remote picker for multi-remote repos
-  const pickRemoteOrRun = useRemotePicker(activeWorktreePath)
+  const pickRemoteOrRun = useRemotePicker(
+    activeWorktreePath,
+    activeWorktreeId ? { worktreeId: activeWorktreeId } : null
+  )
 
   const handlePushWithPicker = useCallback(
     () =>
@@ -2365,6 +2365,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
     handleInvestigateWorkflowRun,
     handleInvestigate,
     handleReviewComments,
+    handleCustomCommand,
     isModal,
     sessionModalOpen,
   })
@@ -2480,37 +2481,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
 
   // Copy a sent user message to the clipboard with attachment metadata
   // When pasted back, ChatInput detects the custom format and restores attachments
-  const handleCopyToInput = useCallback(async (message: ChatMessage) => {
-    // Extract clean text (without attachment markers)
-    const cleanText = stripAllMarkers(message.content)
-
-    const metadata = buildPromptAttachmentMetadata(message.content, path => {
-      const parts = normalizePath(path).split('/')
-      const skillsIdx = parts.findIndex(p => p === 'skills')
-      return skillsIdx >= 0 && parts[skillsIdx + 1]
-        ? (parts[skillsIdx + 1] ?? getFilename(path))
-        : getFilename(path)
-    })
-    const encodedMetadata = encodePromptAttachmentMetadata(metadata)
-    // Write to clipboard: plain text + HTML with embedded metadata. If rich
-    // clipboard writes are unavailable, fall back to clean plain text so normal
-    // external paste targets never receive Jean metadata comments.
-    const escapedCleanText = cleanText
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-    const htmlContent = `<span data-jean-prompt="${encodedMetadata}">${escapedCleanText}</span>`
-
-    try {
-      await copyHtmlToClipboard(htmlContent, cleanText, cleanText)
-      toast.success('Prompt copied')
-    } catch {
-      // User-safe fallback: avoid leaking Jean metadata comments into normal
-      // external paste targets when rich clipboard writes are unavailable.
-      await copyToClipboard(cleanText)
-      toast.success('Prompt copied')
-    }
-  }, [])
+  const handleCopyToInput = useCallback(
+    (message: ChatMessage) => copyPromptToClipboard(message.content),
+    []
+  )
 
   // Window event listeners (focus, plan, git-diff, cancel, create-session, plan approval, etc.)
   useChatWindowEvents({
@@ -2519,7 +2493,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
     activeWorktreeId,
     activeWorktreePath,
     isModal,
-    allowPlanMode: !agentChat,
     session,
     gitStatus,
     setDiffRequest,
@@ -2658,18 +2631,17 @@ const ChatWindowContent = memo(function ChatWindowContent({
       streamingToolCalls: currentToolCalls,
     }
   )
-  // Agent replies to automatic updates show in the agent's Updates panel
   const messages = useMemo(
     () =>
-      splitAgentUpdateTurns(
-        hideTrailingInFlightMessage
-          ? rawSessionMessages.slice(0, -1)
-          : rawSessionMessages
-      ).chat,
+      hideTrailingInFlightMessage
+        ? rawSessionMessages.slice(0, -1)
+        : rawSessionMessages,
     [rawSessionMessages, hideTrailingInFlightMessage]
   )
-  const isUpdateTurnStreaming =
-    isSending && isAgentUpdateTurn(rawSessionMessages)
+  const streamingTurnPrompt = useMemo(
+    () => findTurnPrompt(rawSessionMessages, rawSessionMessages.length),
+    [rawSessionMessages]
+  )
 
   // Pre-calculate last plan message index for approve button logic
   const lastPlanMessageIndex = useMemo(() => {
@@ -2686,8 +2658,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
     return -1
   }, [messages])
 
-  // Simple agent chat uses a single-line pill composer
-  const pillComposer = Boolean(workingLabel)
   // Zen mode shows only the current prompt. Other chats show the full
   // history, and the prompt spacer scrolls a new prompt to the top.
   const zenStartIndex = useMemo(
@@ -2785,13 +2755,15 @@ const ChatWindowContent = memo(function ChatWindowContent({
           codeRabbitPrAvailable={Boolean(worktree?.pr_number)}
         />
         {isTerminalPrimarySurface ? (
-          <FullScreenTerminalSurface
-            worktreeId={activeWorktreeId}
-            worktreePath={activeWorktreePath}
-            sessionId={activeSessionId}
-            terminalId={sessionTerminalId}
-            showMagicButton={!isModal && !zenMode && !project?.server}
-          />
+          <Suspense fallback={null}>
+            <FullScreenTerminalSurface
+              worktreeId={activeWorktreeId}
+              worktreePath={activeWorktreePath}
+              sessionId={activeSessionId}
+              terminalId={sessionTerminalId}
+              showMagicButton={!isModal && !zenMode && !project?.server}
+            />
+          </Suspense>
         ) : isTerminalAwaitingReconnect ? (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6">
             <div className="flex max-w-md flex-col items-center gap-3 text-center">
@@ -2855,24 +2827,26 @@ const ChatWindowContent = memo(function ChatWindowContent({
                     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
                         {/* Top-right session label - absolute positioned to avoid covering content */}
-                        {sessionLabels.length > 0 && (
-                          <div className="absolute top-2 right-4 z-20 flex gap-1">
-                            {sessionLabels.map(label => {
-                              const mark = resolveMark(label, markDefinitions)
-                              return (
-                                <span
-                                  key={label.name}
-                                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium"
-                                  style={{
-                                    backgroundColor: mark.color,
-                                    color: getLabelTextColor(mark.color),
-                                  }}
-                                >
-                                  {mark.icon && <span>{mark.icon}</span>}
-                                  {mark.name}
-                                </span>
-                              )
-                            })}
+                        {sessionLabel && (
+                          <div className="absolute top-2 right-4 z-20">
+                            <span
+                              className="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium"
+                              style={{
+                                backgroundColor: sessionLabel.color,
+                                color: getLabelTextColor(sessionLabel.color),
+                              }}
+                            >
+                              {sessionLabel.name}
+                            </span>
+                          </div>
+                        )}
+                        {isSessionSyncing && !isSessionSwitching && (
+                          <div
+                            role="status"
+                            className="pointer-events-none absolute top-[calc(var(--chat-top-inset,0px)+0.5rem)] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border bg-background/90 px-2.5 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur"
+                          >
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            Syncing…
                           </div>
                         )}
                         <ChatSearchBar
@@ -2914,7 +2888,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                 activeWorktreeId &&
                                 activeWorktreePath &&
                                 activeSessionId && (
-                                  <div className="text-[0.625rem] text-muted-foreground/50 bg-muted/30 rounded font-mono">
+                                  <div className="text-[0.625rem] text-muted-foreground bg-muted/30 rounded font-mono">
                                     <SessionDebugPanel
                                       worktreeId={activeWorktreeId}
                                       worktreePath={activeWorktreePath}
@@ -2962,6 +2936,21 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                 </div>
                               ) : (
                                 <>
+                                  {hasOlderRuns && (
+                                    <button
+                                      type="button"
+                                      className="mx-auto flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-70"
+                                      disabled={isLoadingOlderRuns}
+                                      onClick={loadOlderRuns}
+                                    >
+                                      {isLoadingOlderRuns && (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      )}
+                                      {isLoadingOlderRuns
+                                        ? 'Loading earlier messages…'
+                                        : 'Load earlier messages'}
+                                    </button>
+                                  )}
                                   {session?.delegated_by && (
                                     <DelegatedByRow
                                       delegator={session.delegated_by}
@@ -2978,7 +2967,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                     )}
                                   <CompactMessageList
                                     ref={virtualizedListRef}
-                                    hideToolActivity={Boolean(workingLabel)}
                                     onSendAnswer={sendMagicPrompt}
                                     messages={compactMessages}
                                     scrollContainerRef={scrollViewportRef}
@@ -3050,51 +3038,29 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                 <div>
                                   {(currentStreamingContentBlocks.length > 0 ||
                                     currentToolCalls.length > 0 ||
-                                    streamingContent.trim().length > 0) &&
-                                    ((!workingLabel &&
-                                      !isUpdateTurnStreaming) ||
-                                      currentToolCalls.some(
-                                        needsUserInput
-                                      )) && (
-                                      <CompactStreamingTicker
-                                        sessionId={activeSessionId}
-                                        bubble={Boolean(workingLabel)}
-                                        contentBlocks={
-                                          currentStreamingContentBlocks
-                                        }
-                                        toolCalls={currentToolCalls}
-                                        streamingContent={streamingContent}
-                                        onQuestionAnswer={
-                                          handleResolvedQuestionAnswer
-                                        }
-                                        onQuestionSkip={
-                                          handleResolvedQuestionSkip
-                                        }
-                                        onFileClick={setViewingFilePath}
-                                        worktreePath={activeWorktreePath}
-                                        isQuestionAnswered={isQuestionAnswered}
-                                        getSubmittedAnswers={
-                                          getSubmittedAnswers
-                                        }
-                                        areQuestionsSkipped={
-                                          areQuestionsSkipped
-                                        }
-                                      />
-                                    )}
-                                  {quietStreamingParts.length > 0 &&
-                                    !isUpdateTurnStreaming &&
-                                    !currentToolCalls.some(needsUserInput) && (
-                                      <div className="pb-2">
-                                        <ReplyBubbles
-                                          streaming
-                                          parts={quietStreamingParts}
-                                          sessionId={activeSessionId}
-                                        />
-                                      </div>
-                                    )}
+                                    streamingContent.trim().length > 0) && (
+                                    <CompactStreamingTicker
+                                      sessionId={activeSessionId}
+                                      contentBlocks={
+                                        currentStreamingContentBlocks
+                                      }
+                                      toolCalls={currentToolCalls}
+                                      streamingContent={streamingContent}
+                                      onQuestionAnswer={
+                                        handleResolvedQuestionAnswer
+                                      }
+                                      onQuestionSkip={
+                                        handleResolvedQuestionSkip
+                                      }
+                                      onFileClick={setViewingFilePath}
+                                      worktreePath={activeWorktreePath}
+                                      isQuestionAnswered={isQuestionAnswered}
+                                      getSubmittedAnswers={getSubmittedAnswers}
+                                      areQuestionsSkipped={areQuestionsSkipped}
+                                      turnPrompt={streamingTurnPrompt}
+                                    />
+                                  )}
                                   <StreamingStatusBar
-                                    workingLabel={workingLabel}
-                                    activityHint={agentStatus}
                                     isSending={isSending}
                                     sendStartedAt={sendStartedAt}
                                     completedDurationMs={completedDurationMs}
@@ -3174,7 +3140,9 @@ const ChatWindowContent = memo(function ChatWindowContent({
 
                               {activeSessionId &&
                                 (selectedBackend === 'grok' ||
-                                  selectedBackend === 'kimi') && (
+                                  selectedBackend === 'kimi' ||
+                                  selectedBackend === 'kiro' ||
+                                  selectedBackend === 'copilot') && (
                                   <AcpPermissionsRequest
                                     sessionId={activeSessionId}
                                   />
@@ -3326,10 +3294,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                               {/* Goal, hidden history, pinned tables, and scroll-to-bottom tabs - attached to the top edge of the composer */}
                               <div
                                 className={cn(
-                                  'absolute right-3 bottom-full flex items-end gap-1',
-                                  // Pill composer: float the tabs as pills above it
-                                  pillComposer &&
-                                    'right-5 mb-2 [&_button]:h-7 [&_button]:rounded-full [&_button]:border-b [&_button]:px-3 [&_button]:shadow-sm'
+                                  'absolute right-3 bottom-full flex items-end gap-1'
                                 )}
                               >
                                 {!zenMode && (
@@ -3440,7 +3405,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
                               {/* Subagents panel - separate section above the chat input */}
                               {!zenMode &&
                                 activeAgents.length > 0 &&
-                                !pillComposer &&
                                 !isAgentWidgetDismissed && (
                                   <AgentWidget
                                     key={`agents-${activeSessionId}`}
@@ -3484,8 +3448,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                 className={cn(
                                   'relative overflow-hidden transition-[background-color,border-color,box-shadow] duration-150 focus-within:border-border/60 sm:rounded-lg',
                                   COMPOSER_SURFACE_CLASS,
-                                  pillComposer &&
-                                    'mx-2 mb-4 rounded-[22px] border sm:mx-0 sm:mb-3 sm:rounded-[22px]',
                                   activeSessionId &&
                                     currentQueuedMessages.length > 0 &&
                                     'sm:rounded-t-none',
@@ -3495,25 +3457,15 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                 style={
                                   !isMobile
                                     ? undefined
-                                    : pillComposer
-                                      ? // Keep the pill one line tall: clear the home indicator outside it
-                                        {
-                                          marginBottom:
-                                            'max(var(--safe-area-bottom, 0px), 1rem)',
-                                        }
-                                      : {
-                                          paddingBottom:
-                                            'var(--safe-area-bottom)',
-                                        }
+                                    : {
+                                        paddingBottom:
+                                          'var(--safe-area-bottom)',
+                                      }
                                 }
                               >
                                 {executionMode === 'plan' && (
                                   <div
-                                    className={cn(
-                                      'flex items-start gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning',
-                                      pillComposer &&
-                                        'rounded-t-[20px] px-3 py-1.5'
-                                    )}
+                                    className="flex items-start gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning"
                                     role="status"
                                   >
                                     <ClipboardList className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -3600,27 +3552,14 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                   className={cn(
                                     zenMode &&
                                       'flex items-center overflow-hidden',
-                                    zenMode && 'max-h-20',
-                                    pillComposer && 'flex items-end gap-2 p-1.5'
+                                    zenMode && 'max-h-20'
                                   )}
                                 >
-                                  {pillComposer && (
-                                    <button
-                                      type="button"
-                                      onClick={handleToolbarAttach}
-                                      aria-label="Attach files"
-                                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-                                    >
-                                      <Plus className="h-4 w-4" />
-                                    </button>
-                                  )}
                                   {/* Textarea section */}
                                   <div
                                     className={cn(
                                       'px-4 pt-3 pb-2 md:px-6',
-                                      zenMode && 'min-w-0 flex-1',
-                                      pillComposer &&
-                                        'min-w-0 flex-1 p-0 md:px-1'
+                                      zenMode && 'min-w-0 flex-1'
                                     )}
                                   >
                                     <ChatInput
@@ -3664,38 +3603,11 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                       inputRef={inputRef}
                                       installedBackends={installedBackends}
                                       selectedBackend={selectedBackend}
-                                      pill={pillComposer}
-                                      mentionCandidates={mentionCandidates}
                                     />
                                   </div>
 
                                   {/* Bottom toolbar */}
-                                  {pillComposer ? (
-                                    isSending && !hasInputValue ? (
-                                      <button
-                                        type="button"
-                                        onClick={handleCancel}
-                                        aria-label="Stop"
-                                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90"
-                                      >
-                                        <Square className="h-3.5 w-3.5" />
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="submit"
-                                        disabled={
-                                          !hasInputValue &&
-                                          !hasPendingAttachments
-                                        }
-                                        aria-label={
-                                          isSending ? 'Queue' : 'Send'
-                                        }
-                                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-40"
-                                      >
-                                        <ArrowUp className="h-4 w-4" />
-                                      </button>
-                                    )
-                                  ) : zenMode ? (
+                                  {zenMode ? (
                                     <div className="shrink-0 pr-3">
                                       <SendCancelButton
                                         isSending={isSending}
@@ -3728,7 +3640,6 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                         }
                                         hasInputValue={hasInputValue}
                                         executionMode={executionMode}
-                                        hidePlanMode={agentChat}
                                         selectedBackend={selectedBackend}
                                         isDevinCloud={
                                           selectedBackend === 'devin' &&
@@ -3775,6 +3686,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                         activeSessionId={activeSessionId}
                                         projectId={worktree?.project_id}
                                         runScripts={runScripts}
+                                        sessionLatestUsage={
+                                          session?.latest_usage
+                                        }
+                                        sessionTotalUsage={session?.total_usage}
                                         loadedIssueContexts={
                                           loadedIssueContexts ??
                                           EMPTY_ISSUE_CONTEXTS
@@ -3953,10 +3868,12 @@ const ChatWindowContent = memo(function ChatWindowContent({
                       onCollapse={handleTerminalCollapse}
                       onExpand={handleTerminalExpand}
                     >
-                      <TerminalPanel
-                        isCollapsed={!terminalVisible}
-                        onExpand={handleTerminalExpand}
-                      />
+                      <Suspense fallback={null}>
+                        <TerminalPanel
+                          isCollapsed={!terminalVisible}
+                          onExpand={handleTerminalExpand}
+                        />
+                      </Suspense>
                     </ResizablePanel>
                   </>
                 )}
@@ -4064,9 +3981,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                     </div>
                   </div>
                 </div>
-                <kbd className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-                  P
-                </kbd>
+                <Kbd>P</Kbd>
               </Button>
               <Button
                 variant="outline"
@@ -4082,9 +3997,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                     </div>
                   </div>
                 </div>
-                <kbd className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-                  S
-                </kbd>
+                <Kbd>S</Kbd>
               </Button>
               <Button
                 variant="outline"
@@ -4100,9 +4013,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                     </div>
                   </div>
                 </div>
-                <kbd className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-                  R
-                </kbd>
+                <Kbd>R</Kbd>
               </Button>
             </div>
             <AlertDialogFooter>

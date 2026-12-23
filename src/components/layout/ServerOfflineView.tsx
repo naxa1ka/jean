@@ -22,13 +22,27 @@ export function useUnreachableServer(
     : snapshot
 }
 
+/** The server that owns `resourceKey` while it is online again but still
+ *  loading what changed during its drop, else null. */
+export function useSyncingServer(
+  resourceKey: string | null | undefined
+): ServerConnectionSnapshot | null {
+  const snapshots = useServerConnectionSnapshots()
+  const serverId = resourceKey
+    ? parseServerResourceKey(resourceKey)?.serverId
+    : undefined
+  const snapshot = serverId ? snapshots.get(serverId) : undefined
+  return snapshot?.status === 'online' && snapshot.syncing ? snapshot : null
+}
+
 export function ServerOfflineView({
   server,
 }: {
   server: ServerConnectionSnapshot
 }) {
-  const neverConnected =
-    server.status === 'connecting' && server.lastConnectedAt === null
+  // A dropped machine reconnects by itself (wake, network change, backoff).
+  const connecting = server.status === 'connecting'
+  const neverConnected = connecting && server.lastConnectedAt === null
   const detail =
     server.status === 'auth-error'
       ? (server.error ?? 'Authentication failed.')
@@ -36,7 +50,7 @@ export function ServerOfflineView({
         ? 'This server runs an incompatible Jean version.'
         : neverConnected
           ? 'Waiting for the server to respond.'
-          : 'Its projects, worktrees, and chats are not available until it reconnects.'
+          : 'Its projects, worktrees, and chats come back when it reconnects.'
 
   return (
     <div
@@ -44,7 +58,7 @@ export function ServerOfflineView({
       role="status"
       data-testid="server-offline-view"
     >
-      {neverConnected ? (
+      {connecting ? (
         <Loader2 className="size-8 animate-spin text-muted-foreground" />
       ) : (
         <WifiOff className="size-8 text-warning" />
@@ -52,7 +66,9 @@ export function ServerOfflineView({
       <h1 className="text-2xl font-bold text-foreground">
         {neverConnected
           ? `Connecting to ${server.name}…`
-          : `${server.name} is offline`}
+          : connecting
+            ? `Reconnecting to ${server.name}…`
+            : `${server.name} is offline`}
       </h1>
       <p className="max-w-md text-sm text-muted-foreground">{detail}</p>
       {!neverConnected && server.status !== 'incompatible' && (
@@ -61,7 +77,7 @@ export function ServerOfflineView({
           size="sm"
           onClick={() => reconnectRemoteServer(server.serverId)}
         >
-          Reconnect
+          {connecting ? 'Retry now' : 'Reconnect'}
         </Button>
       )}
     </div>

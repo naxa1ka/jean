@@ -26,6 +26,21 @@ export function isSessionBusy(status: SessionStatus): boolean {
   )
 }
 
+/**
+ * Splits tab-bar entries into plain tabs and running sessions that share one
+ * grouped tab. The active session keeps its own tab. Groups need 2+ sessions.
+ */
+export function groupRunningTabs<T extends { item: SessionCardData }>(
+  tabs: T[],
+  activeSessionId: string | null | undefined
+): { tabs: T[]; running: T[] } {
+  const isGrouped = (tab: T) =>
+    isRunning(tab.item) && tab.item.session.id !== activeSessionId
+  const running = tabs.filter(isGrouped)
+  if (running.length < 2) return { tabs, running: [] }
+  return { tabs: tabs.filter(tab => !isGrouped(tab)), running }
+}
+
 /** The fields that link a sub-session to the session that started it. */
 interface SessionLink {
   id: string
@@ -329,22 +344,6 @@ export function isSessionEmpty(
   return !session.message_count && !inputDrafts[session.id]?.trim()
 }
 
-/**
- * The tabs a bulk close removes: every other tab, or the tabs after `targetId`,
- * in the visible tab order. An unknown target closes nothing.
- */
-export function tabIdsToClose(
-  tabIds: readonly string[],
-  targetId: string,
-  scope: 'others' | 'right'
-): string[] {
-  const index = tabIds.indexOf(targetId)
-  if (index === -1) return []
-  return scope === 'others'
-    ? tabIds.filter(id => id !== targetId)
-    : tabIds.slice(index + 1)
-}
-
 export type SessionCloseDecision =
   | 'close-session'
   | 'confirm-session'
@@ -358,10 +357,7 @@ export type SessionCloseDecision =
  * tabs close it (the backend then creates an empty one), Recent rows ask to
  * delete the worktree. Otherwise empty sessions close at once and the rest
  * confirm first. A lead with finished sub-sessions always confirms, so the
- * dialog can offer to close them too. `bypassConfirm` (the user held the close
- * bypass modifier) turns `confirm-session` into `close-session`: the lead then
- * closes alone and its finished sub-sessions stay open. `confirm-worktree`
- * never bypasses, because deleting a worktree is permanent.
+ * dialog can offer to close them too.
  */
 export function decideSessionClose({
   target,
@@ -370,7 +366,6 @@ export function decideSessionClose({
   onLastSession,
   keepWorktree = false,
   finishedSubSessionCount = 0,
-  bypassConfirm = false,
 }: {
   target: {
     id: string
@@ -382,7 +377,6 @@ export function decideSessionClose({
   onLastSession: 'close-session' | 'confirm-worktree'
   keepWorktree?: boolean
   finishedSubSessionCount?: number
-  bypassConfirm?: boolean
 }): SessionCloseDecision {
   if (target?.archived_at) return 'noop'
   const open = openSessions(sessions)
@@ -392,7 +386,6 @@ export function decideSessionClose({
   if (isLast && onLastSession === 'confirm-worktree' && !keepWorktree) {
     return 'confirm-worktree'
   }
-  if (bypassConfirm) return 'close-session'
   return isSessionEmpty(target, inputDrafts) && finishedSubSessionCount === 0
     ? 'close-session'
     : 'confirm-session'

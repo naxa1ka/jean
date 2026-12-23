@@ -51,7 +51,7 @@ export type { ManualSessionStatus }
 export const DEFAULT_MODEL: ClaudeModel = 'claude-opus-5-5'
 
 /** Default Codex model */
-export const DEFAULT_CODEX_MODEL: CodexModel = 'gpt-6.1-sol'
+export const DEFAULT_CODEX_MODEL: CodexModel = 'gpt-6.3-astra'
 
 /** Default OpenCode model */
 export const DEFAULT_OPENCODE_MODEL = 'opencode/gpt-6.1-sol'
@@ -332,8 +332,9 @@ interface ChatUIState {
   // snapshots carrying a lower version are stale and ignored.
   runStateVersions: Record<string, number>
 
-  // Session IDs whose AI-generated names are pending
-  namingSessionIds: Record<string, boolean>
+  // Sessions whose AI-generated names are pending: the session name when
+  // naming started, or null when the server did not send it
+  namingSessionIds: Record<string, string | null>
 
   // Timestamp of last addSendingSession call per session — used to protect new sends
   // from stale completion events arriving from a previous cancelled run
@@ -532,8 +533,8 @@ interface ChatUIState {
   // Worktree loading operations (commit, pr, review, merge, pull)
   worktreeLoadingOperations: Record<string, string | null>
 
-  // User-assigned marks per session (e.g. "Needs testing"), in display order
-  sessionLabels: Record<string, LabelData[]>
+  // User-assigned labels per session (e.g. "Needs testing")
+  sessionLabels: Record<string, LabelData>
 
   // Codex `/goal` long-horizon objectives keyed by sessionId (codex backend only)
   codexGoals: Record<string, string>
@@ -541,18 +542,10 @@ interface ChatUIState {
   // Pending magic command to execute when ChatWindow mounts (from canvas navigation)
   pendingMagicCommand: {
     command: string
-    prompt?: string
-    prompts?: string[]
-    executionMode?: ExecutionMode
-    override?: { backend: CliBackend; model: string }
   } | null
   setPendingMagicCommand: (
     cmd: {
       command: string
-      prompt?: string
-      prompts?: string[]
-      executionMode?: ExecutionMode
-      override?: { backend: CliBackend; model: string }
     } | null
   ) => void
 
@@ -613,8 +606,7 @@ interface ChatUIState {
   getSessionStatusOverride: (sessionId: string) => ManualSessionStatus | null
 
   // Actions - Session label management (persisted)
-  /** Replace all marks of a session. An empty list removes the session key. */
-  setSessionLabels: (sessionId: string, labels: LabelData[]) => void
+  setSessionLabel: (sessionId: string, label: LabelData | null) => void
 
   // Actions - Plan file path management (persisted)
   setPlanFilePath: (sessionId: string, path: string | null) => void
@@ -652,7 +644,11 @@ interface ChatUIState {
   ) => void
   removeSendingSession: (sessionId: string) => void
   isSending: (sessionId: string) => boolean
-  setSessionNaming: (sessionId: string, isNaming: boolean) => void
+  setSessionNaming: (
+    sessionId: string,
+    isNaming: boolean,
+    nameAtStart?: string
+  ) => void
 
   // Actions - User-initiated sessions (auto-mark as opened on completion)
   addUserInitiatedSession: (sessionId: string) => void
@@ -687,7 +683,9 @@ interface ChatUIState {
     toolUseId: string,
     output: string,
     /** From `chat:tool-result`. Omit to keep the existing error flag. */
-    isError?: boolean
+    isError?: boolean,
+    /** Set when `output` is a preview: the full length on the server. */
+    fullOutputLength?: number
   ) => void
   /** Append a live event (Monitor notification, status change) to a tool call. */
   appendToolEvent: (
@@ -1198,6 +1196,21 @@ function clearSessionScopedState(
   }
 
   return updates
+}
+
+/**
+ * True while a session's AI name is pending. A client that missed the
+ * session-renamed event (e.g. a phone app in the background) stops showing
+ * "Generating…" once it loads a session name that differs from the name
+ * when naming started.
+ */
+export function isGeneratingSessionName(
+  namingSessionIds: Record<string, string | null>,
+  session: { id: string; name: string }
+): boolean {
+  const nameAtStart = namingSessionIds[session.id]
+  if (nameAtStart === undefined) return false
+  return nameAtStart === null || nameAtStart === session.name
 }
 
 export const useChatStore = create<ChatUIState>()(
@@ -1725,32 +1738,32 @@ export const useChatStore = create<ChatUIState>()(
         get().sessionStatusOverrides[sessionId] ?? null,
 
       // Session label management (persisted)
-      setSessionLabels: (sessionId, labels) =>
+      setSessionLabel: (sessionId, label) =>
         set(
           state => {
             const current = state.sessionLabels[sessionId]
-            if (labels.length === 0) {
+            if (label) {
+              if (
+                current?.name === label.name &&
+                current?.color === label.color &&
+                current?.pinned === label.pinned
+              ) {
+                return state
+              }
+              return {
+                sessionLabels: {
+                  ...state.sessionLabels,
+                  [sessionId]: label,
+                },
+              }
+            } else {
               if (!current) return state
               const { [sessionId]: _, ...rest } = state.sessionLabels
               return { sessionLabels: rest }
             }
-            if (
-              current?.length === labels.length &&
-              current.every(
-                (label, index) =>
-                  label.name === labels[index]?.name &&
-                  label.color === labels[index]?.color &&
-                  label.pinned === labels[index]?.pinned
-              )
-            ) {
-              return state
-            }
-            return {
-              sessionLabels: { ...state.sessionLabels, [sessionId]: labels },
-            }
           },
           undefined,
-          'setSessionLabels'
+          'setSessionLabel'
         ),
 
       // Plan file path management
@@ -1943,19 +1956,20 @@ export const useChatStore = create<ChatUIState>()(
 
       isSending: sessionId => get().sendingSessionIds[sessionId] ?? false,
 
-      setSessionNaming: (sessionId, isNaming) =>
+      setSessionNaming: (sessionId, isNaming, nameAtStart) =>
         set(
           state => {
-            if ((state.namingSessionIds[sessionId] ?? false) === isNaming)
-              return state
             if (isNaming) {
+              const value = nameAtStart ?? null
+              if (state.namingSessionIds[sessionId] === value) return state
               return {
                 namingSessionIds: {
                   ...state.namingSessionIds,
-                  [sessionId]: true,
+                  [sessionId]: value,
                 },
               }
             }
+            if (!(sessionId in state.namingSessionIds)) return state
             const { [sessionId]: _, ...rest } = state.namingSessionIds
             return { namingSessionIds: rest }
           },
@@ -2205,26 +2219,41 @@ export const useChatStore = create<ChatUIState>()(
           'addToolCall'
         ),
 
-      updateToolCallOutput: (sessionId, toolUseId, output, isError) =>
+      updateToolCallOutput: (
+        sessionId,
+        toolUseId,
+        output,
+        isError,
+        fullOutputLength
+      ) =>
         set(
           state => {
             const toolCalls = state.activeToolCalls[sessionId] ?? []
             const existing = toolCalls.find(tc => tc.id === toolUseId)
             // Store `is_error` only when true (matches Rust's skip-if-false).
             const nextIsError = (isError ?? existing?.is_error) === true
+            const full =
+              fullOutputLength != null
+                ? { full_output_length: fullOutputLength }
+                : {}
             if (existing) {
               if (
                 existing.output === output &&
+                existing.full_output_length === fullOutputLength &&
                 (existing.is_error === true) === nextIsError
               ) {
                 return state
               }
               const updatedToolCalls = toolCalls.map(tc => {
                 if (tc.id !== toolUseId) return tc
-                const { is_error: _prevIsError, ...rest } = tc
+                const {
+                  is_error: _prevIsError,
+                  full_output_length: _prevFull,
+                  ...rest
+                } = tc
                 return nextIsError
-                  ? { ...rest, output, is_error: true }
-                  : { ...rest, output }
+                  ? { ...rest, output, ...full, is_error: true }
+                  : { ...rest, output, ...full }
               })
               return {
                 activeToolCalls: {
@@ -2246,6 +2275,7 @@ export const useChatStore = create<ChatUIState>()(
                     name: 'Tool',
                     input: {},
                     output,
+                    ...full,
                     ...(nextIsError ? { is_error: true } : {}),
                   },
                 ],
@@ -2840,22 +2870,40 @@ export const useChatStore = create<ChatUIState>()(
               newState.deniedMessageContext = restContext
             }
             if (mode === 'yolo' && hasCodexApprovals) {
+              // Accept the waiting approvals, as yolo would have: a card that
+              // is only hidden leaves the run waiting. Questions and tool
+              // calls need an answer, so their cards stay.
+              const commands =
+                state.pendingCodexCommandApprovalRequests[sessionId] ?? []
+              const permissions =
+                state.pendingCodexPermissionRequests[sessionId] ?? []
               const { [sessionId]: _cmd, ...restCommandApprovals } =
                 state.pendingCodexCommandApprovalRequests
               const { [sessionId]: _, ...restPermissionRequests } =
                 state.pendingCodexPermissionRequests
-              const { [sessionId]: __, ...restUserInputs } =
-                state.pendingCodexUserInputRequests
-              const { [sessionId]: ___, ...restMcp } =
-                state.pendingCodexMcpElicitationRequests
-              const { [sessionId]: ____, ...restDynamic } =
-                state.pendingCodexDynamicToolCallRequests
               newState.pendingCodexCommandApprovalRequests =
                 restCommandApprovals
               newState.pendingCodexPermissionRequests = restPermissionRequests
-              newState.pendingCodexUserInputRequests = restUserInputs
-              newState.pendingCodexMcpElicitationRequests = restMcp
-              newState.pendingCodexDynamicToolCallRequests = restDynamic
+              const logFailure = (err: unknown) =>
+                console.error(
+                  '[chat-store] Failed to accept Codex request on yolo switch:',
+                  err
+                )
+              for (const req of commands) {
+                void invoke('respond_codex_command_approval', {
+                  sessionId,
+                  rpcId: req.rpc_id,
+                  response: { decision: 'accept', promoteToYolo: true },
+                }).catch(logFailure)
+              }
+              for (const req of permissions) {
+                void invoke('respond_codex_permissions_request', {
+                  sessionId,
+                  rpcId: req.rpc_id,
+                  permissions: req.permissions ?? {},
+                  scope: 'session',
+                }).catch(logFailure)
+              }
             }
             if (mode === 'yolo' && hasOpencodePermissions) {
               const pending =
@@ -2869,6 +2917,7 @@ export const useChatStore = create<ChatUIState>()(
                 const replyDir = req.working_dir?.trim()
                 if (!replyDir) continue
                 void invoke('respond_opencode_permission', {
+                  sessionId,
                   worktreePath: replyDir,
                   requestId: req.request_id,
                   reply: 'always',

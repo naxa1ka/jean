@@ -18,8 +18,6 @@ import { useOptionalSettingsTargetServerId } from '@/lib/settings-target'
 import { preferencesQueryKeys } from '@/services/preferences'
 import type { AppPreferences } from '@/types/preferences'
 
-const isTauri = hasBackendTransport
-
 export const piCliQueryKeys = {
   all: ['pi-cli'] as const,
   status: () => [...piCliQueryKeys.all, 'status'] as const,
@@ -38,7 +36,7 @@ export function usePiPathDetection(options?: { enabled?: boolean }) {
       version: string | null
       package_manager: string | null
     }> => {
-      if (!isTauri()) {
+      if (!hasBackendTransport()) {
         return {
           found: false,
           path: null,
@@ -73,7 +71,8 @@ export function usePiCliStatus(options?: {
   return useQuery({
     queryKey: [...piCliQueryKeys.status(), serverId ?? 'local'],
     queryFn: async (): Promise<PiCliStatus> => {
-      if (!isTauri()) return { installed: false, version: null, path: null }
+      if (!hasBackendTransport())
+        return { installed: false, version: null, path: null }
       try {
         return await invokeForOptionalServer<PiCliStatus>(
           serverId,
@@ -81,7 +80,8 @@ export function usePiCliStatus(options?: {
         )
       } catch (error) {
         logger.error('Failed to check PI CLI status', { error })
-        return { installed: false, version: null, path: null }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -91,13 +91,17 @@ export function usePiCliStatus(options?: {
   })
 }
 
-export function usePiCliAuth(options?: { enabled?: boolean }) {
-  const serverId = useOptionalSettingsTargetServerId()
+export function usePiCliAuth(options?: {
+  enabled?: boolean
+  serverId?: string
+}) {
+  const settingsServerId = useOptionalSettingsTargetServerId()
+  const serverId = options?.serverId ?? settingsServerId
   return useQuery({
     queryKey: [...piCliQueryKeys.auth(), serverId ?? 'local'],
     queryFn: async (): Promise<PiAuthStatus> => {
-      if (!isTauri())
-        return { authenticated: false, error: 'Not in Tauri context' }
+      if (!hasBackendTransport())
+        return { authenticated: false, error: 'No backend connection' }
       try {
         return await invokeForOptionalServer<PiAuthStatus>(
           serverId,
@@ -105,10 +109,8 @@ export function usePiCliAuth(options?: { enabled?: boolean }) {
         )
       } catch (error) {
         logger.error('Failed to check PI CLI auth', { error })
-        return {
-          authenticated: false,
-          error: error instanceof Error ? error.message : String(error),
-        }
+        // Keep the last known status: a failed request is not "signed out".
+        throw error
       }
     },
     enabled: options?.enabled ?? true,
@@ -122,7 +124,7 @@ export function useAvailablePiVersions(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: [...piCliQueryKeys.versions(), serverId ?? 'local'],
     queryFn: async (): Promise<PiReleaseInfo[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       return await invokeForOptionalServer<PiReleaseInfo[]>(
         serverId,
         'get_available_pi_versions'
@@ -141,7 +143,7 @@ export function useAvailablePiModels(options?: { enabled?: boolean }) {
   const query = useQuery({
     queryKey: [...piCliQueryKeys.models(), serverId ?? 'local'],
     queryFn: async (): Promise<PiModelInfo[]> => {
-      if (!isTauri()) return []
+      if (!hasBackendTransport()) return []
       return await invokeForOptionalServer<PiModelInfo[]>(
         serverId,
         'list_pi_models'
@@ -153,7 +155,7 @@ export function useAvailablePiModels(options?: { enabled?: boolean }) {
   })
 
   useEffect(() => {
-    if (!isTauri() || !query.data?.length) return
+    if (!hasBackendTransport() || !query.data?.length) return
 
     const models = query.data
     const availableValues = models.map(model => `pi/${model.id}`)

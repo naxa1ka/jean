@@ -31,6 +31,7 @@ export function dismissTransientUi(): void {
     openInModalOpen: false,
     remotePickerOpen: false,
     remotePickerRepoPath: null,
+    remotePickerOwner: null,
     loadContextModalOpen: false,
     linkedProjectsModalOpen: false,
     magicModalOpen: false,
@@ -41,6 +42,7 @@ export function dismissTransientUi(): void {
     updatePrModalOpen: false,
     reviewCommentsModalOpen: false,
     workflowRunsModalOpen: false,
+    workflowRunsModalProjectId: null,
     workflowRunsModalProjectPath: null,
     workflowRunsModalBranch: null,
     cliUpdateModalOpen: false,
@@ -73,7 +75,6 @@ export function dismissTransientUi(): void {
   if (projects.addProjectDialogOpen) projects.setAddProjectDialogOpen(false)
   if (projects.serverDialog) projects.setServerDialog(null)
   if (projects.gitInitModalOpen) projects.closeGitInitModal()
-  if (projects.cloneModalOpen) projects.closeCloneModal()
   if (projects.jeanConfigWizardOpen) projects.closeJeanConfigWizard()
 
   // Close any open browser modal drawers (portal/fixed layers).

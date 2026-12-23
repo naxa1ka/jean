@@ -14,7 +14,6 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import {
   Check,
-  ChevronRight,
   HardDriveDownload,
   Link2,
   Loader2,
@@ -27,11 +26,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
+import { AdvancedOptions } from '@/components/remote/AdvancedOptions'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -43,6 +38,7 @@ import {
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { isNativeApp } from '@/lib/environment'
+import { hasLocalMachine } from '@/lib/mobile-shell'
 import { cn } from '@/lib/utils'
 import {
   addRemoteConnection,
@@ -156,7 +152,8 @@ interface RemoteSetupStepProps {
 }
 
 export function RemoteSetupStep({ onComplete }: RemoteSetupStepProps) {
-  const native = isNativeApp()
+  // SSH install runs on this machine; the phone app has none.
+  const native = isNativeApp() && hasLocalMachine()
   const [addMode, setAddMode] = useState<AddMode>(native ? 'install' : 'url')
   const [form, setForm] = useState(EMPTY_URL_FORM)
   const [installForm, setInstallForm] = useState(EMPTY_INSTALL_FORM)
@@ -812,7 +809,7 @@ function InstallPhases({ progress }: { progress: InstallProgress }) {
                 {state === 'active' && <Spinner className="size-3.5" />}
                 {state === 'done' && <Check className="size-4 text-success" />}
                 {state === 'skipped' && (
-                  <Check className="size-4 text-muted-foreground/60" />
+                  <Check className="size-4 text-muted-foreground" />
                 )}
                 {state === 'failed' && (
                   <X className="size-4 text-destructive" />
@@ -864,20 +861,6 @@ function Field({
 }
 
 /** Optional fields stay hidden until asked for. */
-function AdvancedOptions({ children }: { children: ReactNode }) {
-  return (
-    <Collapsible>
-      <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-        <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-        Advanced
-      </CollapsibleTrigger>
-      <CollapsibleContent className="space-y-3 pt-3">
-        {children}
-      </CollapsibleContent>
-    </Collapsible>
-  )
-}
-
 const ADD_MODE_TABS: {
   id: AddMode
   label: string

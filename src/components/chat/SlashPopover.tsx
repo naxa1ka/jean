@@ -40,6 +40,8 @@ interface SlashPopoverProps {
   containerRef?: React.RefObject<HTMLElement | null>
   isAtPromptStart: boolean
   worktreePath?: string | null
+  /** Id of the worktree that owns `worktreePath` */
+  worktreeId?: string | null
   handleRef?: React.RefObject<SlashPopoverHandle | null>
   installedBackends?: CliBackend[]
   /** Active session backend — gates backend-native built-ins (/goal). */
@@ -97,12 +99,18 @@ export function SlashPopover({
   containerRef,
   isAtPromptStart,
   worktreePath,
+  worktreeId,
   handleRef,
   installedBackends,
   sessionBackend,
   triggerKind = 'mixed',
 }: SlashPopoverProps) {
-  const backendGroups = useAllBackendSkills(worktreePath, installedBackends)
+  const backendGroups = useAllBackendSkills(
+    worktreeId,
+    worktreePath,
+    installedBackends,
+    open
+  )
   const listRef = useRef<HTMLDivElement>(null)
   const [selectedIndex, setSelectedIndex] = useState(0)
 
@@ -345,7 +353,7 @@ export function SlashPopover({
                           {isCommand ? (
                             <Terminal className="h-4 w-4 shrink-0 text-muted-foreground" />
                           ) : (
-                            <Wand2 className="h-4 w-4 shrink-0 text-purple-600 dark:text-purple-400" />
+                            <Wand2 className="h-4 w-4 shrink-0 text-merged" />
                           )}
                           <div className="flex flex-col min-w-0">
                             <span className="truncate text-sm font-medium">

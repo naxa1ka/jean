@@ -9,6 +9,7 @@ import {
   Eye,
   Save,
   ExternalLink,
+  Copy,
 } from '@/components/icons/reicon'
 import { invokeForOptionalServer } from '@/lib/transport'
 import {
@@ -16,11 +17,19 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  PREVIEW_DIALOG_CONTENT_CLASS,
+  PREVIEW_DIALOG_FOOTER_BUTTON_CLASS,
+  PREVIEW_DIALOG_FOOTER_CLASS,
+  PREVIEW_DIALOG_FOOTER_PRIMARY_BUTTON_CLASS,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Button } from '@/components/ui/button'
+import { copyToClipboard } from '@/lib/clipboard'
 import { Markdown } from '@/components/ui/markdown'
-import { useSyntaxHighlighting } from '@/hooks/useSyntaxHighlighting'
+import { MessageThreadContextMenu } from './message-thread-context-menu'
+import {
+  MAX_RICH_RENDER_CHARS,
+  useSyntaxHighlighting,
+} from '@/hooks/useSyntaxHighlighting'
 import { getLanguageFromPath } from '@/lib/language-detection'
 import { getFilename } from '@/lib/path-utils'
 import { useTheme } from '@/hooks/use-theme'
@@ -34,10 +43,6 @@ import { FilePathCopyRow } from './FilePathCopyRow'
 
 // Lazy load CodeEditor (Pierre File + edit mode) so the main bundle stays lean
 const CodeEditor = lazyWithPreload(() => import('@/components/ui/code-editor'))
-
-// Match the dialog close (X) button: same height, grey icon, square on mobile
-const HEADER_ICON_BUTTON_CLASS =
-  'h-7 text-muted-foreground max-sm:w-7 max-sm:px-0'
 
 function isMarkdownFile(filename: string | null | undefined): boolean {
   if (!filename) return false
@@ -314,6 +319,22 @@ export function FileContentModal({
     [hasChanges, onClose]
   )
 
+  const handleCopy = useCallback(() => {
+    const text = isEditing ? editedContent : content
+    if (text === null) return
+    copyToClipboard(text)
+    toast.success('Copied to clipboard')
+  }, [isEditing, editedContent, content])
+
+  // Text files get a footer action bar; media and error states do not.
+  const showActions = !isMedia && !isLoading && !error && content !== null
+  const bodyClass = cn(
+    'min-h-0 flex-1 px-4 pt-3 sm:flex-none sm:mt-2 sm:px-0 sm:pt-0 sm:pb-0',
+    showActions
+      ? 'pb-3 sm:h-[calc(85vh-10rem)]'
+      : 'pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(85vh-6rem)]'
+  )
+
   return (
     <Dialog open={!!filePath} onOpenChange={handleOpenChange}>
       <DialogContent
@@ -330,75 +351,21 @@ export function FileContentModal({
         }}
         // Sit above mobile sheets (z-80) so the viewer is interactive
         overlayClassName="z-[90]"
-        className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none p-0 sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-fit sm:max-h-[85vh] sm:!top-[7.5vh] sm:!translate-y-0 sm:!rounded-lg sm:p-4 bg-background/95 z-[90]"
+        className={cn(
+          PREVIEW_DIALOG_CONTENT_CLASS,
+          'sm:!top-[7.5vh] sm:!translate-y-0 z-[90]'
+        )}
       >
-        <div className="flex min-w-0 flex-col gap-1 px-4 pt-4 pr-14 sm:px-0 sm:pt-0 sm:pr-8">
-          <DialogTitle>
-            <div className="flex items-center gap-2">
-              {isVideo ? (
-                <Video className="h-4 w-4 shrink-0" />
-              ) : isMedia ? (
-                <ImageIcon className="h-4 w-4 shrink-0" />
-              ) : (
-                <FileText className="h-4 w-4 shrink-0" />
-              )}
-              <span className="truncate">{filename}</span>
-
-              {/* Action buttons - only for non-media files */}
-              {!isMedia && content !== null && (
-                <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
-                  {isEditing ? (
-                    <>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className={HEADER_ICON_BUTTON_CLASS}
-                        onClick={handleToggleEdit}
-                        disabled={isSaving}
-                      >
-                        <Eye className="h-4 w-4 sm:mr-1" />
-                        <span className="hidden sm:inline">View</span>
-                      </Button>
-                      <Button
-                        variant="default"
-                        size="sm"
-                        className="h-7 max-sm:w-7 max-sm:px-0"
-                        onClick={handleSave}
-                        disabled={!hasChanges || isSaving}
-                      >
-                        {isSaving ? (
-                          <Loader2 className="h-4 w-4 sm:mr-1 animate-spin" />
-                        ) : (
-                          <Save className="h-4 w-4 sm:mr-1" />
-                        )}
-                        <span className="hidden sm:inline">Save</span>
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className={HEADER_ICON_BUTTON_CLASS}
-                      onClick={handleToggleEdit}
-                    >
-                      <Pencil className="h-4 w-4 sm:mr-1" />
-                      <span className="hidden sm:inline">Edit</span>
-                    </Button>
-                  )}
-                  {canOpenInEditor() && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className={HEADER_ICON_BUTTON_CLASS}
-                      onClick={handleOpenExternal}
-                    >
-                      <ExternalLink className="h-4 w-4 sm:mr-1" />
-                      <span className="hidden sm:inline">Open in Editor</span>
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
+        <div className="flex shrink-0 min-w-0 flex-col gap-1 border-b px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-3 pr-14 sm:border-b-0 sm:p-0 sm:pr-10">
+          <DialogTitle className="flex min-w-0 items-center gap-2 text-sm font-medium">
+            {isVideo ? (
+              <Video className="h-4 w-4 shrink-0" />
+            ) : isMedia ? (
+              <ImageIcon className="h-4 w-4 shrink-0" />
+            ) : (
+              <FileText className="h-4 w-4 shrink-0" />
+            )}
+            <span className="truncate">{filename}</span>
           </DialogTitle>
           {filePath && (
             <FilePathCopyRow
@@ -419,7 +386,7 @@ export function FileContentModal({
           </div>
         )}
         {error && (
-          <div className="mx-4 sm:mx-0 flex items-center gap-2 py-4 px-3 bg-destructive/10 text-destructive rounded-md">
+          <div className="mx-4 mt-3 sm:mx-0 flex items-center gap-2 py-4 px-3 bg-destructive/10 text-destructive rounded-md">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span className="text-sm break-words">{error}</span>
           </div>
@@ -427,7 +394,7 @@ export function FileContentModal({
 
         {/* Pierre File editor (default — same on desktop and mobile) */}
         {!isLoading && !error && isEditing && content !== null ? (
-          <div className="h-[calc(100dvh-7rem)] sm:h-[calc(85vh-6rem)] mt-2 px-4 pb-4 sm:px-0 sm:pb-0 min-w-0">
+          <div className={cn(bodyClass, 'min-w-0')}>
             <Suspense
               fallback={
                 <div className="flex items-center justify-center py-8 text-muted-foreground">
@@ -447,7 +414,7 @@ export function FileContentModal({
             </Suspense>
           </div>
         ) : !isLoading && !error ? (
-          <ScrollArea className="h-[calc(100dvh-7rem)] sm:h-[calc(85vh-6rem)] mt-2 px-4 pb-4 sm:px-0 sm:pb-0">
+          <ScrollArea className={bodyClass}>
             {isMedia ? (
               <div className="flex flex-col items-center justify-center gap-3 p-4 min-h-[12rem]">
                 {!imageLoaded && !imageError && imageSrc && (
@@ -498,9 +465,16 @@ export function FileContentModal({
                 ) : null}
               </div>
             ) : content !== null ? (
-              isMarkdown ? (
+              isMarkdown && content.length <= MAX_RICH_RENDER_CHARS ? (
                 <div className="p-3 select-text cursor-text break-words [overflow-wrap:anywhere]">
-                  <Markdown className="text-sm">{content}</Markdown>
+                  <MessageThreadContextMenu
+                    messageText={content}
+                    copyMessageLabel="Copy file"
+                  >
+                    <div>
+                      <Markdown className="text-sm">{content}</Markdown>
+                    </div>
+                  </MessageThreadContextMenu>
                 </div>
               ) : (
                 <SyntaxHighlightedCode
@@ -512,6 +486,66 @@ export function FileContentModal({
             ) : null}
           </ScrollArea>
         ) : null}
+
+        {showActions && (
+          <div className={PREVIEW_DIALOG_FOOTER_CLASS}>
+            {isEditing ? (
+              <>
+                <button
+                  type="button"
+                  className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
+                  onClick={handleToggleEdit}
+                  disabled={isSaving}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  View
+                </button>
+                <button
+                  type="button"
+                  className={PREVIEW_DIALOG_FOOTER_PRIMARY_BUTTON_CLASS}
+                  onClick={handleSave}
+                  disabled={!hasChanges || isSaving}
+                >
+                  {isSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  Save
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
+                  onClick={handleCopy}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
+                  onClick={handleToggleEdit}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit
+                </button>
+              </>
+            )}
+            {canOpenInEditor() && (
+              <button
+                type="button"
+                className={PREVIEW_DIALOG_FOOTER_BUTTON_CLASS}
+                onClick={handleOpenExternal}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open in Editor
+              </button>
+            )}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

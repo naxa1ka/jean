@@ -67,6 +67,8 @@ function mapCodexReasoningToEffort(
       return 'max'
     case 'ultra':
       return 'ultra'
+    case 'persistent':
+      return 'persistent'
     default:
       return undefined
   }
@@ -90,7 +92,7 @@ function getDefaultModelForBackend(
     | undefined
 ): string {
   if (backend === 'codex') {
-    return preferences?.selected_codex_model ?? 'gpt-6.1-sol'
+    return preferences?.selected_codex_model ?? 'gpt-6.3-astra'
   }
   if (backend === 'opencode') {
     return preferences?.selected_opencode_model ?? 'opencode/gpt-6.1-sol'
@@ -351,6 +353,7 @@ export function useWorktreeApproval({
           worktreeId,
           worktreePath,
           sessionId,
+          previewToolOutputs: true,
         })
         allUserContent = fullSession.messages
           .flatMap(m => (m.role === 'user' ? [m.content] : []))

@@ -18,7 +18,7 @@ import {
 import { Kbd } from '@/components/ui/kbd'
 import { usePreferences } from '@/services/preferences'
 import { formatShortcutDisplay, DEFAULT_KEYBINDINGS } from '@/types/keybindings'
-import { isNativeApp } from '@/lib/environment'
+import { isDesktopWindow } from '@/lib/environment'
 import { UnreadBell } from '@/components/unread/UnreadBell'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { LinuxWindowControls } from './LinuxWindowControls'
@@ -26,7 +26,17 @@ import { useRemoteConnections } from '@/lib/remote-connections'
 import { useProjectsStore } from '@/store/projects-store'
 import { resolveHeaderServerLabel } from './server-context'
 import { UpdatesIndicator } from './UpdatesIndicator'
-import { TitleBarGitDiff } from './TitleBarGitDiff'
+import { ProjectServerSwitcher } from './ProjectServerSwitcher'
+import {
+  TITLEBAR_BREADCRUMB_SLOT_ID,
+  TITLEBAR_CENTER_SLOT_ID,
+  TITLEBAR_ACTIONS_SLOT_ID,
+  TITLEBAR_MOBILE_GIT_SLOT_ID,
+  TITLEBAR_PROJECT_MENU_SLOT_ID,
+  TITLEBAR_RIGHT_PANEL_SLOT_ID,
+  TITLEBAR_THREAD_DETAILS_SLOT_ID,
+  titleBarSlotRef,
+} from './breadcrumb-slot'
 
 // Dark pill that matches the toast surface (card bg + soft border).
 const SERVER_BADGE_CLASS = 'border border-border/60 bg-card text-2xs'
@@ -55,13 +65,6 @@ export function TitleBar({
   const isMobile = useIsMobile()
   /** Mobile zen: single header line in the title bar (name + exit). */
   const mobileZen = zenMode && isMobile
-  // Mobile: the session header is too narrow for diff counts, so show them
-  // next to the project name.
-  const diffWorktreeId = useUIStore(state =>
-    isMobile && state.sessionChatModalOpen
-      ? state.sessionChatModalWorktreeId
-      : null
-  )
 
   const sidebarShortcut = formatShortcutDisplay(
     (preferences?.keybindings?.toggle_left_sidebar ||
@@ -75,21 +78,40 @@ export function TitleBar({
     (preferences?.keybindings?.toggle_file_browser ||
       DEFAULT_KEYBINDINGS.toggle_file_browser) as string
   )
-  const native = isNativeApp()
+  const native = isDesktopWindow()
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
   const remoteConnections = useRemoteConnections()
+  // In a session, the badge names the server of the open worktree: the
+  // canvas can list worktrees of other servers' copies of the project.
+  const sessionWorktreeId = useUIStore(state =>
+    state.sessionChatModalOpen ? state.sessionChatModalWorktreeId : null
+  )
   const serverLabel = resolveHeaderServerLabel(
-    selectedProjectId,
+    sessionWorktreeId ?? selectedProjectId,
     remoteConnections
+  )
+
+  const serverBadge = (
+    <Badge
+      variant="subtle"
+      className={cn(SERVER_BADGE_CLASS, 'shrink-0')}
+      aria-label={`Current Jean server: ${serverLabel}`}
+    >
+      {serverLabel}
+    </Badge>
   )
 
   return (
     <div
-      {...(native ? { 'data-tauri-drag-region': true } : {})}
+      {...(native ? { 'data-drag-region': true } : {})}
       className={cn(
         'relative flex h-8 w-full shrink-0 items-center justify-between',
         'bg-transparent md:px-2',
         native ? 'z-[60]' : 'z-50',
+        // iOS WebKit stops painting the title bar's SVG icons (text still
+        // paints) after a while on the worktree list, until the bar
+        // re-renders. Its own compositing layer keeps them painted.
+        isMobile && 'will-change-transform',
         className
       )}
     >
@@ -108,8 +130,10 @@ export function TitleBar({
         </div>
       )}
       {/* Left side - Window Controls + Left Actions (hidden in zen mode) */}
+      {/* Stop before the centered unread bell: a long title truncates instead
+          of running under it */}
       <div
-        className="flex items-center"
+        className="flex min-w-0 max-w-[calc(50%-4rem)] items-center"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
         {/* macOS traffic-light inset even when action buttons are hidden */}
@@ -120,7 +144,7 @@ export function TitleBar({
         {!zenMode && (
           <div
             className={cn(
-              'relative z-10 flex items-center gap-1',
+              'relative z-10 flex min-w-0 items-center gap-1',
               native && isClientMacOS
                 ? 'mac-titlebar-actions'
                 : isMobile
@@ -150,9 +174,7 @@ export function TitleBar({
               </TooltipTrigger>
               <TooltipContent>
                 {leftSidebarVisible ? 'Hide' : 'Show'} Left Sidebar{' '}
-                <kbd className="ml-1 text-[0.625rem] opacity-60">
-                  {sidebarShortcut}
-                </kbd>
+                <Kbd className="ml-1">{sidebarShortcut}</Kbd>
               </TooltipContent>
             </Tooltip>
             <Tooltip>
@@ -175,6 +197,35 @@ export function TitleBar({
                 </Kbd>
               </TooltipContent>
             </Tooltip>
+            {/* The project canvas / session view portals its actions menu here */}
+            {!isMobile && (
+              <div
+                ref={titleBarSlotRef(TITLEBAR_PROJECT_MENU_SLOT_ID)}
+                className="flex shrink-0 items-center"
+              />
+            )}
+            {/* The session header is too narrow on mobile for the sync badge */}
+            {isMobile && (
+              <div
+                ref={titleBarSlotRef(TITLEBAR_MOBILE_GIT_SLOT_ID)}
+                className="ml-1 flex items-center empty:hidden"
+              />
+            )}
+            {/* The session view portals its project / worktree title here */}
+            {!isMobile && (
+              <div
+                ref={titleBarSlotRef(TITLEBAR_BREADCRUMB_SLOT_ID)}
+                className="ml-2 flex min-w-0 max-w-[40vw] items-center"
+              />
+            )}
+            {native && !isMobile && (
+              <span className="ml-2 flex shrink-0 items-center">
+                <ProjectServerSwitcher
+                  label={serverLabel}
+                  className={cn(SERVER_BADGE_CLASS, 'shrink-0')}
+                />
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -204,19 +255,19 @@ export function TitleBar({
             className="pointer-events-auto flex max-w-[50%] items-center gap-2 px-2"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
-            {native && (
-              <Badge
-                variant="subtle"
-                className={SERVER_BADGE_CLASS}
-                aria-label={`Current Jean server: ${serverLabel}`}
-              >
-                {serverLabel}
-              </Badge>
+            {native && (zenMode || isMobile) && serverBadge}
+            {/* The project canvas portals its search box here */}
+            {!isMobile && (
+              <div
+                ref={titleBarSlotRef(TITLEBAR_CENTER_SLOT_ID)}
+                className="flex items-center empty:hidden"
+              />
             )}
-            <div className="min-w-0">
-              <UnreadBell title={title} hideTitle={hideTitle} />
-            </div>
-            {diffWorktreeId && <TitleBarGitDiff worktreeId={diffWorktreeId} />}
+            {!hideTitle && (
+              <span className="block min-w-0 truncate text-sm font-medium text-foreground/80">
+                {title}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -242,18 +293,39 @@ export function TitleBar({
             </TooltipTrigger>
             <TooltipContent>
               Exit zen mode{' '}
-              <kbd className="ml-1 text-[0.625rem] opacity-60">
+              <Kbd className="ml-1">
                 {formatShortcutDisplay(
                   (preferences?.keybindings?.toggle_zen_mode ||
                     DEFAULT_KEYBINDINGS.toggle_zen_mode) as string
                 )}
-              </kbd>
+              </Kbd>
             </TooltipContent>
           </Tooltip>
         )}
+        {!mobileZen && <UnreadBell />}
         {!zenMode && (
-          <>
+          <div className="flex items-center gap-1">
             <UpdatesIndicator />
+            {/* The session view portals its actions and close button here */}
+            {!isMobile && (
+              <div
+                ref={titleBarSlotRef(TITLEBAR_ACTIONS_SLOT_ID)}
+                className="flex items-center empty:hidden gap-1"
+              />
+            )}
+            {/* The right panel portals its Open in / Add tab actions here */}
+            {!isMobile && (
+              <div
+                ref={titleBarSlotRef(TITLEBAR_RIGHT_PANEL_SLOT_ID)}
+                className="flex items-center empty:hidden gap-1"
+              />
+            )}
+            {/* The chat toolbar portals its thread details menu here, next to
+                the right panel toggle in the top right corner */}
+            <div
+              ref={titleBarSlotRef(TITLEBAR_THREAD_DETAILS_SLOT_ID)}
+              className="flex items-center empty:hidden"
+            />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -266,9 +338,7 @@ export function TitleBar({
                   )}
                   aria-pressed={fileBrowserVisible}
                   aria-label={
-                    fileBrowserVisible
-                      ? 'Hide file browser'
-                      : 'Show file browser'
+                    fileBrowserVisible ? 'Hide right panel' : 'Show right panel'
                   }
                   data-testid="toggle-file-browser"
                 >
@@ -276,13 +346,11 @@ export function TitleBar({
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {fileBrowserVisible ? 'Hide' : 'Show'} File Browser{' '}
-                <kbd className="ml-1 text-[0.625rem] opacity-60">
-                  {fileBrowserShortcut}
-                </kbd>
+                {fileBrowserVisible ? 'Hide' : 'Show'} Right Panel{' '}
+                <Kbd className="ml-1">{fileBrowserShortcut}</Kbd>
               </TooltipContent>
             </Tooltip>
-          </>
+          </div>
         )}
         {native && isClientLinux && <LinuxWindowControls />}
       </div>

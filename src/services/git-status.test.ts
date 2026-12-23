@@ -45,6 +45,25 @@ vi.mock('@/lib/transport', () => ({
   useWsConnectionStatus: () => mockWsConnected,
 }))
 
+const mockInvokeOnServer = vi.fn()
+let mockServerSnapshot = new Map<string, { serverId: string; status: string }>()
+const mockServerSubscribers = new Set<() => void>()
+vi.mock('@/lib/server-connections', () => ({
+  invokeOnServer: (...args: unknown[]) => mockInvokeOnServer(...args),
+  serverConnectionManager: {
+    getSnapshot: () => mockServerSnapshot,
+    subscribe: (callback: () => void) => {
+      mockServerSubscribers.add(callback)
+      return () => mockServerSubscribers.delete(callback)
+    },
+  },
+}))
+
+function setServerSnapshot(servers: { serverId: string; status: string }[]) {
+  mockServerSnapshot = new Map(servers.map(s => [s.serverId, s]))
+  for (const callback of mockServerSubscribers) callback()
+}
+
 vi.mock('@/services/projects', () => ({
   isTauri: vi.fn(() => true),
   updateWorktreeCachedStatus: vi.fn(),
@@ -119,7 +138,7 @@ describe('git-status service', () => {
     mockListen.mockResolvedValue(vi.fn())
     mockIsWorktreeRunningNonPlan.mockReturnValue(false)
     mockWsConnected = true
-    // Mock Tauri environment
+    // Mock a connected backend
     const { isTauri } = vi.mocked(await import('@/services/projects'))
     isTauri.mockReturnValue(true)
     const { updateWorktreeCachedStatus } = vi.mocked(
@@ -224,13 +243,58 @@ describe('git-status service', () => {
       })
     })
 
-    it('skips when not in Tauri', async () => {
+    it('skips without a backend connection', async () => {
       const { isTauri } = vi.mocked(await import('@/services/projects'))
       isTauri.mockReturnValue(false)
 
       await setAppFocusState(true)
 
       expect(mockInvoke).not.toHaveBeenCalled()
+    })
+
+    it('tells every online remote server in the phone app', async () => {
+      vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 JeanMobile/1.0' })
+      setServerSnapshot([
+        { serverId: 'srv-a', status: 'online' },
+        { serverId: 'srv-b', status: 'offline' },
+      ])
+      mockInvokeOnServer.mockResolvedValue(undefined)
+      try {
+        await setAppFocusState(true)
+        expect(mockInvoke).not.toHaveBeenCalled()
+        expect(mockInvokeOnServer).toHaveBeenCalledTimes(1)
+        expect(mockInvokeOnServer).toHaveBeenCalledWith(
+          'srv-a',
+          'set_app_focus_state',
+          { focused: true }
+        )
+      } finally {
+        vi.unstubAllGlobals()
+        setServerSnapshot([])
+      }
+    })
+
+    it('tells the local core and remote servers on desktop', async () => {
+      setServerSnapshot([
+        { serverId: 'local', status: 'local' },
+        { serverId: 'srv-a', status: 'online' },
+      ])
+      mockInvoke.mockResolvedValue(undefined)
+      mockInvokeOnServer.mockResolvedValue(undefined)
+      try {
+        await setAppFocusState(false)
+        expect(mockInvoke).toHaveBeenCalledWith('set_app_focus_state', {
+          focused: false,
+        })
+        expect(mockInvokeOnServer).toHaveBeenCalledTimes(1)
+        expect(mockInvokeOnServer).toHaveBeenCalledWith(
+          'srv-a',
+          'set_app_focus_state',
+          { focused: false }
+        )
+      } finally {
+        setServerSnapshot([])
+      }
     })
   })
 
@@ -277,6 +341,27 @@ describe('git-status service', () => {
       )
     })
 
+    it('skips clearing in the phone app but still sends a scoped worktree', async () => {
+      vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 JeanMobile/1.0' })
+      try {
+        await setActiveWorktreeForPolling(null)
+        expect(mockInvoke).not.toHaveBeenCalled()
+
+        mockInvoke.mockResolvedValueOnce(undefined)
+        await setActiveWorktreeForPolling({
+          worktreeId: 'srv:wt-1',
+          worktreePath: '/repo',
+          baseBranch: 'main',
+        })
+        expect(mockInvoke).toHaveBeenCalledWith(
+          'set_active_worktree_for_polling',
+          expect.objectContaining({ worktreeId: 'srv:wt-1' })
+        )
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('defaults prNumber and prUrl to null', async () => {
       mockInvoke.mockResolvedValueOnce(undefined)
 
@@ -302,12 +387,43 @@ describe('git-status service', () => {
   })
 
   describe('triggerImmediateGitPoll', () => {
-    it('calls invoke', async () => {
+    it('routes the poll to the worktree server', async () => {
+      mockInvoke.mockResolvedValueOnce(undefined)
+
+      await triggerImmediateGitPoll('wt-1')
+
+      expect(mockInvoke).toHaveBeenCalledWith('trigger_immediate_git_poll', {
+        worktreeId: 'wt-1',
+      })
+    })
+
+    it('sends no args without a worktree id', async () => {
       mockInvoke.mockResolvedValueOnce(undefined)
 
       await triggerImmediateGitPoll()
 
-      expect(mockInvoke).toHaveBeenCalledWith('trigger_immediate_git_poll')
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'trigger_immediate_git_poll',
+        undefined
+      )
+    })
+
+    it('skips a poll with no worktree id in the phone app', async () => {
+      vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 JeanMobile/1.0' })
+      try {
+        await triggerImmediateGitPoll()
+        expect(mockInvoke).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('does not fail the caller when the poll fails', async () => {
+      mockInvoke.mockRejectedValueOnce(
+        new Error('Unknown command: trigger_immediate_git_poll')
+      )
+
+      await expect(triggerImmediateGitPoll('wt-1')).resolves.toBeUndefined()
     })
   })
 
@@ -315,22 +431,23 @@ describe('git-status service', () => {
     it('calls invoke and returns output', async () => {
       mockInvoke.mockResolvedValueOnce('Already up to date.')
 
-      const result = await gitPull('/path/to/repo', 'main')
+      const result = await gitPull('wt-1', '/path/to/repo', 'main')
 
       expect(result).toBe('Already up to date.')
       expect(mockInvoke).toHaveBeenCalledWith('git_pull', {
+        worktreeId: 'wt-1',
         worktreePath: '/path/to/repo',
         baseBranch: 'main',
         remote: null,
       })
     })
 
-    it('throws when not in Tauri', async () => {
+    it('throws without a backend connection', async () => {
       const { isTauri } = vi.mocked(await import('@/services/projects'))
       isTauri.mockReturnValue(false)
 
-      await expect(gitPull('/path', 'main')).rejects.toThrow(
-        'Git pull only available in Tauri'
+      await expect(gitPull('wt-1', '/path', 'main')).rejects.toThrow(
+        'Git pull needs a backend connection'
       )
     })
   })
@@ -343,7 +460,10 @@ describe('git-status service', () => {
         { name: 'fork' },
       ])
 
-      const result = await getGitRemotes('/path/to/repo')
+      const result = await getGitRemotes(
+        { projectId: 'proj-1' },
+        '/path/to/repo'
+      )
 
       expect(result).toEqual([
         { name: 'origin' },
@@ -351,6 +471,8 @@ describe('git-status service', () => {
         { name: 'fork' },
       ])
       expect(mockInvoke).toHaveBeenCalledWith('get_git_remotes', {
+        worktreeId: undefined,
+        projectId: 'proj-1',
         repoPath: '/path/to/repo',
       })
     })
@@ -358,19 +480,35 @@ describe('git-status service', () => {
     it('keeps order unchanged when origin is missing', async () => {
       mockInvoke.mockResolvedValueOnce([{ name: 'upstream' }, { name: 'fork' }])
 
-      const result = await getGitRemotes('/path/to/repo')
+      const result = await getGitRemotes(
+        { worktreeId: 'wt-1' },
+        '/path/to/repo'
+      )
 
       expect(result).toEqual([{ name: 'upstream' }, { name: 'fork' }])
     })
   })
 
   describe('triggerImmediateRemotePoll', () => {
-    it('calls invoke', async () => {
+    it('routes the poll to the worktree server', async () => {
+      mockInvoke.mockResolvedValueOnce(undefined)
+
+      await triggerImmediateRemotePoll('wt-1')
+
+      expect(mockInvoke).toHaveBeenCalledWith('trigger_immediate_remote_poll', {
+        worktreeId: 'wt-1',
+      })
+    })
+
+    it('sends no args without a worktree id', async () => {
       mockInvoke.mockResolvedValueOnce(undefined)
 
       await triggerImmediateRemotePoll()
 
-      expect(mockInvoke).toHaveBeenCalledWith('trigger_immediate_remote_poll')
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'trigger_immediate_remote_poll',
+        undefined
+      )
     })
   })
 
@@ -409,12 +547,12 @@ describe('git-status service', () => {
       })
     })
 
-    it('throws when not in Tauri', async () => {
+    it('throws without a backend connection', async () => {
       const { isTauri } = vi.mocked(await import('@/services/projects'))
       isTauri.mockReturnValue(false)
 
       await expect(getGitDiff('/path', 'uncommitted')).rejects.toThrow(
-        'Git diff only available in Tauri'
+        'Git diff needs a backend connection'
       )
     })
 
@@ -752,6 +890,28 @@ describe('git-status service', () => {
       })
 
       window.removeEventListener('unhandledrejection', unhandledRejection)
+    })
+
+    it('reports focus again when a remote server comes online', async () => {
+      mockInvoke.mockResolvedValue(undefined)
+      mockInvokeOnServer.mockResolvedValue(undefined)
+      const { unmount } = renderHook(() => useAppFocusTracking())
+      try {
+        expect(mockInvokeOnServer).not.toHaveBeenCalled()
+        setServerSnapshot([{ serverId: 'srv-a', status: 'online' }])
+        expect(mockInvokeOnServer).toHaveBeenCalledWith(
+          'srv-a',
+          'set_app_focus_state',
+          { focused: document.hasFocus() }
+        )
+        mockInvokeOnServer.mockClear()
+        // Same online set: no extra report.
+        setServerSnapshot([{ serverId: 'srv-a', status: 'online' }])
+        expect(mockInvokeOnServer).not.toHaveBeenCalled()
+      } finally {
+        unmount()
+        setServerSnapshot([])
+      }
     })
 
     it('swallows rejected active worktree polling updates so global error toasts are not triggered', async () => {

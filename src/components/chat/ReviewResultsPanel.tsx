@@ -36,7 +36,7 @@ import type {
   StoredReviewResults,
 } from '@/types/projects'
 import { DEFAULT_MAGIC_PROMPT_MODES } from '@/types/preferences'
-import { usePreferences } from '@/services/preferences'
+import { useMagicPreferences } from '@/services/magic'
 import {
   codeReviewConfigKey,
   resolveCodeReviewFixMode,
@@ -332,7 +332,10 @@ export function ReviewResultsPanel({
   const activeRowRefs = useRef<Record<number, HTMLDivElement | null>>({})
   const isMobile = useIsMobile()
   const showKeyboardHints = isNativeApp() && !isMobile
-  const { data: preferences } = usePreferences()
+  const sessionWorktreeId = useChatStore(
+    state => state.sessionWorktreeMap[sessionId]
+  )
+  const preferences = useMagicPreferences({ worktreeId: sessionWorktreeId })
 
   const storedReviewResults = useChatStore(
     state => state.reviewResults[sessionId]
@@ -733,15 +736,15 @@ export function ReviewResultsPanel({
               {showKeyboardHints && (
                 <>
                   <span className="inline-flex items-center gap-1">
-                    <Kbd className="h-4 min-w-0 px-1 text-2xs">↑/↓</Kbd>
+                    <Kbd>↑/↓</Kbd>
                     move
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Kbd className="h-4 min-w-0 px-1 text-2xs">↵</Kbd>
+                    <Kbd>↵</Kbd>
                     expand
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Kbd className="h-4 min-w-0 px-1 text-2xs">Space</Kbd>
+                    <Kbd>Space</Kbd>
                     select
                   </span>
                 </>
@@ -947,8 +950,8 @@ export function ReviewResultsPanel({
               Send to Chat ({selectedCount})
               {showKeyboardHints && (
                 <KbdGroup modHint className="ml-1.5">
-                  <Kbd className="h-4 min-w-4 px-1 text-2xs">⇧</Kbd>
-                  <Kbd className="h-4 min-w-4 px-1 text-2xs">⌘↵</Kbd>
+                  <Kbd>⇧</Kbd>
+                  <Kbd>⌘↵</Kbd>
                 </KbdGroup>
               )}
             </Button>
@@ -965,8 +968,8 @@ export function ReviewResultsPanel({
               Send Separately ({selectedCount})
               {showKeyboardHints && (
                 <KbdGroup modHint className="ml-1.5">
-                  <Kbd className="h-4 min-w-4 px-1 text-2xs">⌘</Kbd>
-                  <Kbd className="h-4 min-w-4 px-1 text-2xs">↵</Kbd>
+                  <Kbd>⌘</Kbd>
+                  <Kbd>↵</Kbd>
                 </KbdGroup>
               )}
             </Button>

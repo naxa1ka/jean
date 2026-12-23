@@ -11,6 +11,11 @@ vi.mock('@/lib/transport', async importOriginal => ({
   ...(await importOriginal<typeof transport>()),
   invoke: vi.fn(),
 }))
+vi.mock('@/lib/clipboard', () => ({
+  copyHtmlToClipboard: vi.fn(async () => undefined),
+  copyToClipboard: vi.fn(async () => undefined),
+}))
+import { copyHtmlToClipboard } from '@/lib/clipboard'
 import type {
   ChatMessage,
   Question,
@@ -410,42 +415,6 @@ describe('CompactMessageList', () => {
     expect(screen.queryByText('Polling VM.')).not.toBeInTheDocument()
   })
 
-  it('shows only assistant prose when tool activity is hidden', () => {
-    renderCompact(
-      [
-        message('user-1', 'user', 100, 'check status'),
-        message('assistant-1', 'assistant', 104, '', {
-          tool_calls: [
-            {
-              id: 'tool-1',
-              name: 'Bash',
-              input: { command: 'git status --short' },
-              output: 'clean',
-            },
-          ],
-          content_blocks: [
-            { type: 'text', text: 'Checking the repo.' },
-            { type: 'tool_use', tool_call_id: 'tool-1' },
-            { type: 'text', text: 'The tree is clean.' },
-          ],
-        }),
-        message('user-2', 'user', 200, 'again'),
-        message('assistant-2', 'assistant', 204, '', {
-          tool_calls: [
-            { id: 'tool-2', name: 'Bash', input: {}, output: 'clean' },
-          ],
-          content_blocks: [{ type: 'tool_use', tool_call_id: 'tool-2' }],
-        }),
-      ],
-      { hideToolActivity: true }
-    )
-
-    expect(screen.getByText('Checking the repo.')).toBeVisible()
-    expect(screen.getByText('The tree is clean.')).toBeVisible()
-    expect(screen.queryByText('Bash')).not.toBeInTheDocument()
-    expect(screen.queryByText(/\d+ steps?/)).not.toBeInTheDocument()
-  })
-
   it('keeps pre-tool assistant prose in its timeline position after reload', () => {
     renderCompact([
       message('user-1', 'user', 100, 'fix the terminal'),
@@ -655,6 +624,34 @@ describe('CompactMessageList', () => {
     expect(screen.queryByText(/Image attached:/)).not.toBeInTheDocument()
   })
 
+  it('gives steered prompts the copy button and turn settings of normal prompts', async () => {
+    renderCompact([
+      message('user-1', 'user', 100, 'do the work', {
+        model: 'codex/gpt-5.6',
+        execution_mode: 'yolo',
+      }),
+      message('assistant-1', 'assistant', 104, 'Done', {
+        content_blocks: [
+          { type: 'user_input', text: 'first' },
+          { type: 'user_input', text: 'second' },
+          { type: 'text', text: 'Done' },
+        ],
+      }),
+    ])
+
+    const group = screen.getByText('first').closest('.group') as HTMLElement
+    expect(within(group).getByText(/Full access/)).toBeInTheDocument()
+
+    fireEvent.click(within(group).getByRole('button', { name: 'Copy prompt' }))
+    await waitFor(() =>
+      expect(copyHtmlToClipboard).toHaveBeenCalledWith(
+        expect.stringContaining('data-jean-prompt'),
+        'first\n\nsecond',
+        'first\n\nsecond'
+      )
+    )
+  })
+
   it('keeps steered prompts in chronological order around activity', () => {
     renderCompact([
       message('user-1', 'user', 100, 'hello'),
@@ -808,142 +805,70 @@ describe('CompactMessageList request_secret', () => {
     })
   })
 
-  describe('with several requests in one message', () => {
-    const twoSecretMessages = [
-      message('user-1', 'user', 100, 'set up the servers'),
-      message('assistant-1', 'assistant', 104, '', {
-        tool_calls: [
-          {
-            id: 'tool-1',
-            name: 'mcp__jean__request_secret',
-            input: {
-              label: 'Tailscale auth key',
-              reason: 'Create it in admin.',
-            },
-          },
-          {
-            id: 'tool-2',
-            name: 'mcp__jean__request_secret',
-            input: {
-              label: 'Hetzner token',
-              reason: 'Create it in the console.',
-            },
-          },
-        ],
-        content_blocks: [
-          { type: 'tool_use', tool_call_id: 'tool-1' },
-          { type: 'tool_use', tool_call_id: 'tool-2' },
-        ],
-      }),
-    ]
+  it('shows and hides the typed value', () => {
+    mockSecretCommands(null)
+    renderCompact(secretMessages, { onSendAnswer: vi.fn() })
+    const field = screen.getByLabelText('Tailscale auth key')
+    const mask = '[-webkit-text-security:disc]'
+    expect(field).toHaveClass(mask)
 
-    const mockSaves = (failFor?: string) =>
-      vi.mocked(invoke).mockImplementation((async (
-        command: string,
-        args?: Record<string, unknown>
-      ) => {
-        if (command === 'secret_request_status') return null
-        if (command === 'save_secret_request') {
-          if (args?.toolCallId === failFor) throw new Error('disk full')
-          return {
-            path: `/data/secrets/${String(args?.toolCallId)}`,
-            retention: 'forever',
-          }
-        }
-        return null
-      }) as typeof invoke)
+    fireEvent.click(screen.getByRole('button', { name: 'Show the value' }))
+    expect(field).not.toHaveClass(mask)
 
-    const saveCalls = () =>
-      vi
-        .mocked(invoke)
-        .mock.calls.filter(([command]) => command === 'save_secret_request')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide the value' }))
+    expect(field).toHaveClass(mask)
+  })
 
-    it('saves all fields with one click and sends one message', async () => {
-      mockSaves()
-      vi.mocked(invoke).mockClear()
-      const onSendAnswer = vi.fn()
-      renderCompact(twoSecretMessages, { onSendAnswer })
-
-      fireEvent.change(screen.getByLabelText('Tailscale auth key'), {
-        target: { value: 'tskey-1' },
-      })
-      fireEvent.change(screen.getByLabelText('Hetzner token'), {
-        target: { value: 'hcloud-2' },
-      })
-      fireEvent.click(screen.getByRole('button', { name: 'Save securely' }))
-
-      await waitFor(() => expect(onSendAnswer).toHaveBeenCalledTimes(1))
-      expect(saveCalls()).toHaveLength(2)
-      const sent = onSendAnswer.mock.calls[0]?.[0] as string
-      expect(sent).toContain('/data/secrets/tool-1')
-      expect(sent).toContain('/data/secrets/tool-2')
-      expect(sent).not.toContain('tskey-1')
-      expect(sent).not.toContain('hcloud-2')
+  it('keeps the other cards open and sends one answer for all of them', async () => {
+    vi.mocked(invoke).mockImplementation((async (
+      command: string,
+      args?: { toolCallId?: string }
+    ) => {
+      if (command === 'save_secret_request')
+        return { path: `/data/secrets/${args?.toolCallId}`, retention: 'day' }
+      return null
+    }) as typeof invoke)
+    const request = (id: string, label: string) => ({
+      id,
+      name: 'mcp__jean__request_secret',
+      input: { label, reason: 'Needed.' },
     })
+    const onSendAnswer = vi.fn()
+    renderCompact(
+      [
+        message('user-1', 'user', 100, 'set up keys'),
+        message('assistant-1', 'assistant', 104, '', {
+          tool_calls: [request('tool-a', 'Key A'), request('tool-b', 'Key B')],
+          content_blocks: [
+            { type: 'tool_use', tool_call_id: 'tool-a' },
+            { type: 'tool_use', tool_call_id: 'tool-b' },
+          ],
+        }),
+      ],
+      { onSendAnswer }
+    )
+    const saveButtons = () =>
+      screen.getAllByRole('button', { name: 'Save securely' })
 
-    it('counts a blank field as declined', async () => {
-      mockSaves()
-      vi.mocked(invoke).mockClear()
-      const onSendAnswer = vi.fn()
-      renderCompact(twoSecretMessages, { onSendAnswer })
-
-      fireEvent.change(screen.getByLabelText('Tailscale auth key'), {
-        target: { value: 'tskey-1' },
-      })
-      fireEvent.click(screen.getByRole('button', { name: 'Save securely' }))
-
-      await waitFor(() => expect(onSendAnswer).toHaveBeenCalledTimes(1))
-      expect(saveCalls()).toHaveLength(1)
-      const sent = onSendAnswer.mock.calls[0]?.[0] as string
-      expect(sent).toContain('/data/secrets/tool-1')
-      expect(sent).toContain('I declined to give "Hetzner token".')
-      expect(await screen.findByText('Hetzner token · declined')).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Key A'), {
+      target: { value: 'value-a' },
     })
+    fireEvent.click(saveButtons()[0] as HTMLElement)
+    await screen.findByText('Key A · saved, deleted after 24 hours')
 
-    it('sends nothing when a save fails and saves only the rest on retry', async () => {
-      mockSaves('tool-2')
-      vi.mocked(invoke).mockClear()
-      const onSendAnswer = vi.fn()
-      renderCompact(twoSecretMessages, { onSendAnswer })
-
-      fireEvent.change(screen.getByLabelText('Tailscale auth key'), {
-        target: { value: 'tskey-1' },
-      })
-      fireEvent.change(screen.getByLabelText('Hetzner token'), {
-        target: { value: 'hcloud-2' },
-      })
-      fireEvent.click(screen.getByRole('button', { name: 'Save securely' }))
-
-      expect(
-        await screen.findByText(
-          'Tailscale auth key · saved, kept until the user deletes it'
-        )
-      ).toBeVisible()
-      expect(onSendAnswer).not.toHaveBeenCalled()
-
-      mockSaves()
-      vi.mocked(invoke).mockClear()
-      fireEvent.click(screen.getByRole('button', { name: 'Save securely' }))
-
-      await waitFor(() => expect(onSendAnswer).toHaveBeenCalledTimes(1))
-      expect(saveCalls()).toHaveLength(1)
-      const sent = onSendAnswer.mock.calls[0]?.[0] as string
-      expect(sent).toContain('/data/secrets/tool-1')
-      expect(sent).toContain('/data/secrets/tool-2')
+    expect(onSendAnswer).not.toHaveBeenCalled()
+    expect(saveButtons()).toHaveLength(1)
+    fireEvent.change(screen.getByLabelText('Key B'), {
+      target: { value: 'value-b' },
     })
+    fireEvent.click(saveButtons()[0] as HTMLElement)
+    await screen.findByText('Key B · saved, deleted after 24 hours')
 
-    it('sends one message when the user declines all', () => {
-      mockSaves()
-      const onSendAnswer = vi.fn()
-      renderCompact(twoSecretMessages, { onSendAnswer })
-
-      fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-
-      expect(onSendAnswer).toHaveBeenCalledTimes(1)
-      expect(onSendAnswer).toHaveBeenCalledWith(
-        'I declined to give "Tailscale auth key".\n\nI declined to give "Hetzner token".'
-      )
-    })
+    expect(onSendAnswer).toHaveBeenCalledTimes(1)
+    const sent = onSendAnswer.mock.calls[0]?.[0] as string
+    expect(sent).toContain('/data/secrets/tool-a')
+    expect(sent).toContain('/data/secrets/tool-b')
+    expect(sent).not.toContain('value-')
   })
 
   it('closes the card once a user message follows it', async () => {

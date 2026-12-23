@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   addRemoteConnection,
+  adoptMachineName,
   addSshRemoteConnection,
   SSH_TUNNEL_PLACEHOLDER_URL,
   clearConnectionSwitch,
@@ -20,6 +21,11 @@ import {
   subscribeRemoteConnections,
   updateRemoteConnection,
 } from './remote-connections'
+import {
+  clearServerResourcePaths,
+  registerServerResourcePath,
+  resolveServerCommand,
+} from './server-command-routing'
 
 describe('remote connections', () => {
   beforeEach(() => {
@@ -29,6 +35,26 @@ describe('remote connections', () => {
     localStorage.clear()
     sessionStorage.clear()
     setLocalDashboardEnabled(true)
+  })
+
+  it('replaces an address name with the machine name, never a typed name', () => {
+    const byIp = addRemoteConnection({
+      name: '',
+      url: 'http://100.64.0.2:3456',
+      token: 't',
+    })
+    const typed = addRemoteConnection({
+      name: 'Build box',
+      url: 'http://100.64.0.3:3456',
+      token: 't',
+    })
+    expect(byIp.name).toBe('100.64.0.2')
+
+    adoptMachineName(byIp.id, ' devbox ')
+    adoptMachineName(typed.id, 'devbox2')
+
+    const names = getRemoteConnections().map(connection => connection.name)
+    expect(names).toEqual(['devbox', 'Build box'])
   })
 
   it('extracts a token from a complete Web Access URL', () => {
@@ -89,6 +115,34 @@ describe('remote connections', () => {
 
     expect(getEnabledServerConnections()).toEqual([])
     expect(getActiveConnectionId()).toBe('local')
+  })
+
+  it('stops a disabled or removed server from sharing repository paths', () => {
+    clearServerResourcePaths()
+    const remote = addRemoteConnection({
+      name: 'Build server',
+      url: 'https://jean.example.com',
+      token: 'token',
+    })
+    registerServerResourcePath('local', '/srv/project')
+    registerServerResourcePath(remote.id, '/srv/project')
+    registerServerResourcePath(remote.id, '/srv/remote-only')
+    expect(() => resolveServerCommand({ repoPath: '/srv/project' })).toThrow(
+      'ambiguous'
+    )
+
+    setRemoteConnectionEnabled(remote.id, false)
+    expect(resolveServerCommand({ repoPath: '/srv/project' })?.serverId).toBe(
+      'local'
+    )
+    expect(resolveServerCommand({ repoPath: '/srv/remote-only' })).toBeNull()
+
+    setRemoteConnectionEnabled(remote.id, true)
+    registerServerResourcePath(remote.id, '/srv/project')
+    removeRemoteConnection(remote.id)
+    expect(resolveServerCommand({ repoPath: '/srv/project' })?.serverId).toBe(
+      'local'
+    )
   })
 
   it('can exclude local from the dashboard without changing selection', () => {
@@ -221,5 +275,21 @@ describe('remote connections', () => {
     expect(stored[0]?.url).toBe(SSH_TUNNEL_PLACEHOLDER_URL)
     expect(stored[0]?.transport).toBe('ssh')
     expect(JSON.stringify(stored)).not.toContain('secret-token')
+  })
+
+  it('keeps the local dashboard off in the phone app, which has no local machine', async () => {
+    const ua = vi
+      .spyOn(navigator, 'userAgent', 'get')
+      .mockReturnValue('Mozilla/5.0 (iPhone) JeanMobile/0.1.0')
+    try {
+      localStorage.setItem('jean-local-dashboard-enabled', 'true')
+      vi.resetModules()
+      const phone = await import('./remote-connections')
+      expect(phone.getLocalDashboardEnabled()).toBe(false)
+      phone.setLocalDashboardEnabled(true)
+      expect(phone.getLocalDashboardEnabled()).toBe(false)
+    } finally {
+      ua.mockRestore()
+    }
   })
 })

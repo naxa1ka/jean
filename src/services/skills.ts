@@ -1,116 +1,129 @@
 import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { invoke } from '@/lib/transport'
+import { queryOptions, useQuery } from '@tanstack/react-query'
+import { invoke, invokeForOptionalServer } from '@/lib/transport'
 import { logger } from '@/lib/logger'
+import { hasLocalMachine } from '@/lib/mobile-shell'
+import { parseServerResourceKey } from '@/lib/server-resource'
+import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import type { ClaudeSkill, ClaudeCommand, PluginSkillGroup } from '@/types/chat'
 import type { CliBackend } from '@/types/preferences'
 import { isTauri } from '@/services/projects'
 
+/**
+ * The server whose skills a worktree sees. Server-wide skill lists carry no
+ * resource id, so the worktree's scope picks the server. Raw ids are local.
+ */
+function skillServerId(worktreeId: string | null | undefined): string {
+  return (
+    (worktreeId && parseServerResourceKey(worktreeId)?.serverId) ||
+    LOCAL_SERVER_ID
+  )
+}
+
 export const skillQueryKeys = {
   all: ['cli-skills'] as const,
-  claudeSkills: (worktreePath?: string | null) =>
+  claudeSkills: (worktreeId?: string | null, worktreePath?: string | null) =>
     [
       ...skillQueryKeys.all,
       'claude',
       'skills',
       worktreePath ?? 'global',
+      worktreeId ?? '',
     ] as const,
-  claudeCommands: (worktreePath?: string | null) =>
+  claudeCommands: (worktreeId?: string | null, worktreePath?: string | null) =>
     [
       ...skillQueryKeys.all,
       'claude',
       'commands',
       worktreePath ?? 'global',
+      worktreeId ?? '',
     ] as const,
-  codexSkills: (worktreePath?: string | null) =>
+  codexSkills: (worktreeId?: string | null, worktreePath?: string | null) =>
     [
       ...skillQueryKeys.all,
       'codex',
       'skills',
       worktreePath ?? 'global',
+      worktreeId ?? '',
     ] as const,
-  opencodeSkills: () => [...skillQueryKeys.all, 'opencode', 'skills'] as const,
-  cursorSkills: () => [...skillQueryKeys.all, 'cursor', 'skills'] as const,
-  piSkills: () => [...skillQueryKeys.all, 'pi', 'skills'] as const,
-  commandcodeSkills: () =>
-    [...skillQueryKeys.all, 'commandcode', 'skills'] as const,
-  grokSkills: () => [...skillQueryKeys.all, 'grok', 'skills'] as const,
-  pluginSkills: () => [...skillQueryKeys.all, 'plugin', 'skills'] as const,
+  opencodeSkills: (worktreeId?: string | null) =>
+    [
+      ...skillQueryKeys.all,
+      'opencode',
+      'skills',
+      skillServerId(worktreeId),
+    ] as const,
+  cursorSkills: (worktreeId?: string | null) =>
+    [
+      ...skillQueryKeys.all,
+      'cursor',
+      'skills',
+      skillServerId(worktreeId),
+    ] as const,
+  piSkills: (worktreeId?: string | null) =>
+    [...skillQueryKeys.all, 'pi', 'skills', skillServerId(worktreeId)] as const,
+  commandcodeSkills: (worktreeId?: string | null) =>
+    [
+      ...skillQueryKeys.all,
+      'commandcode',
+      'skills',
+      skillServerId(worktreeId),
+    ] as const,
+  grokSkills: (worktreeId?: string | null) =>
+    [
+      ...skillQueryKeys.all,
+      'grok',
+      'skills',
+      skillServerId(worktreeId),
+    ] as const,
+  pluginSkills: (worktreeId?: string | null) =>
+    [
+      ...skillQueryKeys.all,
+      'plugin',
+      'skills',
+      skillServerId(worktreeId),
+    ] as const,
 }
 
-export function useClaudeSkills(worktreePath?: string | null) {
-  return useQuery({
-    queryKey: skillQueryKeys.claudeSkills(worktreePath),
-    queryFn: async (): Promise<ClaudeSkill[]> => {
-      if (!isTauri()) return []
+type SkillsCommand =
+  | 'list_claude_skills'
+  | 'list_codex_skills'
+  | 'list_opencode_skills'
+  | 'list_cursor_skills'
+  | 'list_pi_skills'
+  | 'list_commandcode_skills'
+  | 'list_grok_skills'
+  | 'list_plugin_skills'
 
-      try {
-        logger.debug('Loading Claude CLI skills')
-        const skills = await invoke<ClaudeSkill[]>('list_claude_skills', {
-          worktreePath: worktreePath ?? undefined,
-        })
-        logger.info('Claude CLI skills loaded', { count: skills.length })
-        return skills
-      } catch (error) {
-        logger.error('Failed to load Claude CLI skills', { error })
-        return []
-      }
-    },
-    staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 10,
-  })
-}
-
-export function useClaudeCommands(worktreePath?: string | null) {
-  return useQuery({
-    queryKey: skillQueryKeys.claudeCommands(worktreePath),
-    queryFn: async (): Promise<ClaudeCommand[]> => {
-      if (!isTauri()) return []
-
-      try {
-        logger.debug('Loading Claude CLI custom commands')
-        const commands = await invoke<ClaudeCommand[]>('list_claude_commands', {
-          worktreePath: worktreePath ?? undefined,
-        })
-        logger.info('Claude CLI custom commands loaded', {
-          count: commands.length,
-        })
-        return commands
-      } catch (error) {
-        logger.error('Failed to load Claude CLI custom commands', { error })
-        return []
-      }
-    },
-    staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 10,
-  })
-}
-
-function useBackendSkills(
-  backend: Exclude<CliBackend, 'claude'>,
-  command:
-    | 'list_codex_skills'
-    | 'list_opencode_skills'
-    | 'list_cursor_skills'
-    | 'list_pi_skills'
-    | 'list_commandcode_skills'
-    | 'list_grok_skills',
+function skillListQuery<T>(
   queryKey: readonly unknown[],
+  command: SkillsCommand | 'list_claude_commands',
   label: string,
-  args: Record<string, unknown> = {}
+  worktreeId: string | null | undefined,
+  args?: Record<string, unknown>
 ) {
-  return useQuery({
+  return queryOptions({
     queryKey,
-    queryFn: async (): Promise<ClaudeSkill[]> => {
+    queryFn: async (): Promise<T[]> => {
       if (!isTauri()) return []
+      // The phone app has no local machine: without a worktree no server owns
+      // the request, and its own core has no skills.
+      if (!worktreeId && !hasLocalMachine()) return []
 
       try {
-        logger.debug(`Loading ${label} skills`)
-        const skills = await invoke<ClaudeSkill[]>(command, args)
-        logger.info(`${label} skills loaded`, { count: skills.length })
-        return skills
+        logger.debug(`Loading ${label}`)
+        // Worktree lists route by their `worktreeId` arg. Server-wide lists go
+        // to the worktree's server; a local (raw) id keeps the active transport.
+        const serverId = worktreeId
+          ? parseServerResourceKey(worktreeId)?.serverId
+          : undefined
+        const items = args
+          ? await invoke<T[]>(command, args)
+          : await invokeForOptionalServer<T[]>(serverId, command)
+        logger.info(`${label} loaded`, { count: items.length })
+        return items
       } catch (error) {
-        logger.error(`Failed to load ${label} skills`, { error, backend })
+        logger.error(`Failed to load ${label}`, { error })
         return []
       }
     },
@@ -119,59 +132,92 @@ function useBackendSkills(
   })
 }
 
-export function useCodexSkills(worktreePath?: string | null) {
-  return useBackendSkills(
-    'codex',
-    'list_codex_skills',
-    skillQueryKeys.codexSkills(worktreePath),
-    'Codex CLI',
-    { worktreePath: worktreePath ?? undefined }
-  )
-}
+const worktreeArgs = (
+  worktreeId: string | null | undefined,
+  worktreePath: string | null | undefined
+) => ({
+  worktreeId: worktreeId ?? undefined,
+  worktreePath: worktreePath ?? undefined,
+})
 
-export function useOpenCodeSkills() {
-  return useBackendSkills(
-    'opencode',
-    'list_opencode_skills',
-    skillQueryKeys.opencodeSkills(),
-    'OpenCode'
-  )
-}
-
-export function useCursorSkills() {
-  return useBackendSkills(
-    'cursor',
-    'list_cursor_skills',
-    skillQueryKeys.cursorSkills(),
-    'Cursor'
-  )
-}
-
-export function usePiSkills() {
-  return useBackendSkills(
-    'pi',
-    'list_pi_skills',
-    skillQueryKeys.piSkills(),
-    'Pi'
-  )
-}
-
-export function useCommandCodeSkills() {
-  return useBackendSkills(
-    'commandcode',
-    'list_commandcode_skills',
-    skillQueryKeys.commandcodeSkills(),
-    'Command Code'
-  )
-}
-
-export function useGrokSkills() {
-  return useBackendSkills(
-    'grok',
-    'list_grok_skills',
-    skillQueryKeys.grokSkills(),
-    'Grok'
-  )
+/** Query options for every skill and command list, shared by the slash
+ *  popover and the send path. */
+export const skillQueries = {
+  claudeSkills: (
+    worktreeId: string | null | undefined,
+    worktreePath: string | null | undefined
+  ) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.claudeSkills(worktreeId, worktreePath),
+      'list_claude_skills',
+      'Claude CLI skills',
+      worktreeId,
+      worktreeArgs(worktreeId, worktreePath)
+    ),
+  claudeCommands: (
+    worktreeId: string | null | undefined,
+    worktreePath: string | null | undefined
+  ) =>
+    skillListQuery<ClaudeCommand>(
+      skillQueryKeys.claudeCommands(worktreeId, worktreePath),
+      'list_claude_commands',
+      'Claude CLI custom commands',
+      worktreeId,
+      worktreeArgs(worktreeId, worktreePath)
+    ),
+  codexSkills: (
+    worktreeId: string | null | undefined,
+    worktreePath: string | null | undefined
+  ) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.codexSkills(worktreeId, worktreePath),
+      'list_codex_skills',
+      'Codex CLI skills',
+      worktreeId,
+      worktreeArgs(worktreeId, worktreePath)
+    ),
+  opencodeSkills: (worktreeId: string | null | undefined) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.opencodeSkills(worktreeId),
+      'list_opencode_skills',
+      'OpenCode skills',
+      worktreeId
+    ),
+  cursorSkills: (worktreeId: string | null | undefined) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.cursorSkills(worktreeId),
+      'list_cursor_skills',
+      'Cursor skills',
+      worktreeId
+    ),
+  piSkills: (worktreeId: string | null | undefined) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.piSkills(worktreeId),
+      'list_pi_skills',
+      'Pi skills',
+      worktreeId
+    ),
+  commandcodeSkills: (worktreeId: string | null | undefined) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.commandcodeSkills(worktreeId),
+      'list_commandcode_skills',
+      'Command Code skills',
+      worktreeId
+    ),
+  grokSkills: (worktreeId: string | null | undefined) =>
+    skillListQuery<ClaudeSkill>(
+      skillQueryKeys.grokSkills(worktreeId),
+      'list_grok_skills',
+      'Grok skills',
+      worktreeId
+    ),
+  pluginSkills: (worktreeId: string | null | undefined) =>
+    skillListQuery<PluginSkillGroup>(
+      skillQueryKeys.pluginSkills(worktreeId),
+      'list_plugin_skills',
+      'Plugin skills',
+      worktreeId
+    ),
 }
 
 export interface BackendSkillsGroup {
@@ -183,43 +229,47 @@ export interface BackendSkillsGroup {
   pluginName?: string
 }
 
-export function usePluginSkills() {
-  return useQuery({
-    queryKey: skillQueryKeys.pluginSkills(),
-    queryFn: async (): Promise<PluginSkillGroup[]> => {
-      if (!isTauri()) return []
-
-      try {
-        logger.debug('Loading plugin skills')
-        const groups = await invoke<PluginSkillGroup[]>(
-          'list_plugin_skills',
-          {}
-        )
-        logger.info('Plugin skills loaded', { groupCount: groups.length })
-        return groups
-      } catch (error) {
-        logger.error('Failed to load plugin skills', { error })
-        return []
-      }
-    },
-    staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 10,
-  })
-}
-
+/** Skill and command lists load only while `enabled` (the popover is open).
+ *  `prefetchInputLists` loads them earlier in idle time. */
 export function useAllBackendSkills(
-  worktreePath?: string | null,
-  installedBackends?: CliBackend[]
+  worktreeId: string | null | undefined,
+  worktreePath: string | null | undefined,
+  installedBackends?: CliBackend[],
+  enabled = true
 ): BackendSkillsGroup[] {
-  const claudeSkills = useClaudeSkills(worktreePath)
-  const claudeCommands = useClaudeCommands(worktreePath)
-  const codexSkills = useCodexSkills(worktreePath)
-  const opencodeSkills = useOpenCodeSkills()
-  const cursorSkills = useCursorSkills()
-  const piSkills = usePiSkills()
-  const commandcodeSkills = useCommandCodeSkills()
-  const grokSkills = useGrokSkills()
-  const pluginSkillGroups = usePluginSkills()
+  const claudeSkills = useQuery({
+    ...skillQueries.claudeSkills(worktreeId, worktreePath),
+    enabled,
+  })
+  const claudeCommands = useQuery({
+    ...skillQueries.claudeCommands(worktreeId, worktreePath),
+    enabled,
+  })
+  const codexSkills = useQuery({
+    ...skillQueries.codexSkills(worktreeId, worktreePath),
+    enabled,
+  })
+  const opencodeSkills = useQuery({
+    ...skillQueries.opencodeSkills(worktreeId),
+    enabled,
+  })
+  const cursorSkills = useQuery({
+    ...skillQueries.cursorSkills(worktreeId),
+    enabled,
+  })
+  const piSkills = useQuery({ ...skillQueries.piSkills(worktreeId), enabled })
+  const commandcodeSkills = useQuery({
+    ...skillQueries.commandcodeSkills(worktreeId),
+    enabled,
+  })
+  const grokSkills = useQuery({
+    ...skillQueries.grokSkills(worktreeId),
+    enabled,
+  })
+  const pluginSkillGroups = useQuery({
+    ...skillQueries.pluginSkills(worktreeId),
+    enabled,
+  })
 
   return useMemo(() => {
     const groups: BackendSkillsGroup[] = []

@@ -5,7 +5,7 @@ import {
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
-import { invoke } from '@/lib/transport'
+import { invoke, invokeForServer } from '@/lib/transport'
 import { toast } from 'sonner'
 import { logger } from '@/lib/logger'
 import { generateId } from '@/lib/uuid'
@@ -34,9 +34,8 @@ import type {
   PinnedTable,
   UserTurnOutcome,
 } from '@/types/chat'
-import { getSessionLabels } from '@/types/chat'
 import { isTauri, projectsQueryKeys } from '@/services/projects'
-import { hasBackendTransport } from '@/lib/environment'
+import { hasBackendTransport, isNativeApp } from '@/lib/environment'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 import { useTerminalStore } from '@/store/terminal-store'
@@ -61,10 +60,12 @@ import type {
 } from '@/types/projects'
 import { preserveQueryCacheOnError } from '@/lib/query-error'
 import { renameTableKeyMessage } from '@/lib/pinned-table-reveal'
-import { readCloseBypassDetail } from '@/lib/confirm-bypass'
+import { mergeSessionTail } from '@/services/session-tail'
 import {
   useConsolidatedAllSessions,
   useConsolidatedUnreadSessions,
+  useSessionServerSources,
+  searchSessionMessagesOnServers,
 } from './multi-server-sessions'
 
 /** Move a continued session to its new position in every cached Recent page. */
@@ -97,7 +98,7 @@ export function touchRecentSessionCaches(
   )
 }
 
-/** Check if an error is from a WebSocket disconnect (suppress toasts before reload). */
+/** Check if an error is from a WebSocket disconnect (no toast: the app resyncs on reconnect). */
 function isWsDisconnectError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error)
   return msg.includes('WebSocket disconnected')
@@ -294,7 +295,7 @@ export const SEND_MESSAGE_MUTATION_KEY = ['chat', 'send-message'] as const
 /**
  * True while this client's useSendMessage call for the session is in flight.
  * Its onSuccess then replaces the chat:done message with the backend one.
- * Turns started elsewhere (agent wakes, MCP, schedules, other clients) have
+ * Turns started elsewhere (MCP, schedules, other clients) have
  * no such call.
  */
 export function hasLocalSendInFlight(
@@ -322,6 +323,7 @@ export const chatQueryKeys = {
   session: (sessionId: string) =>
     [...chatQueryKeys.all, 'session', sessionId] as const,
   nativeCliSessions: (
+    worktreeId: string,
     worktreePath: string,
     backend: string,
     searchQuery: string,
@@ -331,6 +333,7 @@ export const chatQueryKeys = {
       ...chatQueryKeys.all,
       'native-cli-sessions',
       backend,
+      worktreeId,
       worktreePath,
       searchQuery,
       resultLimit,
@@ -390,7 +393,7 @@ export function useChatHistory(
 // ============================================================================
 
 const SESSIONS_STALE_TIME = 1000 * 60 * 5 // enables instant tab bar rendering from cache
-const SESSIONS_GC_TIME = 1000 * 60 * 2
+const SESSIONS_GC_TIME = 1000 * 60 * 10
 const SESSION_STALE_TIME = 1000 * 60 * 5 // enables instant session switching from cache
 const SESSION_GC_TIME = 1000 * 60 * 5
 
@@ -443,6 +446,7 @@ export function useSessions(
 }
 
 export function useNativeCliSessions(
+  worktreeId: string | null,
   worktreePath: string | null,
   backend: NonNullable<Session['backend']> | null,
   options?: { enabled?: boolean; searchQuery?: string; resultLimit?: number }
@@ -452,6 +456,7 @@ export function useNativeCliSessions(
 
   return useQuery({
     queryKey: chatQueryKeys.nativeCliSessions(
+      worktreeId ?? '',
       worktreePath ?? '',
       backend ?? '',
       searchQuery,
@@ -463,6 +468,7 @@ export function useNativeCliSessions(
         return await invoke<NativeCliHistorySession[]>(
           'list_native_cli_sessions',
           {
+            worktreeId: worktreeId ?? undefined,
             worktreePath,
             backend,
             searchQuery,
@@ -515,7 +521,7 @@ export async function prefetchSessions(
     const executionModeUpdates: Record<string, ExecutionMode> = {}
     const permissionModeUpdates: Record<string, PermissionMode> = {}
     const primarySurfaceUpdates: Record<string, 'chat' | 'terminal'> = {}
-    const labelUpdates: Record<string, LabelData[]> = {}
+    const labelUpdates: Record<string, LabelData> = {}
     const reviewResultsUpdates: Record<string, StoredReviewResults> = {}
     const answeredQuestionsUpdates: Record<string, Set<string>> = {}
     const submittedAnswersUpdates: Record<
@@ -560,9 +566,8 @@ export async function prefetchSessions(
       if (session.primary_surface) {
         primarySurfaceUpdates[session.id] = session.primary_surface
       }
-      const sessionMarks = getSessionLabels(session)
-      if (sessionMarks.length > 0) {
-        labelUpdates[session.id] = sessionMarks
+      if (session.label) {
+        labelUpdates[session.id] = session.label
       }
       if (session.review_results) {
         reviewResultsUpdates[session.id] = session.review_results
@@ -720,13 +725,27 @@ export const MIN_SESSION_SEARCH_LEN = 3
 /** Search message bodies, which are stored in backend run logs. */
 export function useSessionMessageSearch(query: string, enabled = true) {
   const trimmed = query.trim()
+  // The native app searches every online Jean server; web access only its own.
+  const native = isNativeApp()
+  const sources = useSessionServerSources()
+  const sourceKey = sources
+    .map(source => `${source.serverId}:${source.online}`)
+    .join('|')
 
   return useQuery({
-    queryKey: ['session-message-search', trimmed],
+    queryKey: ['session-message-search', trimmed, sourceKey],
     queryFn: () =>
-      invoke<SessionSearchResponse>('search_session_messages', {
-        query: trimmed,
-      }),
+      native
+        ? searchSessionMessagesOnServers(sources, serverId =>
+            invokeForServer<SessionSearchResponse>(
+              serverId,
+              'search_session_messages',
+              { query: trimmed }
+            )
+          )
+        : invoke<SessionSearchResponse>('search_session_messages', {
+            query: trimmed,
+          }),
     enabled: enabled && trimmed.length >= MIN_SESSION_SEARCH_LEN,
     staleTime: 30_000,
     gcTime: 60_000,
@@ -784,40 +803,118 @@ interface LoadedMessages {
   loaded_run_start_index: number
 }
 
-/** Prepend every run before `beforeRunIndex` to the cached session. */
-async function loadOlderSessionHistory(
+/** Runs that one scroll to the top of a session loads. */
+const OLDER_RUN_PAGE = 10
+
+const olderRunLoads = new Map<string, Promise<void>>()
+
+/**
+ * Prepend the page of runs before the oldest cached run, when the user
+ * scrolls to the top. A session opens with its latest run only; a long
+ * session holds many MB of history that most opens never show. One load runs
+ * at a time per session.
+ */
+export function loadOlderSessionRuns(
+  queryClient: QueryClient,
+  sessionId: string
+): Promise<void> {
+  const inFlight = olderRunLoads.get(sessionId)
+  if (inFlight) return inFlight
+  const beforeRunIndex =
+    queryClient.getQueryData<Session>(chatQueryKeys.session(sessionId))
+      ?.loaded_run_start_index ?? 0
+  if (beforeRunIndex <= 0) return Promise.resolve()
+  const load = loadOlderPage(queryClient, sessionId, beforeRunIndex).finally(
+    () => olderRunLoads.delete(sessionId)
+  )
+  olderRunLoads.set(sessionId, load)
+  return load
+}
+
+async function loadOlderPage(
   queryClient: QueryClient,
   sessionId: string,
   beforeRunIndex: number
 ): Promise<void> {
-  const queryKey = chatQueryKeys.session(sessionId)
   try {
     const older = await invoke<LoadedMessages>('load_older_session_messages', {
       sessionId,
       beforeRunIndex,
-      limit: beforeRunIndex,
+      limit: OLDER_RUN_PAGE,
+      previewToolOutputs: true,
     })
-    queryClient.setQueryData<Session | null>(queryKey, prev => {
-      // A full refetch already replaced the window; nothing to merge.
-      if (!prev || prev.loaded_run_start_index !== beforeRunIndex) return prev
-      const loadedIds = new Set(prev.messages.map(message => message.id))
-      return {
-        ...prev,
-        messages: [
-          ...older.messages.filter(message => !loadedIds.has(message.id)),
-          ...prev.messages,
-        ],
-        loaded_run_start_index: older.loaded_run_start_index,
+    queryClient.setQueryData<Session | null>(
+      chatQueryKeys.session(sessionId),
+      prev => {
+        // A full refetch already replaced the window; nothing to merge.
+        if (!prev || prev.loaded_run_start_index !== beforeRunIndex) return prev
+        const loadedIds = new Set(prev.messages.map(message => message.id))
+        return {
+          ...prev,
+          messages: [
+            ...older.messages.filter(message => !loadedIds.has(message.id)),
+            ...prev.messages,
+          ],
+          loaded_run_start_index: older.loaded_run_start_index,
+        }
       }
-    })
+    )
   } catch (error) {
+    // The next scroll to the top tries again.
     logger.warn('[useSession] FAILED to load older history', {
       error,
       sessionId,
     })
-    // Warm cache now, so the refetch loads the full history in one call.
-    void queryClient.invalidateQueries({ queryKey, exact: true })
   }
+}
+
+/** Tail sizes for a warm refetch: the newest run covers the usual change
+ *  (one run since the cache); a longer tail covers a gap with more runs. */
+const WARM_REFETCH_RUN_LIMITS = [1, 10]
+
+/**
+ * Load a session from its server. Cold load: only the latest run, so the
+ * chat renders fast; older runs load page by page as the user scrolls up. Warm load: the
+ * newest runs, merged into the cached transcript, so a refetch of a long
+ * session does not send its whole history again. The full history is loaded
+ * only when the cache misses more runs than the longest tail.
+ *
+ * Long text tool outputs come as previews (`full_output_length`); the
+ * tool call row loads the rest when the user asks for it.
+ */
+export async function loadSession(
+  queryClient: QueryClient,
+  sessionId: string,
+  worktreeId: string,
+  worktreePath: string
+): Promise<Session> {
+  const load = (limit?: number) =>
+    invoke<Session>('get_session', {
+      worktreeId,
+      worktreePath,
+      sessionId,
+      previewToolOutputs: true,
+      ...(limit ? { limit } : {}),
+    })
+  const cached = queryClient.getQueryData<Session>(
+    chatQueryKeys.session(sessionId)
+  )
+  if (!cached || cached.messages.length === 0) {
+    logger.debug('[useSession] cold load', { sessionId })
+    // Older runs load when the user scrolls up (loadOlderSessionRuns).
+    return load(INITIAL_SESSION_RUN_LIMIT)
+  }
+  for (const limit of WARM_REFETCH_RUN_LIMITS) {
+    const tail = await load(limit)
+    // The cache may have changed while the tail loaded.
+    const latest =
+      queryClient.getQueryData<Session>(chatQueryKeys.session(sessionId)) ??
+      cached
+    const merged = mergeSessionTail(latest, tail)
+    if (merged) return merged
+    if ((tail.loaded_run_start_index ?? 0) === 0) return tail
+  }
+  return load()
 }
 
 async function fetchSession(
@@ -831,24 +928,12 @@ async function fetchSession(
   }
 
   try {
-    // Cold load: fetch only the latest run (user + assistant message) so the
-    // chat renders fast, then fill in older history in the background.
-    // Warm refetches load everything at once so the transcript never shrinks.
-    const coldCache = queryClient.getQueryData<Session>(
-      chatQueryKeys.session(sessionId)
-    )
-    const isColdLoad = !coldCache || coldCache.messages.length === 0
-    logger.debug('[useSession] fetching from disk', { sessionId, isColdLoad })
-    const session = await invoke<Session>('get_session', {
-      worktreeId,
-      worktreePath,
+    const session = await loadSession(
+      queryClient,
       sessionId,
-      ...(isColdLoad ? { limit: INITIAL_SESSION_RUN_LIMIT } : {}),
-    })
-    const olderStart = session.loaded_run_start_index ?? 0
-    if (isColdLoad && olderStart > 0) {
-      void loadOlderSessionHistory(queryClient, sessionId, olderStart)
-    }
+      worktreeId,
+      worktreePath
+    )
     logger.info('[useSession] loaded', {
       sessionId,
       messageCount: session.messages.length,
@@ -893,14 +978,15 @@ export function prefetchSession(
   queryClient: QueryClient,
   sessionId: string,
   worktreeId: string,
-  worktreePath: string
+  worktreePath: string,
+  gcTime = SESSION_GC_TIME
 ): Promise<void> {
   return queryClient.prefetchQuery({
     queryKey: chatQueryKeys.session(sessionId),
     queryFn: () =>
       fetchSession(queryClient, sessionId, worktreeId, worktreePath),
     staleTime: SESSION_STALE_TIME,
-    gcTime: SESSION_GC_TIME,
+    gcTime,
   })
 }
 
@@ -967,7 +1053,7 @@ export function useCreateSession() {
       nativeSessionId?: string
     }): Promise<Session> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Creating session', { worktreeId, name })
@@ -1031,7 +1117,7 @@ export function useRenameSession() {
       newName: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Renaming session', { sessionId, newName })
@@ -1179,7 +1265,7 @@ export function useUpdateSessionState() {
       pinnedTables?: PinnedTable[]
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       await invoke('update_session_state', {
@@ -1245,7 +1331,7 @@ export function useCloseSession() {
       sessionId: string
     }): Promise<string | null> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Closing session', { sessionId })
@@ -1256,6 +1342,20 @@ export function useCloseSession() {
       })
       logger.info('Session closed', { newActiveId })
       return newActiveId
+    },
+    // Remove the tab at once; the backend round trip and refetch come later.
+    onMutate: async ({ worktreeId, sessionId }) => {
+      const queryKey = chatQueryKeys.sessions(worktreeId)
+      await queryClient.cancelQueries({ queryKey })
+      const previous = queryClient.getQueriesData<WorktreeSessions>({
+        queryKey,
+      })
+      queryClient.setQueriesData<WorktreeSessions>({ queryKey }, old =>
+        old?.sessions
+          ? { ...old, sessions: old.sessions.filter(s => s.id !== sessionId) }
+          : old
+      )
+      return { previous }
     },
     onSuccess: (newActiveId, { worktreeId, sessionId }) => {
       queryClient.invalidateQueries({
@@ -1298,7 +1398,10 @@ export function useCloseSession() {
         })
       }
     },
-    onError: error => {
+    onError: (error, _vars, context) => {
+      for (const [key, data] of context?.previous ?? []) {
+        queryClient.setQueryData(key, data)
+      }
       if (isWsDisconnectError(error)) return
       const message =
         error instanceof Error
@@ -1308,6 +1411,41 @@ export function useCloseSession() {
             : 'Unknown error occurred'
       logger.error('Failed to close session', { error })
       toast.error('Failed to close session', { description: message })
+    },
+  })
+}
+
+/**
+ * Hook to restore a session that `close_session` soft-deleted.
+ * The restored session becomes the active tab.
+ */
+export function useRestoreSession() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async ({
+      worktreeId,
+      worktreePath,
+      sessionId,
+    }: {
+      worktreeId: string
+      worktreePath: string
+      sessionId: string
+    }): Promise<void> => {
+      await invoke('restore_session', { worktreeId, worktreePath, sessionId })
+    },
+    onSuccess: (_result, { worktreeId, sessionId }) => {
+      queryClient.invalidateQueries({
+        queryKey: chatQueryKeys.sessions(worktreeId),
+      })
+      queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
+      useChatStore.getState().setActiveSession(worktreeId, sessionId)
+    },
+    onError: error => {
+      if (isWsDisconnectError(error)) return
+      const message = error instanceof Error ? error.message : String(error)
+      logger.error('Failed to restore session', { error })
+      toast.error('Failed to restore session', { description: message })
     },
   })
 }
@@ -1415,12 +1553,11 @@ export function useCloseSessionOrWorktreeKeybinding(
   }, [closeSession, queryClient])
 
   useEffect(() => {
-    const handleCloseSessionOrWorktree = (e: Event) => {
+    const handleCloseSessionOrWorktree = () => {
       // Skip when session modal is open — SessionChatModal handles CMD+W in that case
       if (useUIStore.getState().sessionChatModalOpen) return
 
-      // The user held the close bypass modifier: close without asking.
-      if (onConfirmRequired && !readCloseBypassDetail(e)) {
+      if (onConfirmRequired) {
         // Find branch name and session count for the dialog
         const { activeWorktreeId } = useChatStore.getState()
         if (activeWorktreeId) {
@@ -1474,7 +1611,7 @@ export function useReorderSessions() {
       sessionIds: string[]
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Reordering sessions', { sessionIds })
@@ -1560,7 +1697,7 @@ export function useSetActiveSession() {
       sessionId: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting active session', { sessionId })
@@ -1766,6 +1903,8 @@ export function resetSendTracking() {
   appliedVerdictRuns.clear()
   returnedQueuedMessageIds.clear()
   userTurnOutcomes.clear()
+  for (const waiter of userTurnWaiters.values()) waiter('not_accepted')
+  userTurnWaiters.clear()
 }
 
 /**
@@ -1776,17 +1915,65 @@ export function resetSendTracking() {
  */
 const userTurnOutcomes = new Map<string, UserTurnOutcome>()
 
+/** `onError` calls that wait for a verdict, keyed by session. */
+const userTurnWaiters = new Map<string, (outcome: UserTurnOutcome) => void>()
+
+/**
+ * How long a rejected send waits for its `chat:user-turn` verdict. The event
+ * and the invoke rejection travel on different channels, so the rejection can
+ * arrive first (#927). Only rejections before acceptance, which get no
+ * verdict, wait the full time.
+ */
+export const USER_TURN_VERDICT_GRACE_MS = 1_500
+
 export function recordUserTurnOutcome(
   sessionId: string,
   outcome: UserTurnOutcome
 ) {
+  const waiter = userTurnWaiters.get(sessionId)
+  if (waiter) {
+    userTurnWaiters.delete(sessionId)
+    waiter(outcome)
+    return
+  }
   userTurnOutcomes.set(sessionId, outcome)
 }
 
-export function takeUserTurnOutcome(sessionId: string): UserTurnOutcome {
-  const outcome = userTurnOutcomes.get(sessionId) ?? 'not_accepted'
+/** Forget a verdict or a wait left over from an earlier send. */
+export function clearUserTurnOutcome(sessionId: string) {
   userTurnOutcomes.delete(sessionId)
-  return outcome
+  userTurnWaiters.get(sessionId)?.('not_accepted')
+  userTurnWaiters.delete(sessionId)
+}
+
+/**
+ * The verdict on the send that just failed. Resolves at once when it is
+ * already recorded, else when it arrives, else `not_accepted` after
+ * `timeoutMs`.
+ */
+export function awaitUserTurnOutcome(
+  sessionId: string,
+  timeoutMs = USER_TURN_VERDICT_GRACE_MS
+): Promise<UserTurnOutcome> {
+  const recorded = userTurnOutcomes.get(sessionId)
+  if (recorded) {
+    userTurnOutcomes.delete(sessionId)
+    return Promise.resolve(recorded)
+  }
+  clearUserTurnOutcome(sessionId)
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      if (userTurnWaiters.get(sessionId) === finish) {
+        userTurnWaiters.delete(sessionId)
+      }
+      resolve('not_accepted')
+    }, timeoutMs)
+    const finish = (outcome: UserTurnOutcome) => {
+      clearTimeout(timer)
+      resolve(outcome)
+    }
+    userTurnWaiters.set(sessionId, finish)
+  })
 }
 
 /**
@@ -1837,7 +2024,7 @@ export function useSendMessage() {
       includeRecap?: boolean
     }): Promise<ChatMessage> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       // Snapshot the exact send args so a background auto-continue (after a
@@ -1913,7 +2100,7 @@ export function useSendMessage() {
       backend,
     }) => {
       console.log(`[SendMutation] onMutate sessionId=${sessionId}`)
-      takeUserTurnOutcome(sessionId)
+      clearUserTurnOutcome(sessionId)
       beginOwnSend(sessionId)
       // Cancel in-flight queries to avoid overwriting optimistic update
       await queryClient.cancelQueries({
@@ -1996,7 +2183,8 @@ export function useSendMessage() {
         sendStartedAt: useChatStore.getState().sendStartedAt[sessionId],
       }
     },
-    onSuccess: (response, { sessionId, worktreeId }, context) => {
+    onSuccess: (response, variables, context) => {
+      const { sessionId, worktreeId } = variables
       endOwnSend(sessionId)
       console.log(
         `[SendMutation] onSuccess sessionId=${sessionId} cancelled=${response.cancelled}`,
@@ -2006,12 +2194,35 @@ export function useSendMessage() {
           ),
         }
       )
-      // All cancelled responses are handled by the chat:cancelled event handler,
-      // which already correctly restores the user message (undo path) or preserves
-      // the partial assistant response (preserve path). Letting onSuccess proceed
-      // for cancelled responses with content would corrupt history by replacing
-      // a pre-existing assistant message from a previous turn.
+      // chat:cancelled and chat:user-turn own cancelled turns: the partial
+      // reply stays, or the prompt goes back to the composer. Letting
+      // onSuccess proceed would replace an assistant message of an earlier
+      // turn. A turn the backend withdrew before any output (for example the
+      // CLI is not logged in) also resolves here as cancelled, so if the
+      // verdict could not restore the prompt, restore it here (#701).
       if (response.cancelled) {
+        void (async () => {
+          const userTurn = await awaitUserTurnOutcome(sessionId)
+          const store = useChatStore.getState()
+          const isSameSend =
+            store.sendStartedAt[sessionId] === context?.sendStartedAt
+          if (userTurn === 'persisted') return
+          if (store.sendingSessionIds[sessionId] && !isSameSend) return
+          if (store.sendingSessionIds[sessionId]) {
+            store.removeSendingSession(sessionId)
+            store.clearExecutingMode(sessionId)
+          }
+          restoreRejectedSend(sessionId, variables.message)
+          if (context?.previous) {
+            queryClient.setQueryData(
+              chatQueryKeys.session(sessionId),
+              context.previous
+            )
+          }
+          queryClient.invalidateQueries({
+            queryKey: chatQueryKeys.sessions(worktreeId),
+          })
+        })()
         return
       }
 
@@ -2068,13 +2279,13 @@ export function useSendMessage() {
         queryKey: chatQueryKeys.sessions(worktreeId),
       })
     },
-    onError: (error, variables, context) => {
+    onError: async (error, variables, context) => {
       const { sessionId, worktreeId } = variables
       endOwnSend(sessionId)
-      // Check for cancellation - Tauri errors may not be Error instances
+      // Check for cancellation - invoke errors may not be Error instances
       // so we check both the stringified error and the message property
       const errorStr = String(error)
-      // Tauri invoke errors are strings, not Error instances — extract from both
+      // invoke errors are strings, not Error instances — extract from both
       const errorMessage =
         error instanceof Error
           ? error.message
@@ -2154,9 +2365,24 @@ export function useSendMessage() {
         return
       }
 
+      // The verdict can arrive after the rejection. Keep the optimistic
+      // prompt on screen until it does (#927).
+      const userTurn = await awaitUserTurnOutcome(sessionId)
+
+      // Sending was cleared above, so a newer send owns the session now.
+      if (useChatStore.getState().sendingSessionIds[sessionId]) {
+        queryClient.invalidateQueries({
+          queryKey: chatQueryKeys.session(sessionId),
+        })
+        queryClient.invalidateQueries({
+          queryKey: chatQueryKeys.sessions(worktreeId),
+        })
+        return
+      }
+
       // The backend recorded the prompt before it failed (crashed run or a
       // provider rejection). History owns it; refetch instead of rolling back.
-      if (takeUserTurnOutcome(sessionId) === 'persisted') {
+      if (userTurn === 'persisted') {
         logger.warn('Error after the prompt was recorded, refetching', {
           sessionId,
           error: errorMessage,
@@ -2217,7 +2443,7 @@ export function useClearSessionHistory() {
       sessionId: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Clearing session history', { sessionId })
@@ -2272,7 +2498,7 @@ export function useClearChatHistory() {
       worktreePath: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Clearing chat history', { worktreeId })
@@ -2321,7 +2547,7 @@ export function useSetSessionModel() {
       model: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting session model', { sessionId, model })
@@ -2391,7 +2617,7 @@ export function useSetSessionBackend() {
       backend: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting session backend', { sessionId, backend })
@@ -2438,7 +2664,7 @@ export function useSetSessionProvider() {
       provider: string | null
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting session provider', { sessionId, provider })
@@ -2491,7 +2717,7 @@ export function useSetSessionThinkingLevel() {
       thinkingLevel: ThinkingLevel
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting session thinking level', {
@@ -2547,7 +2773,7 @@ export function useSetSessionEffortLevel() {
       effortLevel: EffortLevel
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting session effort level', {
@@ -2602,7 +2828,7 @@ export function useSetWorktreeModel() {
       model: string
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting worktree model', { worktreeId, model })
@@ -2649,7 +2875,7 @@ export function useSetWorktreeThinkingLevel() {
       thinkingLevel: ThinkingLevel
     }): Promise<void> => {
       if (!isTauri()) {
-        throw new Error('Not in Tauri context')
+        throw new Error('No backend connection')
       }
 
       logger.debug('Setting worktree thinking level', {
@@ -2817,7 +3043,7 @@ export async function readPlanFile(
   sessionId: string
 ): Promise<string> {
   if (!isTauri()) {
-    throw new Error('Not in Tauri context')
+    throw new Error('No backend connection')
   }
 
   return invoke<string>('read_plan_file', { path, sessionId })

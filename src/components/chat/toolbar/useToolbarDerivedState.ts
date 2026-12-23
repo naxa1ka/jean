@@ -16,6 +16,8 @@ import {
   DEVIN_MODEL_OPTIONS,
   ANTIGRAVITY_MODEL_OPTIONS,
   MUSE_MODEL_OPTIONS,
+  KIRO_MODEL_OPTIONS,
+  COPILOT_MODEL_OPTIONS,
   OPENCODE_MODEL_OPTIONS,
   PI_MODEL_OPTIONS,
 } from '@/components/chat/toolbar/toolbar-options'
@@ -45,6 +47,8 @@ interface UseToolbarDerivedStateArgs {
   kimiModelOptions?: { value: string; label: string }[]
   museModelOptions?: { value: string; label: string }[]
   devinModelOptions?: { value: string; label: string }[]
+  kiroModelOptions?: { value: string; label: string }[]
+  copilotModelOptions?: { value: string; label: string }[]
   customCliProfiles: CustomCliProfile[]
   /** Extra Claude model ids from preferences (models newer than this build) */
   customClaudeModels?: string[]
@@ -104,6 +108,8 @@ export function buildBackendModelSections({
   kimiModelOptions,
   museModelOptions,
   devinModelOptions,
+  kiroModelOptions,
+  copilotModelOptions,
 }: {
   installedBackends: CliBackend[]
   claudeModelOptions: { value: string; label: string }[]
@@ -116,6 +122,8 @@ export function buildBackendModelSections({
   kimiModelOptions?: { value: string; label: string }[]
   museModelOptions?: { value: string; label: string }[]
   devinModelOptions?: { value: string; label: string }[]
+  kiroModelOptions?: { value: string; label: string }[]
+  copilotModelOptions?: { value: string; label: string }[]
 }): BackendModelSection[] {
   const sections: BackendModelSection[] = []
 
@@ -186,6 +194,18 @@ export function buildBackendModelSections({
         label: getBackendPlainLabel(backend),
         options: museModelOptions ?? MUSE_MODEL_OPTIONS,
       })
+    } else if (backend === 'kiro') {
+      sections.push({
+        backend,
+        label: getBackendPlainLabel(backend),
+        options: kiroModelOptions ?? KIRO_MODEL_OPTIONS,
+      })
+    } else if (backend === 'copilot') {
+      sections.push({
+        backend,
+        label: getBackendPlainLabel(backend),
+        options: copilotModelOptions ?? COPILOT_MODEL_OPTIONS,
+      })
     }
   }
 
@@ -206,6 +226,8 @@ export function useToolbarDerivedState({
   kimiModelOptions,
   museModelOptions,
   devinModelOptions,
+  kiroModelOptions,
+  copilotModelOptions,
   installedBackends = DEFAULT_INSTALLED_BACKENDS,
   availableMcpServers = EMPTY_MCP_SERVERS,
   enabledMcpServers = EMPTY_ENABLED_MCP_SERVERS,
@@ -219,6 +241,8 @@ export function useToolbarDerivedState({
   const isKimi = selectedBackend === 'kimi'
   const isMuse = selectedBackend === 'muse'
   const isDevin = selectedBackend === 'devin'
+  const isKiro = selectedBackend === 'kiro'
+  const isCopilot = selectedBackend === 'copilot'
 
   const { data: modelCatalog } = useModelCatalog()
 
@@ -295,6 +319,9 @@ export function useToolbarDerivedState({
     kimiModelOptions ?? KIMI_MODEL_OPTIONS
   )
   const resolvedMuseModelOptions = museModelOptions ?? MUSE_MODEL_OPTIONS
+  const resolvedKiroModelOptions = kiroModelOptions ?? KIRO_MODEL_OPTIONS
+  const resolvedCopilotModelOptions =
+    copilotModelOptions ?? COPILOT_MODEL_OPTIONS
   const resolvedDevinModelOptions = mergeCatalogOptions(
     modelCatalog,
     'devin',
@@ -315,6 +342,8 @@ export function useToolbarDerivedState({
         kimiModelOptions: resolvedKimiModelOptions,
         museModelOptions: resolvedMuseModelOptions,
         devinModelOptions: resolvedDevinModelOptions,
+        kiroModelOptions: resolvedKiroModelOptions,
+        copilotModelOptions: resolvedCopilotModelOptions,
       }),
     [
       claudeModelOptions,
@@ -326,6 +355,8 @@ export function useToolbarDerivedState({
       resolvedKimiModelOptions,
       resolvedMuseModelOptions,
       resolvedDevinModelOptions,
+      resolvedKiroModelOptions,
+      resolvedCopilotModelOptions,
       resolvedOpencodeModelOptions,
       resolvedPiModelOptions,
     ]
@@ -341,6 +372,8 @@ export function useToolbarDerivedState({
     if (isKimi) return resolvedKimiModelOptions
     if (isMuse) return resolvedMuseModelOptions
     if (isDevin) return resolvedDevinModelOptions
+    if (isKiro) return resolvedKiroModelOptions
+    if (isCopilot) return resolvedCopilotModelOptions
     return claudeModelOptions
   }, [
     claudeModelOptions,
@@ -353,6 +386,8 @@ export function useToolbarDerivedState({
     isKimi,
     isMuse,
     isDevin,
+    isKiro,
+    isCopilot,
     isOpencode,
     resolvedCommandCodeModelOptions,
     resolvedCursorModelOptions,
@@ -360,6 +395,8 @@ export function useToolbarDerivedState({
     resolvedKimiModelOptions,
     resolvedMuseModelOptions,
     resolvedDevinModelOptions,
+    resolvedKiroModelOptions,
+    resolvedCopilotModelOptions,
     resolvedOpencodeModelOptions,
     resolvedPiModelOptions,
   ])
@@ -419,9 +456,13 @@ export function useToolbarDerivedState({
     grokModelOptions: resolvedGrokModelOptions,
     kimiModelOptions: resolvedKimiModelOptions,
     devinModelOptions: resolvedDevinModelOptions,
+    kiroModelOptions: resolvedKiroModelOptions,
+    copilotModelOptions: resolvedCopilotModelOptions,
     isGrok,
     isKimi,
     isDevin,
+    isKiro,
+    isCopilot,
     selectedModelLabel,
     selectedModelReasoning,
   }

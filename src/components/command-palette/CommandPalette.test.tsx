@@ -10,6 +10,8 @@ const {
   markConnectionSwitch,
   selectConnection,
   selectProject,
+  setCanvasServerFilter,
+  repoKeys,
   openServerProject,
   setCommandPaletteOpen,
   showToast,
@@ -17,13 +19,13 @@ const {
   isNativeApp,
   getActiveConnectionId,
   projectStoreState,
-  setRailSection,
-  setSelectedAgentId,
-  agentState,
+  clearActiveWorktree,
   openSessionInWorktree,
   openPreferencesEntry,
   sessionState,
 } = vi.hoisted(() => ({
+  setCanvasServerFilter: vi.fn(),
+  repoKeys: new Map<string, string>(),
   fetchRemoteServerInfo: vi.fn(async () => ({
     ok: true,
     appVersion: '0.1.69',
@@ -42,27 +44,12 @@ const {
     projectAccessTimestamps: {} as Record<string, number>,
     selectedProjectId: null as string | null,
   },
-  setRailSection: vi.fn(),
-  setSelectedAgentId: vi.fn(),
+  clearActiveWorktree: vi.fn(),
   openSessionInWorktree: vi.fn(),
   openPreferencesEntry: vi.fn(),
   sessionState: {
     entries: [] as unknown[],
     hits: [] as unknown[],
-  },
-  agentState: {
-    pageOpen: false,
-    selectedAgentId: 'jean',
-    leftAt: 0,
-    servers: [] as string[],
-    agents: [] as {
-      id: string
-      name: string
-      description: string
-      icon: string
-      serverId: string
-      serverName: string
-    }[],
   },
 }))
 
@@ -87,28 +74,15 @@ vi.mock('@/store/ui-store', () => ({
       const state = {
         commandPaletteOpen: true,
         setCommandPaletteOpen,
-        selectedAgentId: agentState.selectedAgentId,
-        agentsLeftAt: agentState.leftAt,
       }
       return selector ? selector(state) : state
     },
     {
       getState: () => ({
-        setRailSection,
-        setSelectedAgentId,
         openPreferencesEntry,
       }),
     }
   ),
-}))
-
-vi.mock('@/components/agents/agents-feature', () => ({
-  useAgentsEnabledServers: () => agentState.servers,
-  useShowAgents: () => agentState.pageOpen,
-}))
-
-vi.mock('@/services/agents', () => ({
-  useAgentsList: () => ({ data: agentState.agents }),
 }))
 
 vi.mock('@/hooks/use-command-context', () => ({
@@ -183,17 +157,19 @@ vi.mock('@/services/projects', () => ({
 }))
 
 vi.mock('@/store/chat-store', () => ({
-  useChatStore: { getState: () => ({ clearActiveWorktree: vi.fn() }) },
+  useChatStore: { getState: () => ({ clearActiveWorktree }) },
 }))
 
 vi.mock('@/store/projects-store', () => ({
   useProjectsStore: Object.assign(
     (selector: (state: unknown) => unknown) => selector(projectStoreState),
-    { getState: () => ({ selectProject }) }
+    { getState: () => ({ selectProject, setCanvasServerFilter }) }
   ),
 }))
 
-vi.mock('@/lib/commands', () => ({
+vi.mock('@/lib/commands', async () => ({
+  matchesSearchTerms: (await import('@/lib/commands/registry'))
+    .matchesSearchTerms,
   getAllCommands: () => [],
   executeCommand: vi.fn(),
 }))
@@ -210,6 +186,10 @@ vi.mock('@/lib/remote-connections', () => ({
 vi.mock('@/lib/remote-version', () => ({
   fetchRemoteServerInfo,
   warnRemoteVersionMismatch,
+}))
+
+vi.mock('@/services/project-server-targets', () => ({
+  useProjectRepoKeys: () => repoKeys,
 }))
 
 vi.mock('@/lib/environment', async importOriginal => ({
@@ -263,9 +243,7 @@ describe('CommandPalette projects', () => {
     isNativeApp.mockReturnValue(true)
     getActiveConnectionId.mockReturnValue('remote-1')
     projectStoreState.selectedProjectId = null
-    agentState.pageOpen = false
-    agentState.servers = []
-    agentState.agents = []
+    repoKeys.clear()
   })
 
   it('does not offer global server switching', () => {
@@ -354,7 +332,7 @@ describe('CommandPalette projects', () => {
 
     const serverRow = screen.getByText('devserver').closest('[cmdk-item]')
     const group = serverRow?.closest('[cmdk-group]')
-    expect(group).toHaveTextContent(/^Servers/)
+    expect(group).toHaveTextContent(/^Machines/)
     expect(group).not.toHaveTextContent('Local Tool')
     expect(serverRow).toHaveTextContent('deploy@dev.example.com')
     expect(screen.queryByText('old-copy')).not.toBeInTheDocument()
@@ -373,108 +351,60 @@ describe('CommandPalette projects', () => {
     expect(screen.queryByText('Local Tool')).not.toBeInTheDocument()
   })
 
-  it('lists the current project on the Agents page to switch back to it', () => {
-    projectStoreState.selectedProjectId = 'project-2'
-    agentState.pageOpen = true
-
-    render(<CommandPalette />)
-
-    expect(screen.getByText('Local Tool')).toBeInTheDocument()
-  })
-
-  it('leaves the Agents page when a project is selected', () => {
+  it('selects a project', () => {
     render(<CommandPalette />)
 
     fireEvent.click(
       screen.getByText('Local Tool').closest('[cmdk-item]') as Element
     )
 
-    expect(setRailSection).toHaveBeenCalledWith('workspace')
+    expect(clearActiveWorktree).toHaveBeenCalled()
     expect(selectProject).toHaveBeenCalledWith('project-2')
   })
-})
 
-describe('CommandPalette agents', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    isNativeApp.mockReturnValue(true)
-    getActiveConnectionId.mockReturnValue('local')
-    projectStoreState.selectedProjectId = null
-    projectStoreState.projectAccessTimestamps = {}
-    agentState.pageOpen = false
-    agentState.selectedAgentId = 'jean'
-    agentState.leftAt = 0
-    agentState.servers = ['local']
-    agentState.agents = [
-      {
-        id: 'jean',
-        name: 'Jean',
-        description: 'The boss',
-        icon: 'jean',
-        serverId: 'local',
-        serverName: 'Local',
-      },
-      {
-        id: 'remote-2:reviewer',
-        name: 'Reviewer',
-        description: 'Reviews PRs',
-        icon: 'blue',
-        serverId: 'remote-2',
-        serverName: 'Build server',
-      },
-    ]
-  })
+  describe('copies of one repository on several servers', () => {
+    beforeEach(() => {
+      repoKeys.set('project-1', 'github.com/acme/jean')
+      repoKeys.set('remote-2:project-1', 'github.com/acme/jean')
+    })
 
-  it('lists agents and opens the selected agent', () => {
-    render(<CommandPalette />)
+    it('shows one entry without a server badge that opens the canvas of all servers', () => {
+      render(<CommandPalette />)
 
-    const row = screen.getByText('Reviewer').closest('[cmdk-item]')
-    expect(row?.closest('[cmdk-group]')).toHaveTextContent(/^Agents/)
-    expect(row).toHaveTextContent('Build server')
-    expect(row).not.toHaveTextContent('Reviews PRs')
+      const rows = screen.getAllByText('Jean')
+      expect(rows).toHaveLength(1)
+      const row = rows[0]?.closest('[cmdk-item]') as Element
+      expect(row).not.toHaveTextContent('Build server')
 
-    fireEvent.click(row as Element)
+      fireEvent.click(row)
 
-    expect(setRailSection).toHaveBeenCalledWith('agents')
-    expect(setSelectedAgentId).toHaveBeenCalledWith('remote-2:reviewer')
-  })
+      expect(setCanvasServerFilter).toHaveBeenCalledWith(
+        'github.com/acme/jean',
+        'all'
+      )
+      expect(selectProject).toHaveBeenCalledWith('project-1')
+    })
 
-  it('lists the previous agent first after switching to a project', () => {
-    agentState.selectedAgentId = 'remote-2:reviewer'
-    agentState.leftAt = 200
-    projectStoreState.projectAccessTimestamps = { 'project-2': 100 }
+    it('finds the entry by the name of any server', () => {
+      render(<CommandPalette />)
+      typeSearch('build server')
 
-    render(<CommandPalette />)
+      expect(screen.getByText('Jean')).toBeInTheDocument()
+    })
 
-    const first = document.querySelector('[cmdk-item]')
-    expect(first).toHaveTextContent('Reviewer')
-  })
+    it('hides the entry when one of its copies is the current project', () => {
+      projectStoreState.selectedProjectId = 'remote-2:project-1'
 
-  it('keeps projects first when a project was opened after the agent', () => {
-    agentState.selectedAgentId = 'remote-2:reviewer'
-    agentState.leftAt = 100
-    projectStoreState.projectAccessTimestamps = { 'project-2': 200 }
+      render(<CommandPalette />)
 
-    render(<CommandPalette />)
-
-    const first = document.querySelector('[cmdk-item]')
-    expect(first?.closest('[cmdk-group]')).toHaveTextContent(/^Projects/)
-  })
-
-  it('hides agents when the feature is off', () => {
-    agentState.servers = []
-
-    render(<CommandPalette />)
-
-    expect(screen.queryByText('Reviewer')).not.toBeInTheDocument()
+      expect(screen.queryByText('Jean')).not.toBeInTheDocument()
+    })
   })
 })
 
 describe('CommandPalette search', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    agentState.servers = []
-    agentState.agents = []
     sessionState.entries = [worktreeEntry]
     sessionState.hits = []
   })

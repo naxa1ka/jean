@@ -1,6 +1,9 @@
 /**
- * One row per selected AI backend plus optional GitHub and GitLab CLIs.
+ * One row per selected AI backend plus the optional GitHub, GitLab, and Gitea
+ * CLIs.
  *
+ * - Forge CLIs are opt-in: a row stays idle until the user clicks "Set up",
+ *   unless the CLI is already installed and signed in.
  * - Missing managed CLIs install automatically, all in parallel.
  * - CLIs found on PATH switch to the PATH binary automatically.
  * - Sign-in (and Cursor's terminal installer) is interactive, so only one
@@ -8,10 +11,15 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/button'
-import { Check, Github, Loader2 } from '@/components/icons/reicon'
+import { Loader2 } from '@/components/icons/reicon'
 import { BetaBadge } from '@/components/ui/badge'
-import { GitLabIcon } from '@/components/icons/GitLabIcon'
+import { GIT_PROVIDER_ICONS } from '@/components/icons/git-provider-icons'
+import {
+  FORGE_CLIS,
+  FORGE_CLI_IDS,
+  isForgeCli,
+  type ForgeCli,
+} from '@/services/forge-cli'
 import {
   BackendLabel,
   getBackendIcon,
@@ -33,6 +41,9 @@ type RowState =
   | 'missing'
 
 type Flags = Partial<Record<CliType, true>>
+
+const ROW_TEXT_BUTTON =
+  'h-6 shrink-0 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
 
 function withFlag<T>(
   record: Partial<Record<CliType, T>>,
@@ -71,13 +82,11 @@ export function SetupChecklist({
   loginSeed,
   cursorServerId,
 }: SetupChecklistProps) {
-  const [ghSkipped, setGhSkipped] = useState(false)
-  const [glabSkipped, setGlabSkipped] = useState(false)
-  const rows: CliType[] = [
-    ...backends,
-    ...(ghSkipped ? [] : (['gh'] as const)),
-    ...(glabSkipped ? [] : (['glab'] as const)),
-  ]
+  const [addedForgeClis, setAddedForgeClis] = useState<ForgeCli[]>([])
+  const isForgeActive = (cli: ForgeCli) =>
+    addedForgeClis.includes(cli) || flows[cli].ready
+  // Rows that install, adopt PATH, or sign in. Idle forge CLIs do nothing.
+  const rows: CliType[] = [...backends, ...FORGE_CLI_IDS.filter(isForgeActive)]
 
   // Auto actions already started during this checklist visit.
   const startedRef = useRef(new Set<string>())
@@ -291,24 +300,46 @@ export function SetupChecklist({
   }
 
   return (
-    <ul className="space-y-2">
-      {rows.map(cli => {
+    <ul className="space-y-0.5">
+      {[...backends, ...FORGE_CLI_IDS].map(cli => {
         const flow = flows[cli]
+        if (isForgeCli(cli) && !isForgeActive(cli)) {
+          const ForgeIcon = GIT_PROVIDER_ICONS[FORGE_CLIS[cli].provider]
+          return (
+            <li
+              key={cli}
+              aria-label={flow.label}
+              data-testid={`setup-row-${cli}`}
+              className="rounded-md px-2 py-1.5"
+            >
+              <div className="flex min-h-6 items-center gap-2 text-sm">
+                <ForgeIcon className="size-4 shrink-0" />
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                  {flow.label}
+                  {cli !== 'gh' && <BetaBadge />}
+                  <span className="text-xs text-muted-foreground">
+                    optional
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddedForgeClis(prev => [...prev, cli])}
+                  className={cn(ROW_TEXT_BUTTON, 'ml-auto text-foreground')}
+                >
+                  Set up
+                </button>
+              </div>
+            </li>
+          )
+        }
         const state = states[cli]
         const isActive = active === cli
-        const Icon =
-          cli === 'gh'
-            ? Github
-            : cli === 'glab'
-              ? GitLabIcon
-              : getBackendIcon(cli)
-        const rowLabel =
-          cli === 'gh' || cli === 'glab'
-            ? flow.label
-            : getBackendPlainLabel(cli)
-        const canSkip =
-          state !== 'ready' &&
-          (cli === 'gh' || cli === 'glab' || backends.length > 1)
+        const forgeCli = isForgeCli(cli)
+        const Icon = forgeCli
+          ? GIT_PROVIDER_ICONS[FORGE_CLIS[cli].provider]
+          : getBackendIcon(cli)
+        const rowLabel = forgeCli ? flow.label : getBackendPlainLabel(cli)
+        const canSkip = state !== 'ready' && (forgeCli || backends.length > 1)
         // react-doctor-disable-next-line react-doctor/js-set-map-lookups -- fixed handful of CLI ids
         const waiting = interactive.includes(cli) && !isActive
         const cursorMissing = cli === 'cursor' && state === 'missing'
@@ -338,76 +369,71 @@ export function SetupChecklist({
             aria-label={rowLabel}
             data-testid={`setup-row-${cli}`}
             className={cn(
-              'rounded-lg border p-3 transition-colors',
-              isActive && 'border-primary bg-primary/5'
+              'rounded-md px-2 py-1.5 transition-colors',
+              isActive && 'bg-muted/40'
             )}
           >
-            <div className="flex items-center gap-3">
-              <Icon className="size-5 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">
-                  {cli === 'gh' || cli === 'glab' ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      {flow.label}
-                      {cli === 'glab' && <BetaBadge />}
-                    </span>
-                  ) : (
-                    <BackendLabel backend={cli} />
-                  )}
-                  {(cli === 'gh' || cli === 'glab') && (
-                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                      optional
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={cn(
-                    'truncate text-xs',
-                    state === 'ready' ? 'text-success' : 'text-muted-foreground'
-                  )}
-                >
-                  {status}
-                </div>
-              </div>
+            <div className="flex min-h-6 items-center gap-2 text-sm">
+              <Icon className="size-4 shrink-0" />
+              <span className="min-w-0 truncate">
+                {forgeCli ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    {flow.label}
+                    {cli !== 'gh' && <BetaBadge />}
+                  </span>
+                ) : (
+                  <BackendLabel backend={cli} />
+                )}
+                {forgeCli && (
+                  <span className="ml-1.5 text-xs text-muted-foreground">
+                    optional
+                  </span>
+                )}
+              </span>
+              <span
+                className={cn(
+                  'ml-auto min-w-0 truncate text-xs',
+                  state === 'ready' ? 'text-success' : 'text-muted-foreground'
+                )}
+              >
+                {status}
+              </span>
+              {spinning && (
+                <Loader2
+                  aria-hidden
+                  className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                />
+              )}
               {canSkip && (
                 <button
                   type="button"
                   onClick={() => {
-                    if (cli === 'gh') setGhSkipped(true)
-                    else if (cli === 'glab') setGlabSkipped(true)
-                    else onSkip(cli as AIBackend)
+                    if (isForgeCli(cli))
+                      setAddedForgeClis(prev => prev.filter(c => c !== cli))
+                    else onSkip(cli)
                   }}
-                  className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                  className={ROW_TEXT_BUTTON}
                 >
                   Skip
                 </button>
               )}
-              {state === 'ready' && (
-                <Check aria-hidden className="size-4 shrink-0 text-success" />
-              )}
-              {spinning && (
-                <Loader2
-                  aria-hidden
-                  className="size-4 shrink-0 animate-spin text-muted-foreground"
-                />
-              )}
               {waiting && (
-                <Button
-                  size="sm"
-                  variant="ghost"
+                <button
+                  type="button"
                   onClick={() => setPriority(cli)}
+                  className={cn(ROW_TEXT_BUTTON, 'text-foreground')}
                 >
                   {cursorMissing ? 'Install' : 'Sign in'}
-                </Button>
+                </button>
               )}
               {cursorMissing && !cursorInstall && (
-                <Button
-                  size="sm"
-                  variant="outline"
+                <button
+                  type="button"
                   onClick={() => void startCursorInstall()}
+                  className={cn(ROW_TEXT_BUTTON, 'text-foreground')}
                 >
                   Install
-                </Button>
+                </button>
               )}
             </div>
 
@@ -438,7 +464,7 @@ export function SetupChecklist({
             )}
 
             {isActive && (
-              <div className="mt-3 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
+              <div className="mt-2 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
                 {renderActive(cli)}
               </div>
             )}

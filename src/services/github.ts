@@ -1,4 +1,9 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
 import { logger } from '@/lib/logger'
 import type {
@@ -8,6 +13,7 @@ import type {
   GitHubIssueListResult,
   GitHubPullRequest,
   GitHubPullRequestDetail,
+  IssueContext,
   LoadedIssueContext,
   LoadedPullRequestContext,
   PullRequestContext,
@@ -193,6 +199,7 @@ export const githubQueryKeys = {
 
 export function useGitHubLabels(
   projectPath: string | null,
+  projectId: string | null | undefined,
   options?: { enabled?: boolean; staleTime?: number }
 ) {
   return useQuery({
@@ -204,6 +211,7 @@ export function useGitHubLabels(
         logger.debug('Fetching GitHub labels', { projectPath })
         return await invoke<GitHubLabel[]>('list_github_labels', {
           projectPath,
+          projectId,
         })
       } catch (error) {
         logger.error('Failed to load GitHub labels', { error, projectPath })
@@ -273,6 +281,7 @@ export function useGitHubIssues(
  */
 export function useGitHubIssue(
   projectPath: string | null,
+  projectId: string | null | undefined,
   issueNumber: number | null,
   repo?: string | null
 ) {
@@ -295,6 +304,7 @@ export function useGitHubIssue(
         })
         const issue = await invoke<GitHubIssueDetail>('get_github_issue', {
           projectPath,
+          projectId,
           issueNumber,
           ...(repo ? { repo } : {}),
         })
@@ -315,6 +325,34 @@ export function useGitHubIssue(
     enabled: !!projectPath && !!issueNumber,
     staleTime: 1000 * 60 * 5, // 5 minutes
     gcTime: 1000 * 60 * 15, // 15 minutes
+  })
+}
+
+interface AddGitHubCommentArgs {
+  projectPath: string
+  projectId: string | null | undefined
+  kind: 'issue' | 'pr'
+  number: number
+  body: string
+  repo?: string
+}
+
+/** Comment on an issue or PR as the `gh` user, then refetch the item. */
+export function useAddGitHubComment() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ repo, ...args }: AddGitHubCommentArgs) =>
+      invoke<null>('add_github_comment', {
+        ...args,
+        ...(repo ? { repo } : {}),
+      }),
+    onSuccess: (_, { kind, projectPath, number, repo }) =>
+      queryClient.invalidateQueries({
+        queryKey:
+          kind === 'issue'
+            ? githubQueryKeys.issue(projectPath, number, repo)
+            : githubQueryKeys.pr(projectPath, number, repo),
+      }),
   })
 }
 
@@ -426,6 +464,7 @@ export function filterIssues(
  */
 export function useSearchGitHubIssues(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   return useQuery({
@@ -439,6 +478,7 @@ export function useSearchGitHubIssues(
         logger.debug('Searching GitHub issues', { projectPath, query })
         const issues = await invoke<GitHubIssue[]>('search_github_issues', {
           projectPath,
+          projectId,
           query,
         })
         logger.info('GitHub issue search results', {
@@ -586,6 +626,7 @@ export function useGitHubPRs(
  */
 export function useGitHubPR(
   projectPath: string | null,
+  projectId: string | null | undefined,
   prNumber: number | null,
   repo?: string | null
 ) {
@@ -608,6 +649,7 @@ export function useGitHubPR(
         })
         const pr = await invoke<GitHubPullRequestDetail>('get_github_pr', {
           projectPath,
+          projectId,
           prNumber,
           ...(repo ? { repo } : {}),
         })
@@ -667,10 +709,46 @@ export function useLoadedPRContexts(
 }
 
 /**
+ * Fetch an issue with its comments as the context for a new worktree
+ */
+export async function fetchIssueContext(
+  projectPath: string,
+  projectId: string,
+  issue: Pick<GitHubIssue, 'number' | 'repo'>
+): Promise<IssueContext> {
+  const repoArgs = issue.repo ? { repo: issue.repo } : {}
+  const issueDetail = await invoke<GitHubIssueDetail>('get_github_issue', {
+    projectPath,
+    projectId,
+    issueNumber: issue.number,
+    ...repoArgs,
+  })
+
+  return {
+    number: issueDetail.number,
+    title: issueDetail.title,
+    body: issueDetail.body,
+    comments: (issueDetail.comments ?? []).flatMap(c =>
+      c && c.created_at && c.author
+        ? [
+            {
+              body: c.body ?? '',
+              author: { login: c.author.login ?? '' },
+              createdAt: c.created_at,
+            },
+          ]
+        : []
+    ),
+    ...repoArgs,
+  }
+}
+
+/**
  * Fetch a PR with its comments and reviews as the context for a new worktree
  */
 export async function fetchPullRequestContext(
   projectPath: string,
+  projectId: string,
   pr: Pick<GitHubPullRequest, 'number' | 'repo'>
 ): Promise<PullRequestContext> {
   const repoArgs = pr.repo ? { repo: pr.repo } : {}
@@ -688,7 +766,12 @@ export async function fetchPullRequestContext(
         submittedAt?: string
       }[]
     }
-  >('get_github_pr', { projectPath, prNumber: pr.number, ...repoArgs })
+  >('get_github_pr', {
+    projectPath,
+    projectId,
+    prNumber: pr.number,
+    ...repoArgs,
+  })
 
   return {
     number: prDetail.number,
@@ -750,40 +833,6 @@ export async function removePRContext(
     sessionId,
     prNumber,
     projectPath,
-  })
-}
-
-/**
- * Get the content of a loaded issue context file
- */
-export async function getIssueContextContent(
-  sessionId: string,
-  issueNumber: number,
-  projectPath: string,
-  worktreeId?: string | null
-): Promise<string> {
-  return invoke<string>('get_issue_context_content', {
-    sessionId,
-    issueNumber,
-    projectPath,
-    worktreeId,
-  })
-}
-
-/**
- * Get the content of a loaded PR context file
- */
-export async function getPRContextContent(
-  sessionId: string,
-  prNumber: number,
-  projectPath: string,
-  worktreeId?: string | null
-): Promise<string> {
-  return invoke<string>('get_pr_context_content', {
-    sessionId,
-    prNumber,
-    projectPath,
-    worktreeId,
   })
 }
 
@@ -861,7 +910,11 @@ export function filterPRs(
  * @param projectPath - Path to the git repository
  * @param query - Search query (should be debounced by caller)
  */
-export function useSearchGitHubPRs(projectPath: string | null, query: string) {
+export function useSearchGitHubPRs(
+  projectPath: string | null,
+  projectId: string | null | undefined,
+  query: string
+) {
   return useQuery({
     queryKey: githubQueryKeys.prSearch(projectPath ?? '', query),
     queryFn: async (): Promise<GitHubPullRequest[]> => {
@@ -873,6 +926,7 @@ export function useSearchGitHubPRs(projectPath: string | null, query: string) {
         logger.debug('Searching GitHub PRs', { projectPath, query })
         const prs = await invoke<GitHubPullRequest[]>('search_github_prs', {
           projectPath,
+          projectId,
           query,
         })
         logger.info('GitHub PR search results', { count: prs.length, query })
@@ -970,6 +1024,7 @@ export function prependExactMatch<T extends NumberedGitHubItem>(
  */
 export function useListGitHubIssuesByNumber(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   const itemNumber = parseItemNumber(query)
@@ -983,6 +1038,7 @@ export function useListGitHubIssuesByNumber(
       try {
         return await invoke<GitHubIssue[]>('list_github_issues_by_number', {
           projectPath,
+          projectId,
           issueNumber: itemNumber,
         })
       } catch {
@@ -998,6 +1054,7 @@ export function useListGitHubIssuesByNumber(
 
 export function useGetGitHubIssueByNumber(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   const itemNumber = parseItemNumber(query)
@@ -1008,6 +1065,7 @@ export function useGetGitHubIssueByNumber(
       try {
         return await invoke<GitHubIssue>('get_github_issue_by_number', {
           projectPath,
+          projectId,
           issueNumber: itemNumber,
         })
       } catch {
@@ -1031,6 +1089,7 @@ export function useGetGitHubIssueByNumber(
  */
 export function useListGitHubPRsByNumber(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   const itemNumber = parseItemNumber(query)
@@ -1044,6 +1103,7 @@ export function useListGitHubPRsByNumber(
       try {
         return await invoke<GitHubPullRequest[]>('list_github_prs_by_number', {
           projectPath,
+          projectId,
           prNumber: itemNumber,
         })
       } catch {
@@ -1059,6 +1119,7 @@ export function useListGitHubPRsByNumber(
 
 export function useGetGitHubPRByNumber(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   const itemNumber = parseItemNumber(query)
@@ -1069,6 +1130,7 @@ export function useGetGitHubPRByNumber(
       try {
         return await invoke<GitHubPullRequest>('get_github_pr_by_number', {
           projectPath,
+          projectId,
           prNumber: itemNumber,
         })
       } catch {
@@ -1092,6 +1154,7 @@ export function useGetGitHubPRByNumber(
  */
 export function useGitHubDiscussions(
   projectPath: string | null,
+  projectId: string | null | undefined,
   state: 'open' | 'closed' | 'all' = 'open',
   options?: { enabled?: boolean; staleTime?: number }
 ) {
@@ -1111,7 +1174,7 @@ export function useGitHubDiscussions(
         logger.debug('Fetching GitHub discussions', { projectPath, state })
         const page = await invoke<GitHubDiscussionPage>(
           'list_github_discussions',
-          { projectPath, state, after: pageParam }
+          { projectPath, projectId, state, after: pageParam }
         )
         logger.info('GitHub discussions loaded', {
           count: page.discussions.length,
@@ -1144,6 +1207,7 @@ export function useGitHubDiscussions(
  */
 export function useSearchGitHubDiscussions(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   return useQuery({
@@ -1154,6 +1218,7 @@ export function useSearchGitHubDiscussions(
       try {
         return await invoke<GitHubDiscussion[]>('search_github_discussions', {
           projectPath,
+          projectId,
           query,
         })
       } catch (error) {
@@ -1177,6 +1242,7 @@ export function useSearchGitHubDiscussions(
  */
 export function useGetGitHubDiscussionByNumber(
   projectPath: string | null,
+  projectId: string | null | undefined,
   query: string
 ) {
   const itemNumber = parseItemNumber(query)
@@ -1185,7 +1251,7 @@ export function useGetGitHubDiscussionByNumber(
     queryFn: async (): Promise<GitHubDiscussionDetail | null> => {
       if (!isTauri() || !projectPath || !itemNumber) return null
       try {
-        return await getGitHubDiscussion(projectPath, itemNumber)
+        return await getGitHubDiscussion(projectPath, projectId, itemNumber)
       } catch {
         return null
       }
@@ -1202,10 +1268,12 @@ export function useGetGitHubDiscussionByNumber(
  */
 export async function getGitHubDiscussion(
   projectPath: string,
+  projectId: string | null | undefined,
   discussionNumber: number
 ): Promise<GitHubDiscussionDetail> {
   return invoke<GitHubDiscussionDetail>('get_github_discussion', {
     projectPath,
+    projectId,
     discussionNumber,
   })
 }
@@ -1321,6 +1389,7 @@ export function filterDiscussions(
  */
 export function useDependabotAlerts(
   projectPath: string | null,
+  projectId: string | null | undefined,
   state: 'open' | 'all' = 'open',
   options?: { enabled?: boolean; staleTime?: number }
 ) {
@@ -1339,6 +1408,7 @@ export function useDependabotAlerts(
           'list_dependabot_alerts',
           {
             projectPath,
+            projectId,
             state: stateParam,
           }
         )
@@ -1370,6 +1440,7 @@ export function useDependabotAlerts(
  */
 export function useDependabotAlert(
   projectPath: string | null,
+  projectId: string | null | undefined,
   alertNumber: number | null
 ) {
   return useQuery({
@@ -1389,6 +1460,7 @@ export function useDependabotAlert(
         })
         const alert = await invoke<DependabotAlert>('get_dependabot_alert', {
           projectPath,
+          projectId,
           alertNumber,
         })
         logger.info('Dependabot alert loaded', {
@@ -1551,6 +1623,7 @@ export function sortAdvisoriesByState(
  */
 export function useRepositoryAdvisories(
   projectPath: string | null,
+  projectId: string | null | undefined,
   state?: string,
   options?: { enabled?: boolean; staleTime?: number }
 ) {
@@ -1567,6 +1640,7 @@ export function useRepositoryAdvisories(
           'list_repository_advisories',
           {
             projectPath,
+            projectId,
             state: state ?? null,
           }
         )
@@ -1600,6 +1674,7 @@ export function useRepositoryAdvisories(
  */
 export function useRepositoryAdvisory(
   projectPath: string | null,
+  projectId: string | null | undefined,
   ghsaId: string | null
 ) {
   return useQuery({
@@ -1615,6 +1690,7 @@ export function useRepositoryAdvisory(
           'get_repository_advisory',
           {
             projectPath,
+            projectId,
             ghsaId,
           }
         )
@@ -1763,6 +1839,7 @@ export function filterAdvisories(
  */
 export function useWorkflowRuns(
   projectPath: string | null,
+  projectId: string | null | undefined,
   branch?: string,
   options?: { enabled?: boolean; staleTime?: number }
 ) {
@@ -1777,6 +1854,7 @@ export function useWorkflowRuns(
         logger.debug('Fetching workflow runs', { projectPath, branch })
         const result = await invoke<WorkflowRunsResult>('list_workflow_runs', {
           projectPath,
+          projectId,
           branch: branch ?? null,
         })
         logger.info('Workflow runs loaded', {
