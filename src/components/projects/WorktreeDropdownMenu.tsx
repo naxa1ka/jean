@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertCircle,
+  Archive,
   Category,
   CircleDot,
   Code,
@@ -67,6 +68,7 @@ import type { GhAuthStatus } from '@/types/gh-cli'
 import type { PackageScript } from '@/services/projects'
 import { useWorktreeMenuActions } from './useWorktreeMenuActions'
 import { DeleteWorktreeDialog } from './DeleteWorktreeDialog'
+import { ArchiveWorktreeDialog } from './ArchiveWorktreeDialog'
 
 interface WorktreeDropdownMenuProps {
   worktree: Worktree
@@ -126,6 +128,10 @@ export function WorktreeDropdownMenu({
     handleOpenInFinder,
     handleOpenInTerminal,
     handleOpenInEditor,
+    handleArchive,
+    handleConfirmArchive,
+    showArchiveConfirm,
+    setShowArchiveConfirm,
     handleDelete,
   } = useWorktreeMenuActions({ worktree, projectId })
   const isMobile = useIsMobile()
@@ -587,6 +593,13 @@ export function WorktreeDropdownMenu({
           )}
 
           {!isBase && (
+            <DropdownMenuItem onClick={handleArchive}>
+              <Archive className="mr-2 h-4 w-4" />
+              Archive Worktree
+            </DropdownMenuItem>
+          )}
+
+          {!isBase && (
             <DropdownMenuItem onClick={() => setShowDeleteConfirm(true)}>
               <Trash2 className="mr-2 h-4 w-4 text-destructive" />
               Delete Worktree
@@ -600,6 +613,12 @@ export function WorktreeDropdownMenu({
         onOpenChange={setShowDeleteConfirm}
         worktree={worktree}
         onDelete={handleDelete}
+      />
+      <ArchiveWorktreeDialog
+        open={showArchiveConfirm}
+        onOpenChange={setShowArchiveConfirm}
+        onConfirm={handleConfirmArchive}
+        branchName={worktree.branch}
       />
     </>
   )

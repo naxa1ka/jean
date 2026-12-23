@@ -492,6 +492,17 @@ export interface WorktreeDeletingEvent {
   project_id: string
 }
 
+/** Event payload when a worktree is archived (hidden, folder and branch kept) */
+export interface WorktreeArchivedEvent {
+  id: string
+  project_id: string
+}
+
+/** Event payload when an archived worktree is restored */
+export interface WorktreeUnarchivedEvent {
+  worktree: Worktree
+}
+
 /** Event payload when worktree deletion completes */
 export interface WorktreeDeletedEvent {
   id: string
