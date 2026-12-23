@@ -21,6 +21,7 @@ import {
 import { ChevronDown, Plus, X } from '@/components/icons/reicon'
 import { ModalCloseButton } from '@/components/ui/modal-close-button'
 import { cn } from '@/lib/utils'
+import { isSessionBusyForClose } from '@/lib/close-session-toast-action'
 import { Button, raisedToolbar } from '@/components/ui/button'
 import {
   Tooltip,
@@ -93,6 +94,7 @@ import {
   isActiveSessionGone,
   groupRunningTabs,
   isSessionBusy,
+  isSessionEmpty,
   leadIdsOf,
   nestUnderLeads,
   openSessions,
@@ -100,6 +102,7 @@ import {
   selectNeighborAfterClose,
   sessionsForTabBar,
   sortSessionCardsForTabs,
+  tabIdsToClose,
   type SessionCloseDecision,
 } from './session-lifecycle'
 import { useSubSessionStore } from '@/store/sub-session-store'
@@ -570,6 +573,7 @@ export const SessionChatModal = memo(function SessionChatModal({
   const [closeConfirmMode, setCloseConfirmMode] =
     useState<CloseConfirmMode>('session')
   const [closeSubSessionCount, setCloseSubSessionCount] = useState(0)
+  const [closeSessionCount, setCloseSessionCount] = useState(1)
   const pendingCloseAction = useRef<
     ((options: { closeSubSessions: boolean }) => void) | null
   >(null)
@@ -596,6 +600,7 @@ export const SessionChatModal = memo(function SessionChatModal({
       if (decision === 'confirm-worktree') {
         setCloseConfirmMode('worktree')
         setCloseSubSessionCount(0)
+        setCloseSessionCount(1)
         pendingCloseAction.current = () => {
           onRequestCloseWorktree()
           onClose()
@@ -626,6 +631,7 @@ export const SessionChatModal = memo(function SessionChatModal({
       if (decision === 'confirm-session') {
         setCloseConfirmMode('session')
         setCloseSubSessionCount(subSessionIds.length)
+        setCloseSessionCount(1)
         pendingCloseAction.current = closeTab
         setCloseConfirmOpen(true)
       } else {
@@ -1107,6 +1113,61 @@ export const SessionChatModal = memo(function SessionChatModal({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isOpen])
 
+  // Bulk close from a tab menu: other tabs, or the tabs after the target, in
+  // the visible order. Busy sessions stay open; one confirm covers the batch.
+  const closeTabGroup = useCallback(
+    (target: Session, scope: 'others' | 'right') => {
+      const ids = new Set(
+        tabIdsToClose(
+          sortedCards.map(card => card.session.id),
+          target.id,
+          scope
+        )
+      )
+      const candidates = sortedCards.filter(card => ids.has(card.session.id))
+      const closable = candidates
+        .filter(card => !isSessionBusy(card.status))
+        .map(card => card.session)
+      const keptOpen = candidates.length - closable.length
+      if (keptOpen > 0) {
+        toast.info(
+          `Kept ${keptOpen} running session${keptOpen === 1 ? '' : 's'} open`
+        )
+      }
+      if (closable.length === 0) return
+
+      const run = () => {
+        // Re-check at confirm time: a session can start running while the
+        // dialog is open, and closeSessions closes the first ID unchecked.
+        const toClose = closable.filter(s => !isSessionBusyForClose(s.id))
+        const [first, ...rest] = toClose
+        if (!first) return
+        const { activeSessionIds, setActiveSession } = useChatStore.getState()
+        const activeId = activeSessionIds[worktreeId]
+        if (activeId && toClose.some(s => s.id === activeId)) {
+          setActiveSession(worktreeId, target.id)
+        }
+        void closeSessions(
+          worktreeId,
+          worktreePath,
+          first.id,
+          rest.map(s => s.id)
+        )
+      }
+      const { inputDrafts } = useChatStore.getState()
+      if (closable.every(s => isSessionEmpty(s, inputDrafts))) {
+        run()
+        return
+      }
+      setCloseConfirmMode('session')
+      setCloseSubSessionCount(0)
+      setCloseSessionCount(closable.length)
+      pendingCloseAction.current = run
+      setCloseConfirmOpen(true)
+    },
+    [sortedCards, closeSessions, worktreeId, worktreePath]
+  )
+
   if (!isOpen || !worktreeId) return null
 
   const titleText = isServer
@@ -1230,22 +1291,35 @@ export const SessionChatModal = memo(function SessionChatModal({
     />
   )
 
-  const renderSessionMenuItems = (session: Session) => (
-    <SessionContextMenuItems
-      session={session}
-      hasLabel={!!useChatStore.getState().sessionLabels[session.id]}
-      resumeCommand={getResumeCommand(session)}
-      nativeClientPending={isOpeningInNativeClient}
-      onRename={() => handleStartRename(session.id, session.name)}
-      onToggleLabel={() => {
-        setLabelTargetSessionId(session.id)
-        setLabelModalOpen(true)
-      }}
-      onOpenInNativeClient={() => handleOpenInNativeClient(session)}
-      onReconnect={() => void reconnectNativeCliSession(session, worktreeId)}
-      onDelete={() => removeSessionTab(session)}
-    />
-  )
+  const renderSessionMenuItems = (session: Session) => {
+    const index = sortedCards.findIndex(card => card.session.id === session.id)
+    return (
+      <SessionContextMenuItems
+        session={session}
+        hasLabel={!!useChatStore.getState().sessionLabels[session.id]}
+        resumeCommand={getResumeCommand(session)}
+        nativeClientPending={isOpeningInNativeClient}
+        onRename={() => handleStartRename(session.id, session.name)}
+        onToggleLabel={() => {
+          setLabelTargetSessionId(session.id)
+          setLabelModalOpen(true)
+        }}
+        onOpenInNativeClient={() => handleOpenInNativeClient(session)}
+        onReconnect={() => void reconnectNativeCliSession(session, worktreeId)}
+        onCloseOtherTabs={
+          sortedCards.length > 1
+            ? () => closeTabGroup(session, 'others')
+            : undefined
+        }
+        onCloseTabsToRight={
+          index !== -1 && index < sortedCards.length - 1
+            ? () => closeTabGroup(session, 'right')
+            : undefined
+        }
+        onDelete={() => removeSessionTab(session)}
+      />
+    )
+  }
 
   return (
     <>
@@ -1731,6 +1805,7 @@ export const SessionChatModal = memo(function SessionChatModal({
         finishedSubSessionCount={
           closeConfirmMode === 'session' ? closeSubSessionCount : 0
         }
+        sessionCount={closeSessionCount}
       />
     </>
   )
