@@ -256,6 +256,27 @@ describe('useGitOperations conflict resolution', () => {
     expect(sentArgs?.effortLevel).toBeUndefined()
   })
 
+  it('offers Resolve Conflicts and refreshes git status when a PR push hits conflicts', async () => {
+    const gitStatus = await import('@/services/git-status')
+    vi.mocked(gitStatus.gitPush).mockRejectedValueOnce(
+      new Error(
+        "Merge conflicts in: a.txt. Resolve manually or run 'git merge --abort'"
+      )
+    )
+    const { result } = renderGitOperations()
+
+    await act(async () => {
+      await result.current.handlePush()
+    })
+
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      'Push resulted in merge conflicts',
+      expect.objectContaining({ id: 'toast-1', duration: Infinity })
+    )
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(gitStatus.triggerImmediateGitPoll).toHaveBeenCalledWith('wt-1')
+  })
+
   it('opens an already-linked PR instead of creating a new one', async () => {
     const { openExternal } = await import('@/lib/platform')
     const { result } = renderGitOperations()
