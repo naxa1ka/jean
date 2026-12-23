@@ -1404,6 +1404,19 @@ export function resolveMagicPromptBackend(
   ) as CliBackend | null
 }
 
+/** Modifier held while closing a session to skip the confirmation dialog ('none' disables). */
+export type CloseConfirmBypassModifier = 'shift' | 'alt' | 'none'
+
+export const CLOSE_CONFIRM_BYPASS_MODIFIERS = [
+  'shift',
+  'alt',
+  'none',
+] as const satisfies readonly CloseConfirmBypassModifier[]
+
+/** Off by default: closing stays behind the confirmation dialog until opted in. */
+export const DEFAULT_CLOSE_CONFIRM_BYPASS_MODIFIER: CloseConfirmBypassModifier =
+  'none'
+
 // Types that match the Rust AppPreferences struct
 // Only contains settings that should be persisted to disk
 // Note: Field names use snake_case to match Rust struct exactly
@@ -1591,15 +1604,13 @@ export interface AppPreferences {
   browser_default_host?: string | null
   /** Days before archived items are deleted (default 7, 0 = never) */
   archive_retention_days?: number
-  /** Modifier key that skips the close confirmation (default 'none') */
-  close_confirm_bypass_modifier?: CloseConfirmBypassModifier
+  /** Modifier key that skips the session close confirmation ('none' disables) */
+  close_confirm_bypass_modifier: CloseConfirmBypassModifier
   /** User-defined marks; server-managed (save_preferences keeps the stored list) */
   mark_definitions?: MarkDefinition[]
   /** Whether legacy labels were migrated to marks; server-managed */
   marks_migrated?: boolean
 }
-
-export type CloseConfirmBypassModifier = 'shift' | 'alt' | 'ctrl' | 'none'
 
 export interface MarkDefinition {
   name: string
@@ -3021,6 +3032,7 @@ export const defaultPreferences: AppPreferences = {
   favorite_magic_options: [],
   fast_mode_models: [],
   opinionated_auto_update: [],
+  close_confirm_bypass_modifier: DEFAULT_CLOSE_CONFIRM_BYPASS_MODIFIER, // Default: off
   default_execution_mode: 'yolo', // Default: Full access
   default_backend: 'claude', // Default: Claude
   disabled_backends: [], // Default: every backend enabled
