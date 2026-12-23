@@ -15,14 +15,26 @@ type ownedRun struct {
 	worktreePath string
 	plansDir     string
 	planPath     string
-	// startHead: worktree HEAD when the plan was claimed; "" = unknown.
+	// startHead: worktree HEAD at the start of this phase for plan and fix
+	// (claim time for plan); a triage run keeps the plan's start head.
+	// "" = unknown.
 	startHead string
+	// phase: findings-review phase of this run.
+	phase phase
+	// planSid: session id of the plan phase (sessionId of .sid.txt).
+	planSid string
+	// at: claim time; reused on each .sid.txt rewrite.
+	at string
+	// planText: the plan text as on disk (without the report instruction).
+	planText string
+	// fixFindings: plan_queue_settings.fix_findings at plan start (or at recovery).
+	fixFindings bool
 	// seenRunning: the session was seen live or with a run.
 	seenRunning bool
 	send        sendState
 	// eventEnd: end from a chat end event; an error end is sticky.
 	eventEnd *runEnd
-	// model: the resolved model ("" = backend default).
+	// model: the resolved model ("" = backend default), reused by every phase.
 	model string
 	// Drain race guard (send returned, or a done end while in flight): the
 	// outcome waits for two
