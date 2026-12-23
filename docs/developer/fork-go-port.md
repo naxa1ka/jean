@@ -40,7 +40,7 @@ Each slice sets its own row to `done`.
 | 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | done |
 | 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | done |
 | 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | done |
-| 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | pending |
+| 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | done |
 | 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | pending |
 | 26 | groups-canvas — design note + groups on the project canvas | 76750152 | pending |
 | 27 | groups-canvas-drag — drag between groups on the canvas, docs | 4ae27b6f | pending |
@@ -158,3 +158,7 @@ on save, so each key must be a typed field (slices 02–03 add them).
   taken entry back.
 - 2026-12-18 slice 23: e2e runs as web access, so group specs must override `get_server_capabilities` with
   `worktreeGroupsCapabilities` (`e2e/fixtures/invoke-handlers.ts`). `list_projects` is now always a stateful mock.
+- 2026-12-18 slice 24: `WorktreeItem.tsx` is not refactored. The fork moved its waiting/running logic into
+  `src/lib/worktree-groups-activity.ts`; here only `WorktreeGroupHeader` uses that lib, and `WorktreeItem` keeps
+  upstream's own logic. `MoveToGroupMenuItems` takes `ui: MenuPrimitives`, so one body serves the right-click and
+  "⋯" worktree menus.

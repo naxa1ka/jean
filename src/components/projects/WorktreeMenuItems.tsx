@@ -16,6 +16,7 @@ import {
 } from '@/lib/environment'
 import { getFileManagerName } from '@/lib/platform'
 import type { MenuPrimitives } from './menu-primitives'
+import { MoveToGroupMenuItems } from './MoveToGroupMenuItems'
 import type { useWorktreeMenuActions } from './useWorktreeMenuActions'
 
 interface WorktreeMenuItemsProps {
@@ -39,6 +40,11 @@ export function WorktreeMenuItems({
     preferences,
     planQueueEnabled,
     handleOpenPlanQueue,
+    groups,
+    canMoveToGroup,
+    currentGroupId,
+    handleMoveToGroup,
+    handleMoveToNewGroup,
     handleRun,
     handleRunCommand,
     handleNewWorktreeFromBranch,
@@ -85,6 +91,15 @@ export function WorktreeMenuItems({
           <ListOrdered className="mr-2 h-4 w-4" />
           Plan queue…
         </ui.Item>
+      )}
+      {canMoveToGroup && (
+        <MoveToGroupMenuItems
+          ui={ui}
+          groups={groups}
+          currentGroupId={currentGroupId}
+          onMove={handleMoveToGroup}
+          onMoveToNewGroup={() => void handleMoveToNewGroup()}
+        />
       )}
 
       {(canOpenInEditor() ||
