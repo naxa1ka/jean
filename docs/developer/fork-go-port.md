@@ -31,7 +31,7 @@ Each slice sets its own row to `done`.
 | 12 | close-other-tabs — Close Other Tabs / Close Tabs to the Right | ab2c974d | done |
 | 13 | plan-queue-core — pure core: outcome, gates, sid file, file buckets | 243fec75 | done |
 | 14 | plan-queue-commands — project setting + queue commands + cache key | 16ae5f23 (backend) | done |
-| 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | pending |
+| 15 | plan-queue-runner — scheduler, session start, outcome, recovery | 01dd90fa | done |
 | 16 | plan-queue-mcp-prompt — MCP tools + default prompt section | 65cdc7b8, 117d9d38 | pending |
 | 17 | plan-queue-findings — review and fix reported findings | 59a8602c | pending |
 | 18 | plan-queue-dialog — TS types/service, queue dialog, menu entry | 16ae5f23 (TS), a13ef522 | pending |
@@ -116,3 +116,24 @@ on save, so each key must be a typed field (slices 02–03 add them).
   needs-file repo `/x` joins to the worktree (Rust `Path::join` jumps to the drive root). `moveInto` and
   `claimAtomic` retry a rename 5x/50 ms on sharing-violation/access-denied (Windows); `moveInto` removes its
   copy when the source delete fails, so a plan is never in two buckets.
+- 2026-12-18 slice 15: upstream auto-naming replaces a `create_session` name on the first send
+  (`SessionNamingCompleted` stays false), so the runner calls `rename_session` with the plan stem right after.
+  Before the first send it also sets the worktree's `BranchNamingCompleted = true`, so the queue never renames
+  the branch under a running plan. The flag stays set: the user's later first message in that worktree does not
+  rename the branch either.
+- 2026-12-18 slice 15: upstream `sendChatMessage` drains the session's message queue after every send, so a
+  prompt queued in a plan session runs as a new turn right after the plan turn. For runs the runner started,
+  queued prompts (not waiting for input, last run not provider-rejected) count as live, and after the send
+  returns the outcome waits for two ended observations at least 5 s apart with the same run count (the drain
+  pops the prompt before its run is registered). Adopted runs ignore queued prompts: the resume path never drains.
+- 2026-12-18 slice 15: Windows restart recovery: Claude runs are detached (`proc.SpawnDetachedClaude`, output to
+  the run log) and upstream `runStartupScan` → `RecoverIncompleteRunsFor` tails them again. A plan that was
+  running when Jean quit is adopted (persisted run = resumable, or running once resumed; both orders of the
+  first tick and the startup scan work) and then ends by the normal HEAD outcome.
+- 2026-12-18 slice 15: a foreign live session blocks the queue when its execution mode is anything but `plan`
+  (fork: only `build`/`yolo`; upstream also has `auto` and `supervised`). A session with no known mode does not block.
+- 2026-12-18 slice 15: a model pin that upstream routes to another backend (`inferBackendFromModel`: `gpt-*`,
+  `codex`, `cursor/`, `opencode/`, `pi/`, ...) fails the plan with `model <id> is not a Claude model`; the fork
+  forced Claude. The send passes no MCP config (`DefaultMCPConfig` false, as the fork): Jean MCP still reaches the
+  session through `turnMCPConfig`. On a failed claim upstream `CloseSession` creates a new empty session when no
+  live tab is left in the worktree.

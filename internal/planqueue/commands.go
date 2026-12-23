@@ -18,6 +18,8 @@ func init() {
 	core.CommandRequired("plan_queue_add", []string{"worktree_id", "name", "content"}, planQueueAdd)
 	core.CommandRequired("plan_queue_reorder", []string{"worktree_id", "names"}, planQueueReorder)
 	core.CommandRequired("plan_queue_action", []string{"worktree_id", "action"}, planQueueAction)
+	core.OnStart(start)
+	core.OnStop(stop)
 }
 
 // cacheKey is the cache:invalidate key of every queue change.

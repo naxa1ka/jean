@@ -10,4 +10,5 @@
 // The pure core is outcome.go, gates.go and files.go (outcome rules,
 // dependency gates, file helpers). queue.go and commands.go read and change a
 // queue through Jean commands; state.go is the runner state they share.
+// scheduler.go is the background runner and rules.go its pure decisions.
 package planqueue

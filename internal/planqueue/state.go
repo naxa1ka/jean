@@ -1,6 +1,9 @@
 package planqueue
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // queueMu serializes runner ticks and queue mutations, so a command does not
 // move files while a tick picks, claims or finishes a plan (fork TICK_LOCK).
@@ -12,6 +15,22 @@ type ownedRun struct {
 	worktreePath string
 	plansDir     string
 	planPath     string
+	// startHead: worktree HEAD when the plan was claimed; "" = unknown.
+	startHead string
+	// seenRunning: the session was seen live or with a run.
+	seenRunning bool
+	send        sendState
+	// eventEnd: end from a chat end event; an error end is sticky.
+	eventEnd *runEnd
+	// model: the resolved model ("" = backend default).
+	model string
+	// Drain race guard (send returned, or a done end while in flight): the
+	// outcome waits for two
+	// observations, at least settleDelay apart, with the same run count and
+	// an ended state.
+	observed     bool
+	observedRuns int
+	observedAt   time.Time
 }
 
 // state is the in-memory runner state that the commands read.
@@ -21,10 +40,22 @@ type state struct {
 	owned map[string]*ownedRun
 	// wait: worktree id → latest WAIT reason (pending plans exist, none is ready).
 	wait map[string]string
+	// tries: <plansDir>/<name> → "never ran" tries. Resets on restart.
+	tries map[string]int
+	// skipLogged: worktree id → last SKIP, so a skip is logged once per streak.
+	skipLogged map[string]skip
+	// recovered: worktrees whose running/ folder was already recovered.
+	recovered map[string]bool
 }
 
 func newState() *state {
-	return &state{owned: map[string]*ownedRun{}, wait: map[string]string{}}
+	return &state{
+		owned:      map[string]*ownedRun{},
+		wait:       map[string]string{},
+		tries:      map[string]int{},
+		skipLogged: map[string]skip{},
+		recovered:  map[string]bool{},
+	}
 }
 
 var st = newState()
