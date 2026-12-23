@@ -52,8 +52,8 @@ func TestEveryAdvertisedToolHasAHandler(t *testing.T) {
 	if !reflect.DeepEqual(advertised, handled) {
 		t.Fatalf("advertised tools %v\nhandled tools %v", advertised, handled)
 	}
-	if len(advertised) != 55 {
-		t.Fatalf("want 55 advertised tools, got %d", len(advertised))
+	if len(advertised) != 56 {
+		t.Fatalf("want 56 advertised tools, got %d", len(advertised))
 	}
 	for name := range rateLimitedTools {
 		if _, ok := tools[name]; !ok {
@@ -299,7 +299,7 @@ func TestHandleProtocolMessage(t *testing.T) {
 		t.Errorf("initialize: %s", init)
 	}
 	list := protocol(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, noProxy)
-	if strings.Count(list, `"inputSchema"`) != 55 {
+	if strings.Count(list, `"inputSchema"`) != 56 {
 		t.Errorf("tools/list: %d tools", strings.Count(list, `"inputSchema"`))
 	}
 	if got := protocol(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}`, noProxy); got != `{"error":{"code":-32000,"message":"missing 'name'"},"id":3,"jsonrpc":"2.0"}` {
