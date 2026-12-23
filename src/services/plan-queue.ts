@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { invoke, invokeForServer } from '@/lib/transport'
 import { parseServerResourceKey, scopeLikeOwner } from '@/lib/server-resource'
@@ -95,6 +100,39 @@ export function usePlanQueueSummaries(
     enabled: active,
     refetchInterval: active ? 10_000 : false,
     staleTime: 5_000,
+  })
+}
+
+/**
+ * Module-level, so `useQueries` does not re-run it each render. A plain
+ * object, not a Map: structural sharing keeps the same reference while the
+ * data is the same (e.g. when only `isFetching` flips on a poll).
+ */
+export function summariesByWorktree(
+  results: { data?: PlanQueueSummary[] }[]
+): Record<string, PlanQueueSummary> {
+  const byWorktree: Record<string, PlanQueueSummary> = {}
+  for (const result of results)
+    for (const summary of result.data ?? [])
+      byWorktree[summary.worktreeId] = summary
+  return byWorktree
+}
+
+/**
+ * Summaries of several projects (the canvas can mix projects and servers),
+ * keyed by scoped worktree id. Polls every 10s, like `usePlanQueueSummaries`.
+ */
+export function usePlanQueueSummariesFor(
+  projectIds: readonly string[]
+): Record<string, PlanQueueSummary> {
+  return useQueries({
+    queries: projectIds.map(projectId => ({
+      queryKey: planQueueQueryKeys.summaries(projectId),
+      queryFn: () => getPlanQueueSummaries(projectId),
+      refetchInterval: 10_000,
+      staleTime: 5_000,
+    })),
+    combine: summariesByWorktree,
   })
 }
 
