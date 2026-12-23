@@ -865,6 +865,40 @@ MainWindow (Top-level orchestrator)
     └── Toaster (Notifications)
 ```
 
+### Worktree pool
+
+A project can keep ready worktrees (`git worktree add` and the `jean.json`
+`setup` script already done).
+
+- **Settings**: `Project.worktree_pool_settings` (`enabled`, `min_idle`,
+  `max_idle`, `1 <= min <= max <= 10`), saved via `update_project_settings`
+  (`worktreePoolSettings`). UI: Project Settings → General → "Worktree pool".
+  `get_worktree_pool_status` returns `{ idle, filling }` for the live count
+  (polled every 5 s while the pool is on).
+- **Storage and rules**: `internal/projects/pool.go`. Entries are in
+  `<app_data>/worktree_pool.json`, not in `projects.json`, so the sidebar,
+  lists, MCP, and auto-fix do not see them. `PoolEntryPaths` lets import treat
+  pool folders as tracked worktrees.
+- **Maintainer**: `internal/projects/chatops/pool.go`. It reconciles every
+  project at start and every 10 minutes, and after a settings save, a take, a
+  worktrees-dir change, and a project removal. Refill starts below `min_idle`
+  and fills up to `max_idle`; a disabled pool removes its idle worktrees. A
+  reconcile asked for during a fill is not lost: the fill state marks it dirty
+  and the running one runs again with fresh settings. Entries with `busy: true`
+  (being set up, claimed, or removed) are not idle; `poolCleanupStaleEntries`
+  removes the ones a crash left busy. Take, release, discard, and forget are
+  `poolTake`, `poolRelease`, `poolDiscardNow`, and `poolForget`.
+- **Take point**: `cwJob.run` in `internal/projects/chatops/create.go` takes
+  the oldest entry after the name is chosen, resets it to the start point, and
+  renames its branch. The folder keeps its pool name, so folder and worktree
+  name can differ (as after `rename_worktree`). On a name conflict the entry
+  goes back; if prepare fails it is discarded and a fresh worktree is created.
+- **Claim script**: a taken worktree runs `scripts.claim` from `jean.json`
+  instead of `setup`. With no claim script it keeps the pool's setup result,
+  unless `scripts.setup` changed since the pool ran it; then `setup` runs.
+- **Not pooled**: creates with a PR context, worktrees from an existing
+  branch, and fork-session worktrees.
+
 ### Canvas View
 
 **ProjectCanvasView** (`src/components/dashboard/ProjectCanvasView.tsx`) shows sessions across all worktrees in a project, grouped by worktree with section headers. Sessions are opened via `SessionChatModal` overlay.

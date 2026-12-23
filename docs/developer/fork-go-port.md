@@ -38,7 +38,7 @@ Each slice sets its own row to `done`.
 | 19 | plan-queue-settings-canvas — settings switch, canvas progress, docs | a13ef522, ba4d9c3f | done |
 | 20 | pool-backend — pool storage, maintainer, status command | b010f28b | done |
 | 21 | pool-take-claim — take from pool in create_worktree, claim script | 22fc932f | done |
-| 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | pending |
+| 22 | pool-ui — pool settings UI, claim field, wizard keeps scripts | e439555a | done |
 | 23 | groups-backend — group commands, capability, TS hooks/libs | 986198be | pending |
 | 24 | groups-sidebar — sidebar group headers, collapse, move menu | e10e01a7 | pending |
 | 25 | groups-sidebar-drag — drag between groups, reorder groups | 33a08a16 | pending |
