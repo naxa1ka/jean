@@ -62,10 +62,14 @@ import {
   formatPiModelLabel,
 } from '@/components/chat/toolbar/toolbar-utils'
 import { useAvailableOpencodeModels } from '@/services/opencode-cli'
+import { useReasoningCatalog } from '@/services/opencode-variants'
+import { parseServerResourceKey } from '@/lib/server-resource'
 import { useAvailablePiModels } from '@/services/pi-cli'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useLoadedPlaneWorkItemContexts } from '@/services/plane'
 import type { LoadedPlaneWorkItemContext } from '@/types/plane'
+import { useLoadedOrbitTaskContexts } from '@/services/orbit'
+import type { LoadedOrbitTaskContext } from '@/types/orbit'
 import {
   BackendLabel,
   getBackendPlainLabel,
@@ -74,6 +78,7 @@ import type { RevertCommitResponse } from '@/types/projects'
 import { useOfflineServerName } from '@/lib/server-reachability'
 
 const EMPTY_PLANE_CONTEXTS: LoadedPlaneWorkItemContext[] = []
+const EMPTY_ORBIT_CONTEXTS: LoadedOrbitTaskContext[] = []
 
 // eslint-disable-next-line react-refresh/only-export-components
 export {
@@ -220,6 +225,13 @@ export const ChatToolbar = memo(function ChatToolbar({
       is_default: model.is_default,
     })) ?? PI_MODEL_OPTIONS
 
+  const reasoningCatalog = useReasoningCatalog({
+    enabled: selectedBackend === 'opencode',
+    serverId: worktreeId
+      ? parseServerResourceKey(worktreeId)?.serverId
+      : undefined,
+  })
+
   const {
     isCodex,
     activeMcpCount,
@@ -236,6 +248,7 @@ export const ChatToolbar = memo(function ChatToolbar({
     installedBackends,
     availableMcpServers,
     enabledMcpServers,
+    reasoningCatalog,
   })
   const availableExecutionModes = getSupportedExecutionModes(selectedBackend)
   const hasMultipleBackendModelChoices =
@@ -279,6 +292,7 @@ export const ChatToolbar = memo(function ChatToolbar({
     handleViewAdvisory,
     handleViewLinear,
     handleViewPlane,
+    handleViewOrbit,
     handleViewSentry,
   } = useContextViewer({
     activeSessionId,
@@ -289,6 +303,13 @@ export const ChatToolbar = memo(function ChatToolbar({
 
   const { data: loadedPlaneContexts = EMPTY_PLANE_CONTEXTS } =
     useLoadedPlaneWorkItemContexts(
+      activeSessionId ?? null,
+      worktreeId ?? null,
+      projectId ?? null
+    )
+
+  const { data: loadedOrbitContexts = EMPTY_ORBIT_CONTEXTS } =
+    useLoadedOrbitTaskContexts(
       activeSessionId ?? null,
       worktreeId ?? null,
       projectId ?? null
@@ -506,6 +527,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               advisories: loadedAdvisoryContexts,
               linear: loadedLinearContexts,
               plane: loadedPlaneContexts,
+              orbit: loadedOrbitContexts,
               sentry: loadedSentryContexts,
               saved: attachedSavedContexts,
               onViewIssue: handleViewIssue,
@@ -515,6 +537,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               onViewAdvisory: handleViewAdvisory,
               onViewLinear: handleViewLinear,
               onViewPlane: handleViewPlane,
+              onViewOrbit: handleViewOrbit,
               onViewSentry: handleViewSentry,
               onViewSavedContext: handleViewSavedContext,
             })}
@@ -543,6 +566,7 @@ export const ChatToolbar = memo(function ChatToolbar({
                 hasOpenPr={hasOpenPr}
                 hasIssueContexts={loadedIssueContexts.length > 0}
                 hasSentryContexts={loadedSentryContexts.length > 0}
+                hasOrbitContexts={loadedOrbitContexts.length > 0}
                 hasPrContexts={loadedPRContexts.length > 0}
                 hasAdvisoryContexts={loadedAdvisoryContexts.length > 0}
                 onLoadContext={onLoadContext}
@@ -599,6 +623,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               loadedAdvisoryContexts={loadedAdvisoryContexts}
               loadedLinearContexts={loadedLinearContexts}
               loadedPlaneContexts={loadedPlaneContexts}
+              loadedOrbitContexts={loadedOrbitContexts}
               loadedSentryContexts={loadedSentryContexts}
               attachedSavedContexts={attachedSavedContexts}
               handleViewIssue={handleViewIssue}
@@ -608,6 +633,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               handleViewAdvisory={handleViewAdvisory}
               handleViewLinear={handleViewLinear}
               handleViewPlane={handleViewPlane}
+              handleViewOrbit={handleViewOrbit}
               handleViewSentry={handleViewSentry}
               handleViewSavedContext={handleViewSavedContext}
               availableMcpServers={availableMcpServers}
@@ -692,6 +718,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               loadedAdvisoryContexts={loadedAdvisoryContexts}
               loadedLinearContexts={loadedLinearContexts}
               loadedPlaneContexts={loadedPlaneContexts}
+              loadedOrbitContexts={loadedOrbitContexts}
               loadedSentryContexts={loadedSentryContexts}
               attachedSavedContexts={attachedSavedContexts}
               mcpDropdownOpen={mcpDropdownOpen}
@@ -716,6 +743,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               handleViewAdvisory={handleViewAdvisory}
               handleViewLinear={handleViewLinear}
               handleViewPlane={handleViewPlane}
+              handleViewOrbit={handleViewOrbit}
               handleViewSentry={handleViewSentry}
               handleViewSavedContext={handleViewSavedContext}
             />

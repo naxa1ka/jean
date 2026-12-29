@@ -277,13 +277,50 @@ at startup for runs that ended while Jean was closed
 (`ReportArmedLinksOnStartup`). Each path reports before the session's next
 queued prompt starts, so the report sees the run as finished. It disarms under
 the metadata lock first and records a `DelegationOutcome` (status, error plus
-last reply of 1500 chars, `ended_at`, `reported_at`) on the link, so a repeat
+last reply of up to 6000 chars, `ended_at`, `reported_at`) on the link, so a repeat
 call records nothing; `waiting_plan` and `question` outcomes keep the link
-armed so the run after the user's answer reports too. Runs the user types into
+armed so the run after the user's answer reports too. A child that ends its
+turn while its own children work, or while their update is in its queue, stays
+armed without an outcome (`expectsUpdate`): the run that reads their results
+reports. Runs the user types into
 the child, and runs started by the update message itself, are not armed and
 never report. If the child was busy and the MCP message was rejected or
 steered, the link stays armed and the run already going reports when it ends.
 Manual MCP clients (`manual-dev`, `manual-prod`) never arm a link.
+
+`delegate_task` (`internal/mcpserver/tools_delegate.go`) starts one new child
+per target (backend, model, effort) with the same task. It creates every
+child, saves its model and mode on the session, and arms every link before the
+first child runs, so the lead gets one update. A failed call removes what it
+created. `isolation: "worktree"` gives each child a worktree from the local tip
+of the lead's branch, without uncommitted changes. Two or more children in the
+shared worktree run in Plan mode so they can not edit the same files. Their
+link has `read_only`: a plan-mode answer is then the result and does not wait
+for approval (`send.go`, and `Events.Done` for backends with their own
+`chat:done`). A follow-up of the same lead keeps the flag while the child stays
+in Plan mode. A target can be `<backend>:<model id>`. `list_models` gives agents the model ids; its Claude
+and Codex lists are copies of `src/types/preferences.ts`, kept equal by a test.
+
+A chat session can not use Jean MCP to run work above its own permission mode
+(`internal/mcpserver/permissions.go`; order: plan, supervised, build, auto,
+yolo). The mode of the current run counts, also a run that is resumable after a
+restart. A caller that is no known session counts as plan; only clients that
+Jean did not start (`anon`, `manual-*`) have no limit. One OpenCode server runs
+many sessions, so its environment holds the label `opencode-server`, and
+OpenCode 2.x names its session in `_meta["ai.opencode/sessionID"]` of each MCP
+call (`registry.SessionOfOpenCodeTurn`). Calls from an OpenCode subagent or from
+1.x keep the label. In plan mode the OpenCode rules deny every MCP tool. An explicit higher mode is an error
+in `delegate_task`, `send_chat_message` and `set_session_settings`; an
+inherited one steps down to the highest mode the backend supports.
+
+`cancel_chat_message` on a lead also stops its working children, and theirs
+(`queue.CancelChildren`), and settles their links as reported, so no update
+wakes the stopped lead. A stopped child has `stopped` on its link: a delegated
+send or a queue drain that comes late does not start it, and its queue waits for
+"send now" or a new message from the user. Tools that create children compare
+`queue.StopCount` before and after `Arm`, so a stop during the creation is not
+lost. It does not when the lead has queued prompts, because
+"send now" cancels a run only to start the next prompt.
 
 Outcomes reach the lead in batches (`flushLead`, serialized by one mutex):
 after a child records its outcome, the lead gets one queued message carrying
@@ -299,10 +336,30 @@ the update turn writes no recap table. The text is one block per child
 lines, `---`, then the error and last reply) joined by blank lines, then a
 footer telling the model to reply briefly. The frontend
 (`src/components/chat/session-update.ts`) parses every block; the chat shows
-the update as one muted line, and the lead's sub-sessions (same worktree, read
-from the session list with live store status) live in `SubSessionPanel.tsx`: a
+the update as one muted line, and the lead's sub-sessions live in `SubSessionPanel.tsx`: a
 column docked right of the messages when the chat is at least `@4xl` wide,
 otherwise a strip above the composer.
+
+The panel reads children from session lists, with live store status. For
+children in other worktrees, `list_sub_session_worktrees` returns the open
+worktrees that hold them and `useRemoteSubSessions` reads those lists. That
+command scans all session metadata, so its query is refetched only on the
+`sub-sessions` cache key, which `Arm`, a session move and a worktree rename emit.
+
+**Mode limit.** An MCP caller cannot start a run above its own mode, but a
+session's saved mode can be higher than such a limited run. Turns that Jean
+starts to continue the run (a child's result, a wakeup) therefore use
+`continuationMode`: the lower of the last run's mode and the saved mode. The
+wakeup event always carries the mode, because a client knows it only for
+sessions it opened.
+
+**`@model` mentions.** Two or more characters after `@` in the composer also
+match models (`model-mention.ts`), and a selected model becomes plain text
+such as `@claude-opus-5-6`, or `@opencode:anthropic/claude-sonnet-4-6` when the
+id does not name its backend. Nothing parses it: the MCP server `instructions`
+and the `delegate_task` description tell the lead to use that id as a target.
+The models are hidden when the Jean MCP server is off. Only backends that
+`normalizeBackendName` accepts are listed.
 
 **Versioned run state.** The backend is the single source of run state. Each
 `SessionMetadata` carries `status_version` (`uint64`), bumped in one place:
@@ -470,7 +527,9 @@ Project settings still use `src/components/preferences/SettingsPage.tsx`. That
 full-window surface uses a non-modal Radix root and content portal, without an
 overlay or focus trap. Radix still manages initial focus, focus restoration, and
 Escape. Native window controls and macOS traffic-light spacing stay on that
-shell because it covers the title bar.
+shell because it covers the title bar. On mobile, both settings surfaces fill
+the screen. Their header stays below the top safe area, and the pane selector
+in the header is the page title.
 
 Keep navigation in the left sidebar, Back at its bottom, and pane content in a
 centered, scrollable `max-w-4xl` column. Below the `md` breakpoint, use the pane
@@ -605,13 +664,18 @@ Additional systems (no dedicated docs yet):
 - **Agent integrations** - Jean MCP is a mandatory runtime service. Startup
   always enables the Jean MCP socket and repairs the supported CLI config
   entries (`internal/jeanmcp`). Legacy `jean_mcp_enabled: false` values are
-  migrated to `true`. These global entries carry only a
+  migrated to `true`. The automatic writes (startup and the 5-minute repair)
+  leave the entries alone when the Jean of the default data directory runs and
+  this Jean uses another one, or when the data directory is in the temp folder
+  and `HOME` is not (`foreignConfigReason` in
+  `internal/mcpserver/configowner.go`). The Install buttons in Settings always
+  write. These global entries carry only a
   `manual-dev`/`manual-prod` session label. Native CLI sessions (terminal
   sessions with a `session_id`) get the real session: the PTY sets
   `JEAN_SESSION_ID`, and the stdio helper uses it in place of a manual label
   (`callingSession` in `internal/mcpserver/stdio.go`). Codex does not pass the
   parent env to MCP servers, so a native Codex terminal also gets
-  `-c mcp_servers.<name>.env.JEAN_MCP_SESSION=…` (`start_terminal`). Then
+  `-c mcp_servers.<name>.env_vars=[…]` (`start_terminal`). Then
   `get_current_context` and `create_worktree` work as in chat sessions (#981).
   Agent Browser (`internal/agentbrowser`) is on by default through
   `agent_browser_enabled` (default `true`; a saved `false` stays off), Settings
@@ -1207,7 +1271,7 @@ build a raw `cmd /c start` command.
 
 ## Claude CLI mid-turn steering
 
-Claude runs normally pipe the input file into a detached `claude --print --input-format stream-json ...` process that appends to `run.jsonl` (`proc.SpawnDetachedClaude`). stdin closes after the first message, so nothing can reach a running turn. When `claude_auto_steer_enabled` is on (default off), on Unix, and the resolved CLI lists `--replay-user-messages` in `--help` (`useHost` in `internal/chat/claude/args.go`), Jean starts a detached **Claude host** instead (`internal/chat/claude/host.go`, `hostproc_unix.go`, modeled on the PI RPC host).
+Without the host, Claude runs pipe the input file into a detached `claude --print --input-format stream-json ...` process that appends to `run.jsonl` (`proc.SpawnDetachedClaude`). stdin closes after the first message, so nothing can reach a running turn. When `claude_auto_steer_enabled` is on (the default), on Unix, and the resolved CLI lists `--replay-user-messages` in `--help` (`useHost` in `internal/chat/claude/args.go`), Jean starts a detached **Claude host** instead (`internal/chat/claude/host.go`, `hostproc_unix.go`, modeled on the PI RPC host).
 
 - Jean launches itself with `--jean-claude-host` through `proc.SpawnDetachedProcess` (own session, `setsid`). The host owns the `claude` child, writes the initial prompt, keeps stdin open, and appends child stdout/stderr to the run JSONL. The run survives Jean quitting.
 - Socket: `<app_data>/r/c<sid8><run8>.sock` (`hostSocketPath`). Request `{"type":"steer","message":...}`; reply `{"ok":true}` or `{"ok":false,"error":...}`. `steer_claude_turn` returns the error and the frontend falls back to the queue.
@@ -1250,6 +1314,39 @@ to the 1.x files.
   delivered (`session.inbox.delivered`). A steer delivered after the end
   starts a new execution. `v2_turn.go` holds this as a pure state machine
   (`v2TurnState`); keep it free of I/O so it stays unit-tested.
+- **Background work**: the 2.x `subagent` tool, and `shell` with
+  `background: true`, return at once (`metadata.status: "running"` on the
+  result; the progress of a foreground call says "running" too, so only a
+  result counts). The parent goes idle while the work runs. Each report is a
+  `synthetic` inbox message (`metadata.source: "subagent"` or `"shell"`) that
+  starts a new parent execution. The Jean turn stays open until every direct
+  subagent and shell reported; the report is the output of the call, so the
+  Subagents panel shows it as running until then.
+  - Nested agents report to their direct parent only. The first report of an
+    agent whose own work still runs has `metadata.state: "completed"`, but its
+    text tag has `state="running"`: it is not final.
+  - A dev server never reports. Once no session of the turn has been in
+    `GET /api/session/active` for `v2BackgroundIdleLimit` (10 minutes), a
+    successful turn ends. Its shells stay alive.
+  - Interrupts do not cascade. A cancelled, failed or interrupted turn
+    interrupts every descendant session, stops the pending shells (`DELETE
+/api/shell/{id}?location[directory]=…`; without the location the server
+    does nothing), and interrupts a parent again when a report wakes it.
+  - After a reconnect or restart, launches and final reports come from the
+    session history newer than the turn's prompt, and nested work from the
+    histories of the subagent sessions.
+- **Subagent tool calls**: they stream on `/api/event` with the child's
+  `sessionID`. Jean shows them with `parent_tool_use_id`, without content
+  blocks or child text, and reads them from the child histories when the turn
+  ends. `store.AppendSyntheticReply` writes each on its own run-log line, as
+  in a Claude log.
+- **History repair** (`v2_repair.go`, `backend.HistoryRepairer`): older
+  versions ended a turn at the first idle. Loading a session rebuilds, in the
+  background, each finished 2.x run whose log has a `subagent` tool call. The
+  run log is replaced only when every read succeeded, the prompt is in the
+  history page, no session of the turn is active, every logged tool call is
+  in the rebuild, and the run had no steer. One attempt per run per process,
+  except while the turn is still active.
 - **Steering** (`v2_steer.go`): a steer posts only while the turn is
   registered, and the turn unregisters only when no steer is pending, under
   one lock. A failed steer is sent as a normal message.
@@ -1263,6 +1360,11 @@ to the 1.x files.
   array, other fields a string. Jean cancels other forms.
 - **System prompt**: the experimental instructions entry `jean`; if that
   fails, Jean puts the system prompt in front of the prompt text.
+- **Reasoning variants**: each model has its own variant set, and 2.x fails
+  the turn on an unknown one. `v2SelectModel` reads `/api/model` and sends the
+  nearest variant that the model has (stronger first), or none. The pickers
+  get the same sets from `list_opencode_model_variants` through
+  `useReasoningCatalog` (`src/services/opencode-variants.ts`).
 - **Magic prompts and naming**: a temporary `plan` session, deleted after
   use. 2.x has no structured output, so Jean asks for strict JSON text.
 - **MCP config**: 2.x reads `mcp.servers.<name>` with a `disabled` flag;

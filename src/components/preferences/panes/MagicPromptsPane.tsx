@@ -34,6 +34,7 @@ import { usePreferences, usePatchPreferences } from '@/services/preferences'
 import { useServerCapabilities } from '@/services/server-capabilities'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import { useAvailableOpencodeModels } from '@/services/opencode-cli'
+import { useReasoningCatalog } from '@/services/opencode-variants'
 import { useAvailableCursorModels } from '@/services/cursor-cli'
 import { useAvailableCommandCodeModels } from '@/services/commandcode-cli'
 import { useAvailablePiModels } from '@/services/pi-cli'
@@ -76,6 +77,7 @@ import {
   DEFAULT_INVESTIGATE_ADVISORY_PROMPT,
   DEFAULT_INVESTIGATE_LINEAR_ISSUE_PROMPT,
   DEFAULT_INVESTIGATE_SENTRY_ISSUE_PROMPT,
+  DEFAULT_INVESTIGATE_ORBIT_TASK_PROMPT,
   DEFAULT_RELEASE_NOTES_PROMPT,
   DEFAULT_REVIEW_COMMENTS_PROMPT,
   DEFAULT_PRE_RELEASE_REVIEW_PROMPT,
@@ -334,6 +336,33 @@ const PROMPT_SECTIONS: PromptSection[] = [
           },
         ],
         defaultValue: DEFAULT_INVESTIGATE_SENTRY_ISSUE_PROMPT,
+        defaultModel: 'claude-opus-5-5',
+      },
+      {
+        key: 'investigate_orbit_task',
+        modelKey: 'investigate_orbit_task_model',
+        effortKey: 'investigate_orbit_task_effort',
+        providerKey: 'investigate_orbit_task_provider',
+        backendKey: 'investigate_orbit_task_backend',
+        modeKey: 'investigate_orbit_task_mode',
+        label: 'Investigate Orbit Task',
+        description:
+          'Prompt for analyzing Orbit tasks. Task content and comments are embedded directly in the prompt.',
+        variables: [
+          {
+            name: '{orbitRefs}',
+            description: 'Task identifiers (e.g., ENG-12, ENG-34)',
+          },
+          {
+            name: '{orbitWord}',
+            description: '"task" or "tasks" based on count',
+          },
+          {
+            name: '{orbitContext}',
+            description: 'Full markdown content of the loaded Orbit tasks',
+          },
+        ],
+        defaultValue: DEFAULT_INVESTIGATE_ORBIT_TASK_PROMPT,
         defaultModel: 'claude-opus-5-5',
       },
     ],
@@ -733,6 +762,9 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
   const { data: availableMuseModels } = useAvailableMuseModels()
   const { data: modelCatalog } = useModelCatalog()
   const { installedBackends } = useInstalledBackends()
+  const reasoningCatalog = useReasoningCatalog({
+    enabled: installedBackends.includes('opencode'),
+  })
   const magicPromptBackends = useMemo(
     () => installedBackends.filter(backend => backend !== 'devin'),
     [installedBackends]
@@ -996,7 +1028,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       : backendModel
   const modelReasoning = currentModel
     ? getMagicPromptModelReasoning(
-        modelCatalog,
+        reasoningCatalog,
         effectiveBackend as CliBackend,
         currentModel,
         currentProvider,
@@ -1095,13 +1127,13 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
   const getReviewReasoning = useCallback(
     (config: Pick<MagicCodeReviewConfig, 'backend' | 'model'>) =>
       getMagicPromptModelReasoning(
-        modelCatalog,
+        reasoningCatalog,
         config.backend as CliBackend,
         config.model,
         config.backend === 'claude' ? currentProvider : null,
         profiles
       ),
-    [modelCatalog, currentProvider, profiles]
+    [reasoningCatalog, currentProvider, profiles]
   )
 
   const codeReviewConfigs = useMemo(
@@ -1400,7 +1432,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
     (model: MagicPromptModel) => {
       if (!preferences || !selectedConfig.modelKey) return
       const reasoning = getMagicPromptModelReasoning(
-        modelCatalog,
+        reasoningCatalog,
         effectiveBackend as CliBackend,
         model,
         currentProvider,
@@ -1425,7 +1457,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       preferences,
       selectedConfig.modelKey,
       selectedConfig.effortKey,
-      modelCatalog,
+      reasoningCatalog,
       effectiveBackend,
       writeMagic,
       currentModels,
@@ -1454,7 +1486,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       const selectedProvider = provider === 'anthropic' ? null : provider
       const reasoning = currentModel
         ? getMagicPromptModelReasoning(
-            modelCatalog,
+            reasoningCatalog,
             effectiveBackend as CliBackend,
             currentModel,
             selectedProvider,
@@ -1467,7 +1499,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
               ...config,
               reasoning_effort:
                 getMagicPromptModelReasoning(
-                  modelCatalog,
+                  reasoningCatalog,
                   config.backend as CliBackend,
                   config.model,
                   config.backend === 'claude' ? selectedProvider : null,
@@ -1497,7 +1529,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       currentProviders,
       currentEfforts,
       currentModel,
-      modelCatalog,
+      reasoningCatalog,
       effectiveBackend,
       profiles,
       selectedKey,
@@ -1537,7 +1569,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       }
       const reasoning = defaultModel
         ? getMagicPromptModelReasoning(
-            modelCatalog,
+            reasoningCatalog,
             backend as CliBackend,
             defaultModel,
             backend === 'claude' ? currentProvider : null,
@@ -1573,7 +1605,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       currentBackends,
       currentModels,
       currentEfforts,
-      modelCatalog,
+      reasoningCatalog,
       currentProvider,
       profiles,
       selectedConfig.backendKey,
@@ -1676,7 +1708,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       magic_prompt_models: models,
       magic_code_review_configs: [
         {
-          ...makeCodeReviewConfig(modelCatalog, backend, model),
+          ...makeCodeReviewConfig(reasoningCatalog, backend, model),
           fix_mode: bulkMode,
         },
       ],
@@ -1684,7 +1716,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
       magic_prompt_backends: backends,
       magic_prompt_modes: modes,
       magic_prompt_efforts: getBulkReasoningEfforts(
-        modelCatalog,
+        reasoningCatalog,
         backend,
         models
       ),
@@ -1699,7 +1731,7 @@ export const MagicPromptsPane: React.FC<MagicPromptsPaneProps> = ({
     currentBackends,
     currentModes,
     writeMagic,
-    modelCatalog,
+    reasoningCatalog,
   ])
 
   // Flush pending save when switching prompts

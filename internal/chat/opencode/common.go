@@ -12,6 +12,7 @@ import (
 
 	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
+	"github.com/coollabsio/jean/internal/chat/registry"
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/opencodeserver"
@@ -50,7 +51,7 @@ type turnRequest struct {
 	ExistingSessionID string
 	Model             string
 	ExecutionMode     string
-	// ReasoningEffort is OpenCode's scale: low, medium, high, xhigh.
+	// ReasoningEffort is the session's effort level.
 	ReasoningEffort string
 	Prompt          string
 	SystemPrompt    string
@@ -127,10 +128,14 @@ func (e emitter) thinking(content string) {
 	}
 }
 
-// toolUse emits chat:tool_use followed by chat:tool_block.
-func (e emitter) toolUse(id, name string, input model.Value) {
-	e.events.ToolUse(id, name, input, "")
-	e.events.ToolBlock(id)
+// toolUse emits chat:tool_use followed by chat:tool_block. A call of a
+// subagent (parent is the call that started it) is no block of the reply.
+func (e emitter) toolUse(id, name string, input model.Value, parent string) {
+	e.events.ToolUse(id, name, input, parent)
+	// A question needs its card, also from a subagent: it blocks the turn.
+	if parent == "" || name == "question" {
+		e.events.ToolBlock(id)
+	}
 	if name == "question" {
 		e.syncQuestionWait()
 	}
@@ -254,6 +259,10 @@ func normalizeTool(name string, input map[string]any) string {
 		return "Grep"
 	case "task":
 		return "Task"
+	case "subagent":
+		// The 2.x name of the task tool.
+		renameKey(input, "agent", "subagent_type")
+		return "Task"
 	case "todowrite":
 		return "TodoWrite"
 	case "webfetch":
@@ -341,6 +350,20 @@ func permissionRulesForMode(mode string) []permissionRule {
 	return nil
 }
 
+// oneShotPermissionRules is the plan ruleset for a request with no UI: what
+// plan mode would ask is denied, because nobody can answer. The plan agent
+// alone still allows the shell. StructuredOutput is the 1.x tool that
+// returns the JSON schema answer.
+func oneShotPermissionRules() []permissionRule {
+	rules := permissionRulesForMode("plan")
+	for i := range rules {
+		if rules[i].Action == "ask" {
+			rules[i].Action = "deny"
+		}
+	}
+	return append(rules, permissionRule{Permission: "StructuredOutput", Pattern: "*", Action: "allow"})
+}
+
 // agentForExecutionMode is the OpenCode agent of a mode ("" is build).
 func agentForExecutionMode(mode string) string {
 	if mode == "plan" {
@@ -349,37 +372,58 @@ func agentForExecutionMode(mode string) string {
 	return "build"
 }
 
-// variantForEffort is the OpenCode model variant of a reasoning effort, ""
-// for none.
-func variantForEffort(effort string) string {
+// v1Variant is the 1.x model variant of an effort level, "" for none.
+func v1Variant(effort string) string {
 	switch effort {
-	case "xhigh":
+	case "xhigh", "max", "ultracode":
 		return "max"
-	case "high", "medium", "low":
+	case "minimal", "low":
+		return "low"
+	case "high", "medium":
 		return effort
 	}
 	return ""
 }
 
-// effortForLevel maps the session effort level to OpenCode's reasoning
-// effort; "" omits it so the model picks its depth.
-func effortForLevel(level *model.EffortLevel) string {
-	if level == nil {
+// v2Variant is the 2.x model variant of an effort level, "" for none.
+func v2Variant(effort string) string {
+	switch effort {
+	case "off":
+		return "none"
+	case "ultracode":
+		return "max"
+	}
+	if slices.Contains(variantOrder, effort) {
+		return effort
+	}
+	return ""
+}
+
+// variantOrder is the OpenCode reasoning variants, weakest first. "none" is
+// left out: it turns reasoning off, so it never replaces a chosen effort.
+var variantOrder = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+// nearestVariant is wanted when available has it, else the next stronger
+// variant, else the next weaker one, else "".
+func nearestVariant(wanted string, available []string) string {
+	if slices.Contains(available, wanted) {
+		return wanted
+	}
+	at := slices.Index(variantOrder, wanted)
+	if at < 0 {
 		return ""
 	}
-	switch level.String() {
-	case "minimal", "low":
-		return "low"
-	case "medium":
-		return "medium"
-	case "high":
-		return "high"
-	case "xhigh", "max", "ultracode":
-		return "xhigh"
-	case "off", "adaptive":
-		return ""
+	for _, v := range variantOrder[at:] {
+		if slices.Contains(available, v) {
+			return v
+		}
 	}
-	return level.String()
+	for i := at - 1; i >= 0; i-- {
+		if slices.Contains(available, variantOrder[i]) {
+			return variantOrder[i]
+		}
+	}
+	return ""
 }
 
 // shouldRetryStructuredOutputAsText reports a provider that rejects the
@@ -511,13 +555,10 @@ func textContent(blocks []model.ContentBlock) string {
 }
 
 // shouldAutoApprove reports whether Jean answers OpenCode permission prompts
-// itself: the turn runs in yolo mode, or the session's selected mode is
-// yolo. Mirrors Codex auto-accept, so yolo never stalls on an
-// external_directory ask.
-func shouldAutoApprove(rt *core.Runtime, sessionID, turnMode string) bool {
-	if turnMode == "yolo" {
-		return true
-	}
-	meta, err := store.LoadMetadata(rt, sessionID)
-	return err == nil && meta != nil && meta.SelectedExecutionMode != nil && *meta.SelectedExecutionMode == "yolo"
+// itself: the turn runs in yolo mode, or the user switched to yolo mid-turn.
+// Mirrors Codex auto-accept, so yolo never stalls on an external_directory
+// ask. The session's saved mode does not count: a lead session can run a
+// yolo session in a lower mode.
+func shouldAutoApprove(sessionID, turnMode string) bool {
+	return turnMode == "yolo" || registry.IsYoloAutoApprove(sessionID)
 }

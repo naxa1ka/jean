@@ -83,6 +83,18 @@ func sendInner(ctx context.Context, rt *core.Runtime, req *backend.SendRequest) 
 	}
 	defer claim.Release()
 
+	// Checked under the claim: a stop after this point finds the claim and
+	// cancels the send.
+	if store.IsStoppedChild(rt, sid) {
+		if req.Delegated || req.FromQueueDrain {
+			log.Printf("[SendChat] REJECTED session=%s — stopped with its lead", sid)
+			return model.ChatMessage{}, &backend.SendError{Message: "Session was stopped together with the session that started it", UserTurn: model.TurnNotAccepted, Busy: true}
+		}
+		if err := store.ReleaseStoppedChild(rt, sid); err != nil {
+			return model.ChatMessage{}, notAccepted(err.Error())
+		}
+	}
+
 	index, err := store.LoadSessions(rt, wid)
 	if err != nil {
 		return model.ChatMessage{}, notAccepted(err.Error())
@@ -150,9 +162,9 @@ func sendInner(ctx context.Context, rt *core.Runtime, req *backend.SendRequest) 
 	// (sessions from before selected_model was saved).
 	if turnModel == nil {
 		if effectiveBackend == model.BackendCodex && customProfileName != nil {
-			turnModel = sessions.DefaultModelForBackend(effectiveBackend, prefs)
+			turnModel = backend.DefaultModelForBackend(effectiveBackend, prefs)
 		} else {
-			turnModel = sessions.ResolveDefaultModelForBackend(ctx, rt, effectiveBackend, prefs)
+			turnModel = backend.ResolveDefaultModelForBackend(ctx, rt, effectiveBackend, prefs)
 		}
 		if effectiveBackend == model.BackendCodex && turnModel != nil {
 			resolved := *turnModel
@@ -307,7 +319,7 @@ func sendInner(ctx context.Context, rt *core.Runtime, req *backend.SendRequest) 
 		// Keep the partial reply of a turn that failed mid-run, so history
 		// shows it instead of "Response lost" (#1021).
 		if result != nil && needsSyntheticReply(effectiveBackend) && (strings.TrimSpace(result.Content) != "" || len(result.ToolCalls) > 0) {
-			store.AppendSyntheticReply(outputFile, result.Content, result.ContentBlocks, result.ToolCalls, strings.TrimSpace(messageForBackend))
+			store.AppendSyntheticReply(outputFile, result.Content, result.ContentBlocks, result.ToolCalls, strings.TrimSpace(messageForBackend), effectiveBackend == model.BackendOpencode)
 		}
 		return model.ChatMessage{}, failedTurn(rt, writer, req, effectiveBackend, cancelFlag, runErr)
 	}
@@ -324,7 +336,7 @@ func sendInner(ctx context.Context, rt *core.Runtime, req *backend.SendRequest) 
 	// of visible history. Compare against the effective prompt: a backend
 	// echoes the hidden handoff too.
 	if needsSyntheticReply(effectiveBackend) && !result.Cancelled {
-		store.AppendSyntheticReply(outputFile, result.Content, result.ContentBlocks, result.ToolCalls, strings.TrimSpace(messageForBackend))
+		store.AppendSyntheticReply(outputFile, result.Content, result.ContentBlocks, result.ToolCalls, strings.TrimSpace(messageForBackend), effectiveBackend == model.BackendOpencode)
 	}
 	if err := store.DeleteInputFile(rt, sid, runID); err != nil {
 		log.Printf("Failed to delete input file: %v", err)
@@ -509,6 +521,9 @@ func finishTurn(rt *core.Runtime, writer *store.RunLogWriter, req *backend.SendR
 	waitingForPlan := planModeContentWaitsForApproval(t.backend, t.executionMode, hasContent, hasPlanTool)
 	if t.backend == model.BackendCommandcode {
 		waitingForPlan = result.WaitingForPlan
+	}
+	if t.executionMode == "plan" && (waitingForPlan || hasBlockingTool) && store.IsReadOnlyChild(rt, sid) {
+		waitingForPlan, hasBlockingTool = false, hasQuestionTool
 	}
 
 	assistantID := core.NewUUID()

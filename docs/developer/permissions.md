@@ -2,7 +2,7 @@
 
 Plan mode is a first-class, opt-in workflow on the same execution-mode control as permissions. It is not the default and it is not hidden as a legacy or Beta setting.
 
-New sessions start in the saved permission policy. That default is Full access (`yolo`) unless the user changed it. A saved default of Plan is rewritten to Build on preferences load, so new sessions are never created in Plan. Enter Plan only by choosing it in the composer mode menu, with Shift+Tab while the composer is focused, or with `/plan`. `/plan` with no extra text starts a planning turn; `/plan <task>` plans that task. `/build` with no extra text leaves Plan and restores the permission that was active before planning (Build when none was remembered) without sending a turn. `/build <task>` leaves Plan and implements that task. Approving a plan still switches to the retained permission, or to Full access when the user picks that approval. Rejecting or refining a plan stays in Plan. Switching the mode menu to a permission also leaves Plan.
+New sessions start in the saved permission policy. The default is Supervised (`supervised`) for Claude, Codex, OpenCode, Grok and Kimi. Other backends use the existing supported policy fallback. A saved Full access choice stays in effect. Chrome integration is off by default. A saved default of Plan is rewritten to Build on preferences load, so new sessions are never created in Plan. Enter Plan only by choosing it in the composer mode menu, with Shift+Tab while the composer is focused, or with `/plan`. `/plan` with no extra text starts a planning turn; `/plan <task>` plans that task. `/build` with no extra text leaves Plan and restores the permission that was active before planning (Build when none was remembered) without sending a turn. `/build <task>` leaves Plan and implements that task. Approving a plan still switches to the retained permission, or to Full access when the user picks that approval. Rejecting or refining a plan stays in Plan. Switching the mode menu to a permission also leaves Plan.
 
 The composer shows a Plan banner and the mode trigger reads "Plan" while that session is in Plan mode. Missing execution mode on a backend launch implements as Build. Cursor Build runs with `--sandbox enabled` and no `--force`; on native Windows without WSL there is no Cursor sandbox, so Cursor Build fails with an explicit error and new Cursor sessions default to Full access. Explicit Plan still uses each backend's native plan mechanism. Unsupported restricted policies still do not escalate to Full access when switching backends; that fallback remains Plan.
 
@@ -26,14 +26,14 @@ Shift+Tab toggles Plan and the retained permission while the composer is focused
 
 ## Capabilities
 
-| Backend                                     | Permission choices                                                 |
-| ------------------------------------------- | ------------------------------------------------------------------ |
-| Claude                                      | Supervised, Auto-accept edits, Auto, Full access                   |
-| Codex                                       | Supervised, Auto-accept edits, Auto, Full access                   |
-| OpenCode                                    | Supervised, Auto-accept edits, Full access                         |
-| Grok, Kimi                                  | Supervised, Auto-accept edits, Auto, Full access                   |
-| Cursor                                      | Build (sandboxed, `--sandbox enabled`), Full access                |
-| PI, Command Code, Antigravity, Muse         | Full access; retain existing Legacy Build sessions where supported |
+| Backend                             | Permission choices                                                 |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| Claude                              | Supervised, Auto-accept edits, Auto, Full access                   |
+| Codex                               | Supervised, Auto-accept edits, Auto, Full access                   |
+| OpenCode                            | Supervised, Auto-accept edits, Full access                         |
+| Grok, Kimi                          | Supervised, Auto-accept edits, Auto, Full access                   |
+| Cursor                              | Build (sandboxed, `--sandbox enabled`), Full access                |
+| PI, Command Code, Antigravity, Muse | Full access; retain existing Legacy Build sessions where supported |
 
 Unsupported restricted policies must not become Full access. Backend selection falls back to Plan, and direct IPC/MCP sends reject unsupported policies.
 
@@ -83,3 +83,29 @@ For Codex API changes, generate the installed app-server schema and check the ex
 - https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/docs/security.md
 - https://registry.npmjs.org/command-code/latest (audited published version 1.74.1)
 - https://antigravity.google/docs/permissions/
+
+## Auto-approve during a turn
+
+`registry.SetYoloAutoApprove` holds, per session, whether Jean answers Codex and OpenCode prompts itself. Each turn sets it from its own mode at start and resume. A mode change by the user (`update_session_state`), Approve (yolo), and acceptForSession change it during the turn (#328). The saved mode does not count: a lead session can run a yolo session in a lower mode. `update_session_state` ignores a mode that equals the saved one, because clients re-send it with other UI state.
+
+## Who calls Jean MCP
+
+The limits above need to know the calling session. `internal/mcpauth` makes all tokens from a random key in `<data>/jean-mcp.key`. The web access token is not one of them: never write it into a CLI config.
+
+| Token                              | Where                                                                           | Proves                                                        |
+| ---------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Client token (`ClientToken`)       | The global CLI configs, the config snippets                                     | A client outside Jean (`anon`, `manual-*`), which has no mode |
+| Session token (`SessionToken(id)`) | `JEAN_SESSION_PROOF`, the per-session MCP entry, the Codex thread configuration | That session                                                  |
+
+- Start every process of a session with `mcpauth.SessionEnv(sessionID)`. Do not set `JEAN_SESSION_ID` alone.
+- `authenticate` (`internal/mcpserver/permissions.go`) accepts a session only with its own token. A session id with the client token is the caller `unverified`: plan mode, no current context, no secrets.
+- An OpenCode server names its session on each call. Jean accepts this only from the server that Jean started.
+- This stops an agent that names another session. It is not a sandbox: all processes run as the same OS user, so an agent with an unrestricted shell can read the client token or the key.
+
+## Run environments
+
+A Run command executes files that the session can edit, and the session can edit `jean.json`. So `start_run_environment` asks the user in each mode below yolo (`internal/mcpserver/runapproval.go`). It uses the live permission card on every backend. One call waits 45 seconds, below the 60-second tool limit of Codex. After that the card stays, and the next call waits for the same answer. One approval allows one start. A session without a live run cannot show the card, so the user must use the Run button.
+
+## One-shots
+
+Magic one-shots (`backend.OneShotRequest`: review, commit message, PR content, release notes, naming, summaries) only read and answer with text, and an MCP caller can supply the prompt. Run them read-only with the CLI's own switch. `runMagicJSON` sets `ExecutionMode: "plan"`. Kimi has no switch: `kimi -p` runs every tool and rejects `--plan`.

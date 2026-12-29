@@ -174,9 +174,9 @@ func TestDefaultInstructionsHaveNoDuplicateRulesAndFitBudget(t *testing.T) {
 			}
 		}
 		assertNotContains(t, mode, prompt, "how to test the changes", "Not tested in browser", "Clickable")
-		// 15 500: the fork's Jean Plan Queue section (~1 000 chars) did not fit in 14 000.
-		if len(prompt) >= 15_500 {
-			t.Errorf("%s: %d chars, want < 15500", mode, len(prompt))
+		// 16 000: upstream 14 500 + the fork's Jean Plan Queue section (~1 000 chars).
+		if len(prompt) >= 16_000 {
+			t.Errorf("%s: %d chars, want < 16000", mode, len(prompt))
 		}
 		if n := strings.Count(prompt, "## Jean Plan Queue"); n != 1 {
 			t.Errorf("%s: Jean Plan Queue section appears %d times, want 1", mode, n)

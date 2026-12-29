@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/mcp"
 	"github.com/coollabsio/jean/internal/chat/model"
 	"github.com/coollabsio/jean/internal/chat/registry"
@@ -650,13 +651,13 @@ func TestInheritedDefaultModels(t *testing.T) {
 	work := "work"
 	prefs := preferences.AppPreferences{SelectedCodexModel: "provider-only-model", DefaultCodexProvider: &work, SelectedModel: "claude-sonnet-4-6[1m]", SelectedCommandcodeModel: "  "}
 	// No Codex backend is registered in this package: the preference stands.
-	if got := ResolveDefaultModelForBackend(context.Background(), h.rt, model.BackendCodex, &prefs); got == nil || *got != "provider-only-model" {
+	if got := backend.ResolveDefaultModelForBackend(context.Background(), h.rt, model.BackendCodex, &prefs); got == nil || *got != "provider-only-model" {
 		t.Fatalf("codex = %v", got)
 	}
-	if got := ResolveDefaultModelForBackend(context.Background(), h.rt, model.BackendClaude, &prefs); got == nil || *got != "claude-sonnet-4-6[1m]" {
+	if got := backend.ResolveDefaultModelForBackend(context.Background(), h.rt, model.BackendClaude, &prefs); got == nil || *got != "claude-sonnet-4-6[1m]" {
 		t.Fatalf("claude = %v", got)
 	}
-	if got := DefaultModelForBackend(model.BackendCommandcode, &prefs); got != nil {
+	if got := backend.DefaultModelForBackend(model.BackendCommandcode, &prefs); got != nil {
 		t.Fatalf("blank commandcode = %v", *got)
 	}
 }
@@ -810,5 +811,32 @@ func TestUpdateSessionStateKeepsLiveRequests(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"after-turn", "live"}) || len(got.PendingCodexCommandApprovalRequests) != 1 || len(got.PendingOpencodePermissionRequests) != 1 {
 		t.Fatalf("denials %v, codex %v, opencode %v", ids, got.PendingCodexCommandApprovalRequests, got.PendingOpencodePermissionRequests)
+	}
+}
+
+func TestOnlyAChangedModeSwitchesAutoApprove(t *testing.T) {
+	h := newHarness(t)
+	var s model.Session
+	h.mustCall("create_session", map[string]any{"worktreeId": "wt-1", "worktreePath": "/tmp/wt"}, &s)
+	t.Cleanup(func() { registry.SetYoloAutoApprove(s.ID, false) })
+	save := func(mode string) {
+		h.mustCall("update_session_state", map[string]any{"worktreeId": "wt-1", "worktreePath": "/tmp/wt", "sessionId": s.ID, "selectedExecutionMode": mode}, nil)
+	}
+	save("build")
+	save("yolo")
+	if !registry.IsYoloAutoApprove(s.ID) {
+		t.Fatal("a switch to yolo must auto-approve")
+	}
+	// A turn capped below the saved mode starts; the client then re-sends
+	// the unchanged mode with other UI state.
+	registry.SetYoloAutoApprove(s.ID, false)
+	save("yolo")
+	if registry.IsYoloAutoApprove(s.ID) {
+		t.Fatal("an unchanged mode raised auto-approve")
+	}
+	save("build")
+	save("yolo")
+	if !registry.IsYoloAutoApprove(s.ID) {
+		t.Fatal("a new switch to yolo must auto-approve")
 	}
 }

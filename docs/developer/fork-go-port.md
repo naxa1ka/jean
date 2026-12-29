@@ -259,3 +259,9 @@ Slice 37 checked them on 2026-12-18 without installing anything.
 - 2026-12-18 37: open risk: `mygo.json` `updates.github` is `coollabsio/jean`, so the in-app update and
   `install.ps1` install upstream Jean, which drops the fork keys on save. A human must decide: point updates at
   `naxa1ka/jean` (with its own signing key) or turn updates off in fork builds.
+- 2026-12-30 sync with upstream `69abaeb5` (35 commits after the v1.1.7 bump, not released). The canvas groups use
+  upstream's `getRowState`, so the Mr. Robot step also decides the row state in user groups. The prompt budget is
+  16 000 chars (upstream 14 500 + the plan queue section). Jean MCP has 58 tools (upstream 54 + 4), 29 rate-limited.
+- 2026-12-30 open risk: upstream now stops a session from running work through Jean MCP in a higher mode than its
+  own (`internal/mcpserver/permissions.go`). The fork's plan queue tools have no such check, and queued plans run in
+  `yolo`: a `plan` session can queue a plan and turn the queue on.

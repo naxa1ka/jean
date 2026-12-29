@@ -73,6 +73,7 @@ type InstallResult struct {
 
 // UpdateStatus is AgentBrowserUpdateStatus.
 type UpdateStatus struct {
+	ManagedInstall  bool    `json:"managedInstall"`
 	Installed       bool    `json:"installed"`
 	CurrentVersion  *string `json:"currentVersion"`
 	LatestVersion   *string `json:"latestVersion"`
@@ -300,6 +301,7 @@ func CheckUpdate(rt *core.Runtime) (UpdateStatus, error) {
 		return UpdateStatus{}, err
 	}
 	return UpdateStatus{
+		ManagedInstall:  resolved.Managed,
 		Installed:       true,
 		CurrentVersion:  core.OptionalString(resolved.Version),
 		LatestVersion:   &latest,
@@ -370,13 +372,17 @@ func importLegacyProfile(rt *core.Runtime) error {
 // Startup prunes old screenshots and installs or removes the agent-browser
 // MCP entries to match enabled. It blocks (npm and Chromium downloads); run it in a goroutine after the Jean
 // MCP config install, because both edit the same CLI config files.
-func Startup(rt *core.Runtime, enabled bool) {
+// writeConfigs false leaves those files alone.
+func Startup(rt *core.Runtime, enabled, writeConfigs bool) {
 	if pruned := pruneOldScreenshots(rt); pruned > 0 {
 		log.Printf("Removed %d old agent-browser screenshots", pruned)
 	}
 	// When the user turns Agent Browser off, remove the entries Jean wrote so
 	// CLIs do not start it.
 	if !enabled {
+		if !writeConfigs {
+			return
+		}
 		for _, r := range RemoveMCP() {
 			if r.Status == "error" {
 				log.Printf("Failed to remove agent-browser MCP for %s: %s", r.Backend, r.Message)
@@ -391,9 +397,11 @@ func Startup(rt *core.Runtime, enabled bool) {
 		}
 		log.Printf("Installed agent-browser integration")
 	}
-	for _, r := range InstallMCP(rt, nil) {
-		if r.Status == "error" {
-			log.Printf("Failed to activate agent-browser for %s: %s", r.Backend, r.Message)
+	if writeConfigs {
+		for _, r := range InstallMCP(rt, nil) {
+			if r.Status == "error" {
+				log.Printf("Failed to activate agent-browser for %s: %s", r.Backend, r.Message)
+			}
 		}
 	}
 	if err := importLegacyProfile(rt); err != nil {

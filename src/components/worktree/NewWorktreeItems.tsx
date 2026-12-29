@@ -70,10 +70,10 @@ export function SessionTabBar({
             type="button"
             key={tab.id}
             onClick={() => onTabChange(tab.id)}
-            tabIndex={-1}
+            data-session-tab
             aria-pressed={activeTab === tab.id}
             className={cn(
-              'flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-colors focus:outline-none',
+              'flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               activeTab === tab.id
                 ? 'bg-muted text-foreground'
                 : 'text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -86,9 +86,11 @@ export function SessionTabBar({
                 {count}
               </span>
             )}
-            <Kbd modHint>
-              {getModifierSymbol()}+{tab.key}
-            </Kbd>
+            {tab.key && (
+              <Kbd modHint>
+                {getModifierSymbol()}+{tab.key}
+              </Kbd>
+            )}
           </button>
         )
       })}
@@ -235,7 +237,7 @@ export function IssueItem({
       <RowAuthor login={issue.author?.login} githubAvatars={githubAvatars} />
       {showSource && <RowSource repo={issue.repo} />}
       <RowTitle title={issue.title} disabled={isCreating} />
-      {isNewIssue(issue.created_at) && (
+      {isNewIssue(issue.createdAt) && (
         <span className="shrink-0 rounded-full border border-success/20 bg-success/10 px-1.5 text-2xs font-medium leading-4 text-success">
           New
         </span>
@@ -256,7 +258,7 @@ export function IssueItem({
           onInvestigate={onInvestigate}
         />
       </RowActions>
-      <RowAge date={issue.created_at} />
+      <RowAge date={issue.createdAt} />
     </div>
   )
 }
@@ -361,37 +363,15 @@ export function PRItem({
           isCreating={busy}
           onPreview={onPreview}
           onInvestigate={onInvestigate}
+          stackLabel={`New worktree based on ${pr.headRefName}`}
+          isStacking={isStacking}
+          onStack={onStack}
         />
-        {onStack && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={e => {
-                  e.stopPropagation()
-                  onStack(e.metaKey || e.ctrlKey)
-                }}
-                disabled={busy}
-                aria-label={`New worktree based on ${pr.headRefName}`}
-                className={ROW_ACTION_BUTTON}
-              >
-                {isStacking ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
-                  <GitBranchPlus className="size-3.5" />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>
-              New worktree based on {pr.headRefName}
-            </TooltipContent>
-          </Tooltip>
-        )}
       </RowActions>
       <span className="hidden w-44 shrink-0 truncate text-right text-xs text-muted-foreground/70 lg:inline">
         {pr.headRefName}
       </span>
-      <RowAge date={pr.created_at} />
+      <RowAge date={pr.createdAt} />
     </div>
   )
 }
@@ -475,6 +455,9 @@ function ItemActions({
   isCreating,
   onPreview,
   onInvestigate,
+  stackLabel,
+  isStacking = false,
+  onStack,
 }: {
   label: string
   previewLabel: string
@@ -482,6 +465,9 @@ function ItemActions({
   isCreating: boolean
   onPreview: () => void
   onInvestigate?: (background: boolean) => void
+  stackLabel?: string
+  isStacking?: boolean
+  onStack?: (background: boolean) => void
 }) {
   const isMobile = useIsMobile()
 
@@ -506,7 +492,38 @@ function ItemActions({
     </Tooltip>
   )
 
-  if (!onInvestigate) return previewButton
+  const stackButton = onStack && (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation()
+            onStack(e.metaKey || e.ctrlKey)
+          }}
+          disabled={isCreating}
+          aria-label={stackLabel}
+          className={ROW_ACTION_BUTTON}
+        >
+          {isStacking ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : (
+            <GitBranchPlus className="size-3.5" />
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{stackLabel}</TooltipContent>
+    </Tooltip>
+  )
+
+  if (!onInvestigate) {
+    return (
+      <>
+        {previewButton}
+        {stackButton}
+      </>
+    )
+  }
 
   if (isMobile) {
     return (
@@ -534,6 +551,12 @@ function ItemActions({
             <Wand2 className="h-4 w-4 text-current" />
             Investigate in Background
           </DropdownMenuItem>
+          {onStack && (
+            <DropdownMenuItem onClick={() => onStack(false)}>
+              <GitBranchPlus className="h-4 w-4" />
+              <span className="min-w-0 break-words">{stackLabel}</span>
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     )
@@ -562,6 +585,7 @@ function ItemActions({
           {getModifierSymbol()}M)
         </TooltipContent>
       </Tooltip>
+      {stackButton}
     </>
   )
 }

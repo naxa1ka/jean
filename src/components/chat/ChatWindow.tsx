@@ -230,8 +230,8 @@ import {
 import {
   getCatalogModelReasoning,
   supportedReasoningLevel,
-  useModelCatalog,
 } from '@/services/model-catalog'
+import { useReasoningCatalog } from '@/services/opencode-variants'
 import { useAvailablePiModels } from '@/services/pi-cli'
 import { usePrStatus } from '@/services/pr-status'
 import type { PrDisplayStatus, CheckStatus } from '@/types/pr-status'
@@ -1098,7 +1098,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
 
   // CLI version for adaptive thinking feature detection
   const { data: cliStatus } = useClaudeCliStatus({ serverId: targetServerId })
-  const { data: modelCatalog } = useModelCatalog()
+  const modelCatalog = useReasoningCatalog({
+    enabled: selectedBackend === 'opencode',
+    serverId: targetServerId,
+  })
   // Custom providers map aliases to an upstream id (`opus` -> `claude-opus-5-5`);
   // its catalog entry decides effort vs thinking.
   const selectedModelReasoning = getCatalogModelReasoning(
@@ -1177,9 +1180,10 @@ const ChatWindowContent = memo(function ChatWindowContent({
   // ChatInput notifies on mount, session change, and empty/non-empty boundary changes
   const [hasInputValue, setHasInputValue] = useState(false)
   const [steerModifierActive, setSteerModifierActive] = useState(false)
-  // Per-session execution mode (defaults to preference or Full access for new sessions)
+  // Per-session execution mode (defaults to preference or Supervised for new sessions)
   // Uses deferredSessionId for display consistency with other content
-  const defaultExecutionMode = preferences?.default_execution_mode ?? 'yolo'
+  const defaultExecutionMode =
+    preferences?.default_execution_mode ?? 'supervised'
   const storedExecutionMode = useChatStore(state =>
     deferredSessionId
       ? (state.executionModes[deferredSessionId] ??
@@ -3422,6 +3426,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                   <AgentWidget
                                     key={`agents-${activeSessionId}`}
                                     className="sm:mb-2"
+                                    sessionId={activeSessionId}
                                     agents={activeAgents}
                                     onFileClick={setViewingFilePath}
                                     open={isAgentWidgetExpanded}

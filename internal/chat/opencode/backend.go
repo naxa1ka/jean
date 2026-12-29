@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
@@ -39,7 +41,7 @@ func (openCode) Run(ctx context.Context, rt *core.Runtime, req *backend.TurnRequ
 		ExistingSessionID: req.ResumeID,
 		Model:             req.Model,
 		ExecutionMode:     req.ExecutionMode,
-		ReasoningEffort:   effortForLevel(req.Effort),
+		ReasoningEffort:   deref((*string)(req.Effort)),
 		Prompt:            req.Message,
 		SystemPrompt:      req.SystemPrompt,
 	})
@@ -68,6 +70,7 @@ func executeTurn(ctx context.Context, rt *core.Runtime, req turnRequest) (respon
 	if ctx.Err() != nil {
 		return response{SessionID: req.ExistingSessionID, Cancelled: true}, nil
 	}
+	registry.SetYoloAutoApprove(req.SessionID, req.ExecutionMode == "yolo")
 	server, err := acquireServer(rt)
 	if err != nil {
 		return response{}, err
@@ -212,6 +215,7 @@ func (openCode) Resume(_ context.Context, rt *core.Runtime, req backend.ResumeRe
 // resumeTurn re-attaches to the turn, then saves its reply like a normal
 // turn and emits chat:done or chat:error.
 func resumeTurn(ctx context.Context, rt *core.Runtime, sessionID, worktreeID, runID string, turn model.OpenCodeTurnRef, executionMode, outputFile string) {
+	registry.SetYoloAutoApprove(sessionID, executionMode == "yolo")
 	workingDir := ""
 	if data, err := projects.LoadProjectsData(rt); err == nil {
 		if wt := data.FindWorktree(worktreeID); wt != nil {
@@ -251,7 +255,7 @@ func resumeTurn(ctx context.Context, rt *core.Runtime, sessionID, worktreeID, ru
 		log.Printf("Resume OpenCode turn failed for run %s: %v", runID, err)
 		// Keep what the turn produced, as a failed send does (#1021).
 		if resp.Content != "" || len(resp.ToolCalls) > 0 || len(resp.ContentBlocks) > 0 {
-			store.AppendSyntheticReply(outputFile, resp.Content, resp.ContentBlocks, resp.ToolCalls, "")
+			store.AppendSyntheticReply(outputFile, resp.Content, resp.ContentBlocks, resp.ToolCalls, "", true)
 		}
 		if err := writer.Crash(); err != nil {
 			log.Printf("Failed to mark OpenCode run as crashed: %v", err)
@@ -263,7 +267,7 @@ func resumeTurn(ctx context.Context, rt *core.Runtime, sessionID, worktreeID, ru
 	if resp.Cancelled {
 		_ = writer.Cancel(&assistantMessageID, nil)
 	} else {
-		store.AppendSyntheticReply(outputFile, resp.Content, resp.ContentBlocks, resp.ToolCalls, "")
+		store.AppendSyntheticReply(outputFile, resp.Content, resp.ContentBlocks, resp.ToolCalls, "", true)
 		if err := writer.Complete(assistantMessageID, nil, resp.Usage); err != nil {
 			log.Printf("Failed to mark resumed OpenCode run completed: %v", err)
 		}
@@ -313,6 +317,9 @@ type respondPermissionArgs struct {
 }
 
 func registerCommands() {
+	core.Command("list_opencode_model_variants", func(_ context.Context, rt *core.Runtime, _ struct{}) (map[string][]string, error) {
+		return listModelVariants(rt)
+	})
 	core.CommandRequired("answer_opencode_question", []string{"worktree_path", "tool_call_id", "answers"},
 		func(_ context.Context, rt *core.Runtime, a answerQuestionArgs) (any, error) {
 			return nil, answerQuestion(rt, a.WorktreePath, a.ToolCallID, a.Answers)
@@ -328,6 +335,27 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// listModelVariants maps each `provider/model` of a 2.x server to its variant
+// ids. It is empty on 1.x, which ignores unknown variants.
+func listModelVariants(rt *core.Runtime) (map[string][]string, error) {
+	if err := backend.CheckEnabled(rt, model.BackendOpencode); err != nil {
+		return nil, err
+	}
+	server, err := acquireServer(rt)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseServer(rt)
+	if server.API != opencodeserver.APIV2 {
+		return map[string][]string{}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return newV2Client(server, 30*time.Second).variantsByModel(home)
 }
 
 // answerQuestion answers a pending question of the question tool, which

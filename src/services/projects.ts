@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import type { PlaneWorkItemDetail } from '@/types/plane'
+import type { OrbitTaskDetail } from '@/types/orbit'
 import {
   useQuery,
   useQueries,
@@ -159,8 +160,10 @@ export const projectsQueryKeys = {
 export function invalidateProjectLists(
   queryClient: ReturnType<typeof useQueryClient>
 ) {
-  queryClient.invalidateQueries({ queryKey: projectsQueryKeys.list() })
-  queryClient.invalidateQueries({ queryKey: ['multi-server', 'projects'] })
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: projectsQueryKeys.list() }),
+    queryClient.invalidateQueries({ queryKey: ['multi-server', 'projects'] }),
+  ])
 }
 
 export interface RecentWorktreesData {
@@ -1015,6 +1018,7 @@ export function useCreateWorktree() {
       sentryContext,
       discussionContext,
       planeContext,
+      orbitContext,
       customName,
       origin,
       background: _background,
@@ -1093,6 +1097,8 @@ export function useCreateWorktree() {
       discussionContext?: DiscussionContext
       /** Plane work item (with comments) to attach to the new worktree */
       planeContext?: PlaneWorkItemDetail
+      /** Orbit task (with comments) to attach to the new worktree */
+      orbitContext?: OrbitTaskDetail
       /** Custom worktree name (used when retrying after path conflict) */
       customName?: string
       /** Origin/category for the worktree */
@@ -1127,6 +1133,7 @@ export function useCreateWorktree() {
         sentryContext,
         discussionContext,
         planeContext,
+        orbitContext,
         customName,
         origin,
         autoOpenInJean: !_background,
@@ -1225,6 +1232,7 @@ export function useCreateWorktreeFromExistingBranch() {
       prContext,
       securityContext,
       advisoryContext,
+      orbitContext,
       background: _background,
       autoOpenInJean,
     }: {
@@ -1277,6 +1285,8 @@ export function useCreateWorktreeFromExistingBranch() {
       }
       /** Advisory context to pass when creating a worktree from a repository advisory */
       advisoryContext?: AdvisoryContext
+      /** Orbit task to link to the worktree */
+      orbitContext?: OrbitTaskDetail
     }): Promise<Worktree> => {
       if (!isTauri()) {
         throw new Error('No backend connection')
@@ -1295,6 +1305,7 @@ export function useCreateWorktreeFromExistingBranch() {
           prContext,
           securityContext,
           advisoryContext,
+          orbitContext,
           autoOpenInJean: autoOpenInJean ?? !_background,
         }
       )
@@ -1415,13 +1426,9 @@ function handleWorktreeReady(
   // Project list carries worktree_count; keep sidebar counts in sync
   invalidateProjectLists(queryClient)
 
-  // Skip auto-navigation for MCP/background-created worktrees. Only consume the
-  // CMD+Click background counter for interactive worktree creations so unrelated
-  // MCP events cannot steal it.
-  const isBackground = autoOpenInJean
-    ? useUIStore.getState().consumePendingBackgroundCreation()
-    : true
-  const shouldAutoOpen = autoOpenInJean && !isBackground
+  // Skip auto-navigation for MCP/background-created worktrees: CMD+Click
+  // creations send autoOpenInJean=false to the backend.
+  const shouldAutoOpen = autoOpenInJean
 
   // Keep the project visible, but only select the new worktree for interactive
   // creations. MCP create_worktree defaults to autoOpenInJean=false.
@@ -3410,7 +3417,86 @@ export function useRequestAutoFixScan() {
   })
 }
 
-/** Clear Mr. Robot failed issues (so they are retried) and the last error. */
+/** Make Mr. Robot leave an issue alone, or allow it again. */
+export function useSetAutoFixIssueSkipped() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      projectId,
+      issueNumber,
+      skipped,
+    }: {
+      projectId: string
+      issueNumber: number
+      skipped: boolean
+    }) => {
+      const { serverId, resourceId } = resolveProjectServer(projectId)
+      await invokeForServer<null>(serverId, 'set_auto_fix_issue_skipped', {
+        projectId: resourceId,
+        issueNumber,
+        skipped,
+      })
+    },
+    onSuccess: (_data, { projectId, issueNumber, skipped }) => {
+      queryClient.invalidateQueries({ queryKey: projectsQueryKeys.list() })
+      queryClient.invalidateQueries({
+        queryKey: projectsQueryKeys.autoFixStatus(projectId),
+      })
+      queryClient.invalidateQueries({
+        queryKey: ['auto-fix-preview', projectId],
+      })
+      toast.success(
+        skipped
+          ? `Mr. Robot skips #${issueNumber}`
+          : `Mr. Robot can start #${issueNumber}`
+      )
+    },
+    onError: error => {
+      toast.error('Cannot change the issue', { description: String(error) })
+    },
+  })
+}
+
+/** Start one issue now. The label and author rules still apply. */
+export function useStartAutoFixIssue() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      projectId,
+      issueNumber,
+    }: {
+      projectId: string
+      issueNumber: number
+    }) => {
+      const { serverId, resourceId } = resolveProjectServer(projectId)
+      await invokeForServer<null>(serverId, 'start_auto_fix_issue', {
+        projectId: resourceId,
+        issueNumber,
+      })
+    },
+    onSuccess: (_data, { issueNumber }) => {
+      toast.success(`Mr. Robot starts #${issueNumber}`)
+    },
+    onError: (error, { issueNumber }) => {
+      toast.error(`Cannot start #${issueNumber}`, {
+        description: String(error),
+      })
+    },
+    onSettled: (_data, _error, { projectId }) => {
+      queryClient.invalidateQueries({
+        queryKey: projectsQueryKeys.autoFixStatus(projectId),
+      })
+      queryClient.invalidateQueries({
+        queryKey: ['auto-fix-preview', projectId],
+      })
+    },
+  })
+}
+
+/**
+ * Clear Mr. Robot failed issues (so they are retried) and the last error. It
+ * also ends a usage limit pause.
+ */
 export function useClearAutoFixFailures() {
   const queryClient = useQueryClient()
 
@@ -3425,8 +3511,8 @@ export function useClearAutoFixFailures() {
       queryClient.invalidateQueries({
         queryKey: projectsQueryKeys.autoFixStatus(projectId),
       })
-      toast.success('Failed issues cleared', {
-        description: 'Mr. Robot will retry them on the next scan.',
+      toast.success('Mr. Robot will try again', {
+        description: 'It continues on the next scan.',
       })
     },
     onError: error => {
@@ -3437,7 +3523,7 @@ export function useClearAutoFixFailures() {
             ? error.message
             : 'Unknown error occurred'
       logger.error('Failed to clear Mr. Robot failures', { error })
-      toast.error('Failed to clear failed issues', { description: message })
+      toast.error('Mr. Robot cannot try again', { description: message })
     },
   })
 }

@@ -262,6 +262,13 @@
       "worktreePath"
     ]
   },
+  "cancel_workflow_run": {
+    "args": [
+      "failedOnly",
+      "projectPath",
+      "runId"
+    ]
+  },
   "check_agent_browser_update": {
     "args": []
   },
@@ -592,6 +599,7 @@
     "args": [
       "customProfileName",
       "customPrompt",
+      "draft",
       "model",
       "reasoningEffort",
       "sessionId",
@@ -601,6 +609,7 @@
   "create_session": {
     "args": [
       "backend",
+      "background",
       "name",
       "nativeSessionId",
       "primarySurface",
@@ -621,6 +630,7 @@
       "fromLocalBase",
       "issueContext",
       "linearContext",
+      "orbitContext",
       "origin",
       "planeContext",
       "prContext",
@@ -636,6 +646,7 @@
       "branchName",
       "issueContext",
       "linearContext",
+      "orbitContext",
       "prContext",
       "projectId",
       "securityContext"
@@ -1283,6 +1294,19 @@
   "get_opencode_server_status": {
     "args": []
   },
+  "get_orbit_task": {
+    "args": [
+      "projectId",
+      "taskId"
+    ]
+  },
+  "get_orbit_task_context_contents": {
+    "args": [
+      "projectId",
+      "sessionId",
+      "worktreeId"
+    ]
+  },
   "get_package_scripts": {
     "args": [
       "worktreePath"
@@ -1464,6 +1488,7 @@
   },
   "get_session": {
     "args": [
+      "holdBackSubagentCalls",
       "limit",
       "previewToolOutputs",
       "sessionId",
@@ -1487,6 +1512,12 @@
     "args": [
       "includeMessageCounts",
       "worktreeId"
+    ]
+  },
+  "get_subagent_tool_calls": {
+    "args": [
+      "sessionId",
+      "toolCallId"
     ]
   },
   "get_terminal_listening_ports": {
@@ -1742,6 +1773,9 @@
       "worktreePath"
     ]
   },
+  "list_cli_updates": {
+    "args": []
+  },
   "list_codex_skills": {
     "args": [
       "worktreePath"
@@ -1973,6 +2007,13 @@
       "worktreeId"
     ]
   },
+  "list_loaded_orbit_task_contexts": {
+    "args": [
+      "projectId",
+      "sessionId",
+      "worktreeId"
+    ]
+  },
   "list_loaded_plane_work_item_contexts": {
     "args": [
       "projectId",
@@ -2019,11 +2060,31 @@
       "worktreePath"
     ]
   },
+  "list_opencode_model_variants": {
+    "args": []
+  },
   "list_opencode_models": {
     "args": []
   },
   "list_opencode_skills": {
     "args": []
+  },
+  "list_orbit_projects": {
+    "args": [
+      "projectId",
+      "workspaceId"
+    ]
+  },
+  "list_orbit_tasks": {
+    "args": [
+      "cursor",
+      "projectId"
+    ]
+  },
+  "list_orbit_workspaces": {
+    "args": [
+      "projectId"
+    ]
   },
   "list_pending_wakeups": {
     "args": []
@@ -2121,6 +2182,16 @@
     "local": true,
     "args": []
   },
+  "list_sub_session_worktrees": {
+    "args": [
+      "edit",
+      "message",
+      "messageId",
+      "sessionId",
+      "worktreeId",
+      "worktreePath"
+    ]
+  },
   "list_tracked_items": {
     "args": []
   },
@@ -2131,6 +2202,11 @@
   },
   "list_unread_sessions": {
     "args": []
+  },
+  "list_update_notices": {
+    "args": [
+      "since"
+    ]
   },
   "list_workflow_runs": {
     "args": [
@@ -2226,6 +2302,7 @@
   "load_older_session_messages": {
     "args": [
       "beforeRunIndex",
+      "holdBackSubagentCalls",
       "limit",
       "previewToolOutputs",
       "sessionId"
@@ -2782,6 +2859,13 @@
   "request_auto_fix_scan": {
     "args": null
   },
+  "rerun_workflow_run": {
+    "args": [
+      "failedOnly",
+      "projectPath",
+      "runId"
+    ]
+  },
   "resolve_claude_command": {
     "args": [
       "commandPath",
@@ -3079,6 +3163,12 @@
       "query"
     ]
   },
+  "search_orbit_tasks": {
+    "args": [
+      "projectId",
+      "query"
+    ]
+  },
   "search_plane_work_items": {
     "args": [
       "projectId",
@@ -3105,6 +3195,7 @@
       "chromeEnabled",
       "customProfileName",
       "defaultMcpConfig",
+      "delegated",
       "effortLevel",
       "executionMode",
       "includeRecap",
@@ -3146,6 +3237,13 @@
   },
   "set_app_focus_state": {
     "args": null
+  },
+  "set_auto_fix_issue_skipped": {
+    "args": [
+      "issueNumber",
+      "projectId",
+      "skipped"
+    ]
   },
   "set_diff_file_viewed": {
     "args": [
@@ -3340,6 +3438,12 @@
       "publicKey",
       "rootUser",
       "user"
+    ]
+  },
+  "start_auto_fix_issue": {
+    "args": [
+      "issueNumber",
+      "projectId"
     ]
   },
   "start_background_investigation": {
@@ -3660,6 +3764,12 @@
     "args": [
       "content",
       "path"
+    ]
+  },
+  "update_project_orbit_settings": {
+    "args": [
+      "projectId",
+      "settings"
     ]
   },
   "update_project_plane_settings": {

@@ -229,7 +229,7 @@ func TestRunFailsWhenCLIMissing(t *testing.T) {
 }
 
 func TestHostRunAcceptsSteerMidTurn(t *testing.T) {
-	f := newFixture(t, "steer", map[string]any{"claude_auto_steer_enabled": true})
+	f := newFixture(t, "steer", nil)
 	sid := "s-steer"
 	input, output := f.newRun(t, sid, "run-1", "hi")
 	claude := model.BackendClaude
@@ -384,7 +384,8 @@ func TestOneShotReturnsStructuredOutput(t *testing.T) {
 	none := ""
 	reply, err := claudeBackend{}.OneShot(context.Background(), f.rt, backend.OneShotRequest{
 		Prompt: "Write a PR", Model: "sonnet", JSONSchema: `{"type":"object"}`, WorkingDir: f.work,
-		Claude: backend.ClaudeOneShotOptions{Tools: &none},
+		ExecutionMode: "plan",
+		Claude:        backend.ClaudeOneShotOptions{Tools: &none},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +395,8 @@ func TestOneShotReturnsStructuredOutput(t *testing.T) {
 	}
 	rec := f.records(t)[0]
 	want := []string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--model", "sonnet", "--no-session-persistence", "--tools", "", "--max-turns", "3", "--json-schema", `{"type":"object"}`}
+		"--model", "sonnet", "--no-session-persistence", "--tools", "", "--max-turns", "3", "--json-schema", `{"type":"object"}`,
+		"--permission-mode", "plan"}
 	if !slices.Equal(rec.Args, want) {
 		t.Fatalf("args %q", rec.Args)
 	}
