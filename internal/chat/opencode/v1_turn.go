@@ -103,7 +103,7 @@ func runTurnV1(ctx context.Context, rt *core.Runtime, server opencodeserver.Serv
 		"model": map[string]any{"providerID": provider, "modelID": modelID},
 		"parts": prepareParts(req.Prompt),
 	}
-	if v := variantForEffort(req.ReasoningEffort); v != "" {
+	if v := v1Variant(req.ReasoningEffort); v != "" {
 		payload["variant"] = v
 	}
 	if system, ok := trimmedNonEmpty(req.SystemPrompt); ok {
@@ -281,7 +281,7 @@ func v1ParseMessageParts(ctx context.Context, em emitter, req turnRequest, worki
 			toolCalls = append(toolCalls, model.ToolCall{ID: toolCallID, Name: toolName, Input: value})
 			blocks = append(blocks, model.ToolUseBlock(toolCallID))
 			if shouldEmit {
-				em.toolUse(toolCallID, toolName, value)
+				em.toolUse(toolCallID, toolName, value, "")
 			}
 			if output, ok := v1ToolStateOutput(state); ok {
 				for i := range toolCalls {

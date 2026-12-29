@@ -11,7 +11,12 @@ import { isPanelTerminal, useTerminalStore } from '@/store/terminal-store'
 import { useBrowserStore } from '@/store/browser-store'
 import { projectsQueryKeys } from '@/services/projects'
 import { magicQueryKeys } from '@/services/magic'
-import { chatQueryKeys, restoreReturnedQueuedMessage } from '@/services/chat'
+import { orbitQueryKeys } from '@/services/orbit'
+import {
+  chatQueryKeys,
+  restoreReturnedQueuedMessage,
+  subSessionWorktreesKey,
+} from '@/services/chat'
 import { MCP_SERVERS_KEY } from '@/services/mcp'
 import { claudeCliQueryKeys } from '@/services/claude-cli'
 import { TRACKED_ITEMS_QUERY_KEY } from '@/services/multi-server-sessions'
@@ -311,6 +316,11 @@ export function applyCacheInvalidationKeys(
         })
         queryClient.invalidateQueries({ queryKey: ['all-sessions'] })
         break
+      case 'sub-sessions':
+        queryClient.invalidateQueries({
+          queryKey: subSessionWorktreesKey,
+        })
+        break
       case 'mcp-servers':
         // claude.ai connectors / plugin servers found by `claude mcp list`.
         queryClient.invalidateQueries({ queryKey: [MCP_SERVERS_KEY] })
@@ -336,6 +346,8 @@ export function applyCacheInvalidationKeys(
         // A mark that becomes tracked (or not) changes the tracked list.
         queryClient.invalidateQueries({ queryKey: TRACKED_ITEMS_QUERY_KEY })
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
+        // Global Orbit URL/token changes from another client.
+        queryClient.invalidateQueries({ queryKey: orbitQueryKeys.all })
         break
       case 'magic':
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })

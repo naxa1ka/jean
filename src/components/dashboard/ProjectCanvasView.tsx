@@ -106,6 +106,8 @@ import {
   projectsQueryKeys,
   CANVAS_GC_TIME,
   type PackageScript,
+  useAutoFixStatus,
+  useSetAutoFixIssueSkipped,
 } from '@/services/projects'
 import { chatQueryKeys, cancelChatMessage } from '@/services/chat'
 import { CanvasLoadingView } from './CanvasLoadingView'
@@ -175,6 +177,7 @@ import { usePreferences } from '@/services/preferences'
 import { hasLinearAccess } from '@/services/linear'
 import { hasSentryAccess } from '@/services/sentry'
 import { hasPlaneAccess } from '@/services/plane'
+import { hasOrbitAccess } from '@/services/orbit'
 import { DEFAULT_KEYBINDINGS, formatShortcutDisplay } from '@/types/keybindings'
 import { ThreadDetailsButton } from '@/components/chat/toolbar/ThreadDetailsButton'
 import { SettingsTargetProvider } from '@/lib/settings-target'
@@ -198,9 +201,10 @@ import {
   type CanvasPredefinedFilterTab,
   type CanvasPredefinedFilterTabItem,
 } from './canvas-worktree-filters'
-import { MrRobotPanel, MrRobotProgress } from './MrRobotPanel'
 import { PlanQueueProgress } from '@/components/plan-queue/PlanQueueProgress'
 import { usePlanQueueSummariesFor } from '@/services/plan-queue'
+import { MrRobotQueue, MrRobotStatusBar } from './MrRobotPanel'
+import { getRobotWorktreeState } from './mr-robot-state'
 import { CanvasWorktreeRow, getSessionMetrics } from './CanvasWorktreeRow'
 import { ListGroupHeader } from '@/components/worktree/compact-list'
 import { CanvasServerGroupHeader } from './CanvasServerGroupHeader'
@@ -574,6 +578,7 @@ export function ProjectCanvasView({
   const linearConfigured = hasLinearAccess(project, preferences)
   const sentryConfigured = hasSentryAccess(project, preferences)
   const planeConfigured = hasPlaneAccess(project, preferences)
+  const orbitConfigured = hasOrbitAccess(project, preferences)
   const worktreeSortMode = useProjectsStore(
     state =>
       state.projectCanvasSettings[projectId]?.worktreeSortMode ?? 'created'
@@ -768,6 +773,7 @@ export function ProjectCanvasView({
       linear: getCanvasFilterTabCount(visibleWorktrees, 'linear'),
       sentry: getCanvasFilterTabCount(visibleWorktrees, 'sentry'),
       plane: getCanvasFilterTabCount(visibleWorktrees, 'plane'),
+      orbit: getCanvasFilterTabCount(visibleWorktrees, 'orbit'),
       auto_fix: getCanvasFilterTabCount(visibleWorktrees, 'auto_fix'),
     }
   }, [visibleWorktrees])
@@ -788,8 +794,15 @@ export function ProjectCanvasView({
     if (!linearConfigured && filterTabCounts.linear === 0) hidden.add('linear')
     if (!sentryConfigured && filterTabCounts.sentry === 0) hidden.add('sentry')
     if (!planeConfigured && filterTabCounts.plane === 0) hidden.add('plane')
+    if (!orbitConfigured && filterTabCounts.orbit === 0) hidden.add('orbit')
     return hidden
-  }, [linearConfigured, sentryConfigured, planeConfigured, filterTabCounts])
+  }, [
+    linearConfigured,
+    sentryConfigured,
+    planeConfigured,
+    orbitConfigured,
+    filterTabCounts,
+  ])
 
   const canvasFilterTabs = useMemo<CanvasFilterTabItem[]>(
     () => [
@@ -1164,6 +1177,56 @@ export function ProjectCanvasView({
       savedServerGroupOrder,
     ]
   )
+  // Summary counts are independent of canvas search and the selected tab.
+  const robotRows = useMemo(
+    () =>
+      visibleWorktrees
+        .filter(worktree => worktree.origin === 'auto_fix')
+        .map(worktree => ({
+          worktree,
+          cards: (sessionsByWorktreeId.get(worktree.id)?.sessions ?? []).map(
+            session => sessionCardDataCache(session, storeState)
+          ),
+        })),
+    [visibleWorktrees, sessionsByWorktreeId, sessionCardDataCache, storeState]
+  )
+
+  const { data: robotStatus } = useAutoFixStatus(
+    projectId,
+    activeFilterTab === 'auto_fix' &&
+      Boolean(project?.auto_fix_settings) &&
+      !project?.offline
+  )
+  const heldPlans = robotStatus?.heldPlans
+  const robotStateById = useMemo(
+    () =>
+      new Map(
+        robotRows.map(({ worktree, cards }) => [
+          worktree.id,
+          getRobotWorktreeState(
+            worktree,
+            cards,
+            project?.auto_fix_settings,
+            heldPlans
+          ),
+        ])
+      ),
+    [robotRows, project?.auto_fix_settings, heldPlans]
+  )
+  // The Mr. Robot step decides the group, so a row under review by Mr. Robot is
+  // not "Idle" while no session runs.
+  const getRowState = useCallback(
+    (section: WorktreeSection): CanvasRowState => {
+      const robot = robotStateById.get(section.worktree.id)
+      if (!robot) return getSectionRowState(section)
+      return robot.needsAttention
+        ? 'waiting'
+        : robot.active
+          ? 'running'
+          : 'idle'
+    },
+    [robotStateById]
+  )
   // User worktree groups replace the state headers only on a one-project
   // canvas (see docs/developer/fork-go-port.md, slice 26).
   const groupsSupported = useWorktreeGroupsSupported(project.serverId)
@@ -1189,7 +1252,7 @@ export function ProjectCanvasView({
             collapsedKeys: collapsedWorktreeGroupKeys,
             hasSearchQuery,
             activeFilterTab,
-            getRowState: getSectionRowState,
+            getRowState,
           })
         : null,
     [
@@ -1200,6 +1263,7 @@ export function ProjectCanvasView({
       collapsedWorktreeGroupKeys,
       hasSearchQuery,
       activeFilterTab,
+      getRowState,
     ]
   )
   const worktreeSections = useMemo(
@@ -1208,15 +1272,16 @@ export function ProjectCanvasView({
         ? groupedCanvas.visibleRows
         : groupByServer
           ? sortByServerGroup(
-              sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
+              sortByCanvasRowState(orderedWorktreeSections, getRowState),
               sectionServerId,
               serverGroupIds
             )
-          : sortByCanvasRowState(orderedWorktreeSections, getSectionRowState),
+          : sortByCanvasRowState(orderedWorktreeSections, getRowState),
     [
       groupedCanvas,
       groupByServer,
       orderedWorktreeSections,
+      getRowState,
       sectionServerId,
       serverGroupIds,
     ]
@@ -1298,18 +1363,11 @@ export function ProjectCanvasView({
     [projectId, serverGroupIds]
   )
 
-  // Summary counts are independent of canvas search and the selected tab.
-  const robotRows = useMemo(
-    () =>
-      visibleWorktrees
-        .filter(worktree => worktree.origin === 'auto_fix')
-        .map(worktree => ({
-          worktree,
-          cards: (sessionsByWorktreeId.get(worktree.id)?.sessions ?? []).map(
-            session => sessionCardDataCache(session, storeState)
-          ),
-        })),
-    [visibleWorktrees, sessionsByWorktreeId, sessionCardDataCache, storeState]
+  const { mutate: setIssueSkipped } = useSetAutoFixIssueSkipped()
+  const toggleIssueSkipped = useCallback(
+    (issueNumber: number, skipped: boolean) =>
+      setIssueSkipped({ projectId, issueNumber, skipped }),
+    [setIssueSkipped, projectId]
   )
 
   // Manual order is per project: no reordering while rows of several
@@ -1339,10 +1397,10 @@ export function ProjectCanvasView({
       new Map(
         canvasKeyedSections.map(section => [
           section.worktree.id,
-          getSectionRowState(section),
+          getRowState(section),
         ])
       ),
-    [canvasKeyedSections]
+    [canvasKeyedSections, getRowState]
   )
 
   // State groups are per server when rows are grouped by server, and per
@@ -2538,6 +2596,20 @@ export function ProjectCanvasView({
       sectionRowClickRef.current(rowIndex)
     },
     [sectionRowClickRef]
+  )
+
+  // Opens the session that waits for the user, not the last used one.
+  const handleRobotRowClick = useCallback(
+    (worktree: Worktree, rowIndex: number) => {
+      const state = robotStateById.get(worktree.id)
+      if (state?.needsAttention && state.card) {
+        useChatStore
+          .getState()
+          .setActiveSession(worktree.id, state.card.session.id)
+      }
+      sectionRowClickRef.current(rowIndex)
+    },
+    [robotStateById, sectionRowClickRef]
   )
 
   const moveSelectedWorktreeByKeyboard = useCallback(
@@ -3769,21 +3841,24 @@ export function ProjectCanvasView({
         </div>
 
         {activeFilterTab === 'auto_fix' && (
-          <MrRobotPanel key={project.id} project={project} rows={robotRows} />
+          <MrRobotStatusBar
+            key={project.id}
+            project={project}
+            rows={robotRows}
+          />
         )}
 
         {/* Canvas View */}
         <div
-          className={`flex-1 pb-16 ${canvasRowCount === 0 && !searchQuery ? '' : 'px-2 pt-2 md:px-4'}`}
+          className={`flex-1 pb-16 ${canvasRowCount === 0 && !searchQuery && activeFilterTab !== 'auto_fix' ? '' : 'px-2 pt-2 md:px-4'}`}
         >
           {canvasRowCount === 0 ? (
-            searchQuery ? (
+            activeFilterTab === 'auto_fix' ? null : searchQuery ? (
               <div className="flex h-full items-center justify-center text-muted-foreground">
                 No {activeFilterLabel.toLowerCase()} worktrees or sessions match
                 your search
               </div>
-            ) : activeFilterTab === 'auto_fix' ? null : activeFilterTab ===
-                'all' && !hasAnyVisibleWorktrees ? (
+            ) : activeFilterTab === 'all' && !hasAnyVisibleWorktrees ? (
               <EmptyDashboardTabs
                 projectId={projectId}
                 projectPath={project?.path ?? null}
@@ -3815,6 +3890,16 @@ export function ProjectCanvasView({
                 ) => {
                   const currentIndex = cardIndex++
                   const planQueue = planQueueSummaries[section.worktree.id]
+                  const robotState =
+                    activeFilterTab === 'auto_fix'
+                      ? robotStateById.get(section.worktree.id)
+                      : undefined
+                  const issueSkipped = Boolean(
+                    section.worktree.issue_number &&
+                    project.auto_fix_skipped_issues?.includes(
+                      section.worktree.issue_number
+                    )
+                  )
                   const isReorderDisabled =
                     canvasDragDisabled ||
                     !canManuallyReorderWorktree(section.worktree)
@@ -3902,7 +3987,30 @@ export function ProjectCanvasView({
                             planQueue={planQueue}
                             isSelected={selectedIndex === currentIndex}
                             rowIndex={currentIndex}
-                            onRowClick={handleSectionRowClick}
+                            onRowClick={
+                              robotState
+                                ? handleRobotRowClick
+                                : handleSectionRowClick
+                            }
+                            statusText={
+                              robotState &&
+                              [
+                                // The group header already says "Idle".
+                                robotState.label !== 'Idle' && robotState.label,
+                                issueSkipped && 'Skipped',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            }
+                            statusState={
+                              robotState &&
+                              (canvasRowStateById.get(section.worktree.id) ??
+                                'idle')
+                            }
+                            issueSkipped={issueSkipped}
+                            onToggleIssueSkipped={
+                              robotState ? toggleIssueSkipped : undefined
+                            }
                             onSelect={handleSelectedIndexChange}
                             onDiffClick={setCanvasDiffRequest}
                             onSetLabels={
@@ -3920,25 +4028,6 @@ export function ProjectCanvasView({
                             onResolveConflicts={handleCanvasResolveConflicts}
                             disableTextSelection={disableWorktreeTextSelection}
                           />
-                          {activeFilterTab === 'auto_fix' && (
-                            <MrRobotProgress
-                              row={
-                                robotRows.find(
-                                  row => row.worktree.id === section.worktree.id
-                                ) ?? section
-                              }
-                              onOpen={(worktree, card) => {
-                                if (card)
-                                  useChatStore
-                                    .getState()
-                                    .setActiveSession(
-                                      worktree.id,
-                                      card.session.id
-                                    )
-                                openWorktreeModal(worktree.id, worktree.path)
-                              }}
-                            />
-                          )}
                           {planQueue && planQueue.total > 0 && (
                             <PlanQueueProgress
                               worktree={section.worktree}
@@ -4055,6 +4144,13 @@ export function ProjectCanvasView({
                 })
               })()}
             </div>
+          )}
+          {activeFilterTab === 'auto_fix' && (
+            <MrRobotQueue
+              key={project.id}
+              project={project}
+              searchQuery={searchQuery}
+            />
           )}
         </div>
       </div>

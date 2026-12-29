@@ -140,11 +140,11 @@ func TestMissingKeysTakeTheirDocumentedDefaults(t *testing.T) {
 		"show_full_file_path":                func(p AppPreferences) bool { return !p.ShowFullFilePath },
 		"spellcheck_enabled":                 func(p AppPreferences) bool { return p.SpellcheckEnabled },
 		"font_weight":                        func(p AppPreferences) bool { return p.FontWeight == "normal" },
-		"codex_auto_steer_enabled":           func(p AppPreferences) bool { return !p.CodexAutoSteerEnabled },
-		"opencode_auto_steer_enabled":        func(p AppPreferences) bool { return !p.OpencodeAutoSteerEnabled },
-		"pi_auto_steer_enabled":              func(p AppPreferences) bool { return !p.PiAutoSteerEnabled },
-		"claude_auto_steer_enabled":          func(p AppPreferences) bool { return !p.ClaudeAutoSteerEnabled },
-		"grok_auto_steer_enabled":            func(p AppPreferences) bool { return !p.GrokAutoSteerEnabled },
+		"codex_auto_steer_enabled":           func(p AppPreferences) bool { return p.CodexAutoSteerEnabled },
+		"opencode_auto_steer_enabled":        func(p AppPreferences) bool { return p.OpencodeAutoSteerEnabled },
+		"pi_auto_steer_enabled":              func(p AppPreferences) bool { return p.PiAutoSteerEnabled },
+		"claude_auto_steer_enabled":          func(p AppPreferences) bool { return p.ClaudeAutoSteerEnabled },
+		"grok_auto_steer_enabled":            func(p AppPreferences) bool { return p.GrokAutoSteerEnabled },
 		"finished_session_animation_enabled": func(p AppPreferences) bool { return p.FinishedSessionAnimationEnabled },
 		"jean_mcp_enabled":                   func(p AppPreferences) bool { return p.JeanMCPEnabled },
 		"agent_browser_enabled":              func(p AppPreferences) bool { return p.AgentBrowserEnabled },
@@ -161,10 +161,22 @@ func TestMissingKeysTakeTheirDocumentedDefaults(t *testing.T) {
 	}
 }
 
+func TestOpinionatedAutoUpdateKeepsSavedSelection(t *testing.T) {
+	var p AppPreferences
+	mustDecode(t, []byte(`{"opinionated_auto_update":["rtk"]}`), &p)
+	if len(p.OpinionatedAutoUpdate) != 1 || p.OpinionatedAutoUpdate[0] != "rtk" {
+		t.Fatalf("saved selection changed: %v", p.OpinionatedAutoUpdate)
+	}
+	mustDecode(t, []byte(`{"opinionated_auto_update":[]}`), &p)
+	if len(p.OpinionatedAutoUpdate) != 0 {
+		t.Fatal("auto-update was enabled after the user disabled all plugins")
+	}
+}
+
 func TestSavedFalseIsKeptForDefaultTrueFields(t *testing.T) {
 	var p AppPreferences
-	mustDecode(t, []byte(`{"finished_session_animation_enabled": false, "agent_browser_enabled": false, "jean_mcp_enabled": false}`), &p)
-	if p.FinishedSessionAnimationEnabled || p.AgentBrowserEnabled || p.JeanMCPEnabled {
+	mustDecode(t, []byte(`{"codex_auto_steer_enabled": false, "finished_session_animation_enabled": false, "agent_browser_enabled": false, "jean_mcp_enabled": false}`), &p)
+	if p.CodexAutoSteerEnabled || p.FinishedSessionAnimationEnabled || p.AgentBrowserEnabled || p.JeanMCPEnabled {
 		t.Fatal("explicit false was replaced by the default")
 	}
 }
@@ -580,6 +592,7 @@ func TestServerPreferencesExcludeClientFieldsAndRedactSecrets(t *testing.T) {
 	p.FavoriteModels = []string{"codex:gpt-5.6-sol"}
 	p.LinearAPIKey = ptr("secret")
 	p.PlaneAPIKey = ptr("plane-secret")
+	p.OrbitAPIToken = ptr("orb_secret")
 	p.BrowserDefaultHost = ptr("dev.example.com")
 	mustDispatch(t, rt, "save_preferences", map[string]any{"preferences": p})
 
@@ -590,12 +603,12 @@ func TestServerPreferencesExcludeClientFieldsAndRedactSecrets(t *testing.T) {
 	}
 	mustDecode(t, mustDispatch(t, rt, "get_server_preferences", nil), &env)
 	v := env.Preferences
-	for _, absent := range []string{"theme", "keybindings", "linear_api_key", "plane_api_key", "http_server_token"} {
+	for _, absent := range []string{"theme", "keybindings", "linear_api_key", "plane_api_key", "orbit_api_token", "http_server_token"} {
 		if _, ok := v[absent]; ok {
 			t.Errorf("%s leaked into server preferences", absent)
 		}
 	}
-	if v["linear_api_key_configured"] != true || v["plane_api_key_configured"] != true ||
+	if v["linear_api_key_configured"] != true || v["plane_api_key_configured"] != true || v["orbit_api_token_configured"] != true ||
 		v["http_server_token_configured"] != true || v["sentry_auth_token_configured"] != false {
 		t.Errorf("configured flags wrong: %v", v)
 	}
@@ -781,4 +794,21 @@ func TestCloseConfirmModifierIsClientOnly(t *testing.T) {
 	wantError(t, rt, "update_server_preferences", map[string]any{
 		"patch": map[string]any{"close_confirm_bypass_modifier": "alt"}, "expectedRevision": env.Revision,
 	}, "'close_confirm_bypass_modifier' is a client-only preference")
+}
+
+func TestEditorDetectedOnceAndSavedChoiceWins(t *testing.T) {
+	rt := newRuntime(t)
+	RegisterEditorDetector(func() string { return "vscode" })
+	t.Cleanup(func() { RegisterEditorDetector(nil) })
+	if p := loadPrefs(t, rt); p.Editor != "vscode" {
+		t.Fatal(p.Editor)
+	}
+	RegisterEditorDetector(func() string { return "cursor" })
+	if p := loadPrefs(t, rt); p.Editor != "vscode" {
+		t.Fatal(p.Editor)
+	}
+	writePrefsFile(t, rt, map[string]any{"editor": "zed", "chrome_enabled": true, "default_execution_mode": "yolo"})
+	if p := loadPrefs(t, rt); p.Editor != "zed" || !p.ChromeEnabled || p.DefaultExecutionMode != "yolo" {
+		t.Fatal("saved settings changed")
+	}
 }

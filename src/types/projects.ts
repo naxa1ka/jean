@@ -1,6 +1,7 @@
 import type { LabelData, Session } from '@/types/chat'
 import type { AdvisoryContext, SecurityAlertContext } from '@/types/github'
 import type { MagicCodeReviewConfig, MagicCommand } from '@/types/preferences'
+import type { OrbitTaskDetail, OrbitTaskLink } from '@/types/orbit'
 
 /** Per-project plan queue settings (fork `plan_queue_settings`). */
 export interface ProjectPlanQueueSettings {
@@ -80,23 +81,47 @@ export interface ProjectAutoFixSettings {
   interval_minutes: number
   issue_limit: number
   max_parallel_worktrees: number
+  /** Finished results that can wait for the user before new work stops. */
+  max_unreviewed_worktrees?: number
+  /** Automatic starts per day. 0 or undefined = no limit. */
+  max_issues_per_day?: number
   included_labels?: string[]
   excluded_labels?: string[]
+  /** Issues with these labels start first, in this order. */
+  priority_labels?: string[]
   planning_backend: string
   planning_model?: string | null
   /** Claude custom CLI profile name for planning (null/undefined = Anthropic). */
   planning_provider?: string | null
+  /** Reasoning effort (null/undefined = default). */
+  planning_effort?: string | null
   auto_yolo_enabled?: boolean
+  /** Review an automatic build, then open a draft pull request. */
+  auto_pr_enabled?: boolean
   yolo_backend: string
   yolo_model?: string | null
   /** Claude custom CLI profile name for yolo (null/undefined = Anthropic). */
   yolo_provider?: string | null
+  /** Reasoning effort (null/undefined = medium). */
+  yolo_effort?: string | null
   active_hours_enabled?: boolean
   active_hours_start?: number
   active_hours_end?: number
 }
 
-/** A GitHub issue Mr. Robot failed to start (in-memory backend state). */
+export interface AutoFixRun {
+  stage: 'building' | 'reviewing' | 'fixing' | 'opening_pr' | 'done' | 'stopped'
+  /** Why the run stopped. */
+  message?: string
+}
+
+/** A plan that waits for the user because of the agent's verdict. */
+export interface AutoFixHeldPlan {
+  issueNumber: number
+  verdict: 'needs-info' | 'too-large'
+}
+
+/** A GitHub issue Mr. Robot failed to start. */
 export interface AutoFixFailedIssue {
   issueNumber: number
   attempts: number
@@ -115,10 +140,17 @@ export interface AutoFixStatus {
   nextScanAt: number | null
   /** GitHub rate limit backoff */
   rateLimitedUntil: number | null
+  /** Set while a backend usage limit pauses the project. Older servers omit it. */
+  quotaPausedUntil?: number | null
+  quotaBackend?: string
   lastError: { message: string; at: number } | null
   failedIssues: AutoFixFailedIssue[]
   startingIssues: number[]
+  /** Absent when empty, and from older servers. */
+  heldPlans?: AutoFixHeldPlan[]
   pendingYoloSessions: number
+  /** Issues started today. Older servers omit it. */
+  startedToday?: number
   scanning?: boolean
   /** Active hours use the owning server's clock, not the browser clock. */
   activeNow?: boolean
@@ -134,9 +166,13 @@ export interface AutoFixActivity {
 
 export interface AutoFixIssuePreview {
   issueNumber: number
+  /** Older servers omit it. */
+  title?: string
   labels: string[]
   reason: string
   selected: boolean
+  /** `start_auto_fix_issue` accepts the issue. Older servers omit it. */
+  canStart?: boolean
 }
 
 /**
@@ -223,6 +259,8 @@ export interface Project {
   linear_team_id?: string | null
   /** Plane settings for this project; empty values fall back to global settings */
   plane?: PlaneProjectSettings | null
+  /** Orbit settings for this project; empty values fall back to global settings */
+  orbit?: OrbitProjectSettings | null
   /** Sentry auth token override for this project */
   sentry_auth_token?: string | null
   /** Sentry organization slug */
@@ -241,6 +279,8 @@ export interface Project {
   plan_queue_settings?: ProjectPlanQueueSettings | null
   /** Per-project pool of ready worktrees */
   worktree_pool_settings?: ProjectWorktreePoolSettings | null
+  /** Issues Mr. Robot leaves alone. Change with `set_auto_fix_issue_skipped`. */
+  auto_fix_skipped_issues?: number[]
   /** Number of active worktrees, included in the lightweight project list response */
   worktree_count?: number
   /** Whether an active base-branch session exists */
@@ -371,6 +411,8 @@ export interface Worktree {
   sentry_issue_short_id?: string
   /** Plane work item identifier (e.g. "PROJ-123", if created from a Plane work item) */
   plane_work_item_identifier?: string
+  /** Orbit task this worktree was created from */
+  orbit_task?: OrbitTaskLink | null
   /** Dependabot security alert number (if created from a security alert) */
   security_alert_number?: number
   /** Dependabot security alert URL on GitHub */
@@ -419,6 +461,8 @@ export interface Worktree {
   origin?: WorktreeOrigin
   /** ID of the project worktree group this worktree is in */
   group_id?: string | null
+  /** Mr. Robot's way from an automatic build to a draft pull request */
+  auto_fix_run?: AutoFixRun
   /** Unix timestamp when the worktree was deleted (undefined = live) */
   archived_at?: number
   /** Unix timestamp when worktree was last opened/viewed by the user */
@@ -611,6 +655,8 @@ export interface WorktreeBranchExistsEvent {
   security_context?: SecurityAlertContext
   /** Advisory context to use when creating a new worktree with the suggested name */
   advisory_context?: AdvisoryContext
+  /** Orbit task to use when creating a new worktree with the suggested name */
+  orbit_context?: OrbitTaskDetail | null
   /** Origin of the worktree request */
   origin?: WorktreeOrigin | null
 }
@@ -864,4 +910,16 @@ export interface PlaneProjectSettings {
   base_url?: string | null
   /** Plane project UUID to filter work items; empty = all projects */
   project_id?: string | null
+}
+
+/** Per-project Orbit settings (snake_case, persisted) */
+export interface OrbitProjectSettings {
+  /** Empty = global orbit_api_token */
+  api_token?: string | null
+  /** Instance URL; empty = global orbit_base_url, then https://app.orbit.so */
+  base_url?: string | null
+  /** Empty = the token's workspace */
+  workspace_id?: string | null
+  /** Orbit project UUIDs to list tasks from; empty = all projects the token can use */
+  project_ids?: string[] | null
 }

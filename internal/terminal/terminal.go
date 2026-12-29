@@ -100,6 +100,19 @@ func unregister(id string) *session {
 
 func hasTerminal(id string) bool { return lookup(id) != nil }
 
+// HasActiveWorktreeTerminal protects open shells and terminal sessions
+// when a merged pull request triggers background cleanup.
+func HasActiveWorktreeTerminal(path string) bool {
+	registry.Lock()
+	defer registry.Unlock()
+	for _, s := range registry.m {
+		if normalizePath(s.worktreePath) == normalizePath(path) {
+			return true
+		}
+	}
+	return false
+}
+
 // activeTerminalIDs lists live terminals, sorted.
 func activeTerminalIDs() []string {
 	registry.Lock()
@@ -158,10 +171,10 @@ func startTerminal(rt *core.Runtime, a startTerminalArgs) error {
 	if a.Command != nil && a.SessionID != nil {
 		// args stays nil unless the caller passed args or Jean
 		// prepended some.
-		command, sessionID := *a.Command, *a.SessionID
+		command := *a.Command
 		args, signalPath = injectLifecycleHook(rt, a.TerminalID, command, a.CommandArgs)
 		if isCodexCommand(command) {
-			key, value, ok := jeanmcp.CodexSessionConfigOverride(sessionID)
+			key, value, ok := jeanmcp.CodexTerminalConfigOverride()
 			args = codexJeanMCPSessionArgs(key, value, ok, args)
 		}
 		reportsPromptSubmit = isClaudeCommand(command)

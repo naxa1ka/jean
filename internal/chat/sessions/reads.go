@@ -355,7 +355,16 @@ func GetSession(rt *core.Runtime, worktreeID, worktreePath, sessionID string, li
 	if len(session.QueuedMessages) > 0 && session.ArchivedAt == nil {
 		backend.QueueService().DrainQueue(rt, worktreeID, worktreePath, sessionID)
 	}
+	repairHistory(rt, sessionID, session.Backend)
 	return session, nil
+}
+
+// repairHistory lets the backend of a loaded session repair runs that an
+// older Jean saved incomplete. It does not delay the load.
+func repairHistory(rt *core.Runtime, sessionID string, b model.Backend) {
+	if repairer, err := backend.Capability[backend.HistoryRepairer](b); err == nil {
+		go repairer.RepairHistory(rt, sessionID)
+	}
 }
 
 // fillContextUsage reads the context size of a session whose latest usage has
@@ -404,6 +413,22 @@ func GetToolCallOutput(rt *core.Runtime, sessionID, toolCallID string) (string, 
 	return output, nil
 }
 
+// GetSubagentToolCalls returns the calls that a Task/Agent call of a session
+// made, with output previews.
+func GetSubagentToolCalls(rt *core.Runtime, sessionID, toolCallID string) ([]model.ToolCall, error) {
+	if !validSessionID(sessionID) {
+		return nil, fmt.Errorf("Session not found: %s", sessionID)
+	}
+	calls, found, err := store.FindSubagentCalls(rt, sessionID, toolCallID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("Tool call not found: %s", toolCallID)
+	}
+	return model.PreviewToolOutputs(calls), nil
+}
+
 // LoadOlderSessionMessages loads up to limit runs strictly before
 // beforeRunIndex, for scroll-up paging. Pass the returned
 // LoadedRunStartIndex to page further.
@@ -421,6 +446,7 @@ func LoadOlderSessionMessages(rt *core.Runtime, sessionID string, beforeRunIndex
 				loaded.Messages[i].PlanApproved = true
 			}
 		}
+		repairHistory(rt, sessionID, metadata.Backend)
 	}
 	return loaded, nil
 }

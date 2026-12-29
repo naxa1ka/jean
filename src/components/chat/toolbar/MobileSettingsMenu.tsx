@@ -75,6 +75,8 @@ import type {
 import type { LoadedLinearIssueContext } from '@/types/linear'
 import type { LoadedPlaneWorkItemContext } from '@/types/plane'
 import { PlaneIcon } from '@/components/icons/PlaneIcon'
+import type { LoadedOrbitTaskContext } from '@/types/orbit'
+import { OrbitIcon } from '@/components/icons/OrbitIcon'
 import type { SentryIssueContext } from '@/types/sentry'
 import { LinearIcon } from '@/components/icons/LinearIcon'
 import { openExternal, preOpenWindow } from '@/lib/platform'
@@ -90,6 +92,7 @@ import {
   KIMI_EFFORT_LEVEL_OPTIONS,
   ANTIGRAVITY_EFFORT_LEVEL_OPTIONS,
   MUSE_EFFORT_LEVEL_OPTIONS,
+  OPENCODE_EFFORT_LEVEL_OPTIONS,
   PI_EFFORT_LEVEL_OPTIONS,
   THINKING_LEVEL_OPTIONS,
   withAdaptiveEffortOption,
@@ -203,6 +206,7 @@ interface MobileSettingsMenuProps {
   loadedAdvisoryContexts: LoadedAdvisoryContext[]
   loadedLinearContexts: LoadedLinearIssueContext[]
   loadedPlaneContexts?: LoadedPlaneWorkItemContext[]
+  loadedOrbitContexts?: LoadedOrbitTaskContext[]
   loadedSentryContexts: SentryIssueContext[]
   attachedSavedContexts: AttachedSavedContext[]
 
@@ -213,6 +217,7 @@ interface MobileSettingsMenuProps {
   handleViewAdvisory: (ctx: LoadedAdvisoryContext) => void
   handleViewLinear: (ctx: LoadedLinearIssueContext) => void
   handleViewPlane?: (ctx: LoadedPlaneWorkItemContext) => void
+  handleViewOrbit?: (ctx: LoadedOrbitTaskContext) => void
   handleViewSentry: (ctx: SentryIssueContext) => void
   handleViewSavedContext: (ctx: AttachedSavedContext) => void
 
@@ -274,6 +279,7 @@ export function MobileSettingsMenu({
   loadedAdvisoryContexts,
   loadedLinearContexts,
   loadedPlaneContexts = [],
+  loadedOrbitContexts = [],
   loadedSentryContexts,
   attachedSavedContexts,
   handleViewIssue,
@@ -283,6 +289,7 @@ export function MobileSettingsMenu({
   handleViewAdvisory,
   handleViewLinear,
   handleViewPlane,
+  handleViewOrbit,
   handleViewSentry,
   handleViewSavedContext,
   availableMcpServers,
@@ -304,6 +311,7 @@ export function MobileSettingsMenu({
 }: MobileSettingsMenuProps) {
   const openProjectOnGitHub = useOpenProjectOnGitHub()
   const isPi = selectedBackend === 'pi'
+  const isOpencode = selectedBackend === 'opencode'
   const isGrok = selectedBackend === 'grok'
   const isKimi = selectedBackend === 'kimi'
   const isAntigravity = selectedBackend === 'antigravity'
@@ -334,6 +342,7 @@ export function MobileSettingsMenu({
       (useAdaptiveThinking ||
         isCodex ||
         isPi ||
+        isOpencode ||
         isGrok ||
         isKimi ||
         isAntigravity ||
@@ -366,7 +375,9 @@ export function MobileSettingsMenu({
                   : isCopilot
                     ? COPILOT_EFFORT_LEVEL_OPTIONS
                     : withAdaptiveEffortOption(
-                        EFFORT_LEVEL_OPTIONS,
+                        isOpencode
+                          ? OPENCODE_EFFORT_LEVEL_OPTIONS
+                          : EFFORT_LEVEL_OPTIONS,
                         selectedModel
                       )
   const thinkingLevelOptions =
@@ -766,6 +777,16 @@ export function MobileSettingsMenu({
         icon: <PlaneIcon className="h-4 w-4 shrink-0 text-info" />,
         label: `${ctx.identifier} ${ctx.title}`,
         onView: () => handleViewPlane?.(ctx),
+        externalUrl: ctx.url,
+      })),
+    },
+    {
+      title: 'Orbit Tasks',
+      items: loadedOrbitContexts.map(ctx => ({
+        key: ctx.taskId,
+        icon: <OrbitIcon className="h-4 w-4 shrink-0 text-info" />,
+        label: `${ctx.identifier} ${ctx.title}`,
+        onView: () => handleViewOrbit?.(ctx),
         externalUrl: ctx.url,
       })),
     },

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/coollabsio/jean/internal/chat/model"
+	"github.com/coollabsio/jean/internal/chat/registry"
 	"github.com/coollabsio/jean/internal/chat/store"
 )
 
@@ -206,6 +207,37 @@ func TestRunTurnV2PermissionsAskTheUserUnlessYolo(t *testing.T) {
 	}
 }
 
+func TestBuildTurnOfAYoloSessionAsksUntilTheUserSwitchesToYolo(t *testing.T) {
+	asked := ev("permission.asked", map[string]any{"id": "per_1", "action": "shell"})
+	for _, switched := range []bool{false, true} {
+		rt, events := newTestRuntime(t)
+		req := v2Req(rt)
+		yolo := "yolo"
+		if err := store.SaveMetadata(rt, &model.SessionMetadata{ID: req.SessionID, WorktreeID: req.WorktreeID, SelectedExecutionMode: &yolo}); err != nil {
+			t.Fatal(err)
+		}
+		// Left over from an earlier yolo turn.
+		registry.SetYoloAutoApprove(req.SessionID, true)
+		t.Cleanup(func() { registry.SetYoloAutoApprove(req.SessionID, false) })
+		req.ExecutionMode = "build"
+		fake := newFakeV2(t)
+		useServer(t, fake.opencodeServer())
+		run := scriptTurn("session.execution.succeeded", asked)
+		fake.onPrompt = func(f *fakeV2, session, id string, body map[string]any) {
+			if switched {
+				registry.SetYoloAutoApprove(req.SessionID, true)
+			}
+			run(f, session, id, body)
+		}
+		if _, err := executeTurn(context.Background(), rt, req); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(events.named("chat:opencode_permission_request")); got == 0 != switched {
+			t.Errorf("switched=%v: %d permission requests", switched, got)
+		}
+	}
+}
+
 func TestRunTurnV2RecordsTheTurnForRecovery(t *testing.T) {
 	rt, _ := newTestRuntime(t)
 	backendName := model.BackendOpencode
@@ -342,13 +374,16 @@ func TestOneShotV2AsksForJSONAndDeletesTheSession(t *testing.T) {
 	fake.onPrompt = scriptTurn("session.execution.succeeded",
 		ev("permission.asked", map[string]any{"id": "per_1", "action": "shell"}),
 		ev("session.text.delta", map[string]any{"assistantMessageID": "a", "ordinal": 0, "delta": `{"title":"x"}`}))
-	text, err := oneShotV2(context.Background(), fake.opencodeServer(), "Name it", "opencode/big-pickle", `{"type":"object"}`, "/repo", "xhigh")
+	text, err := oneShotV2(context.Background(), fake.opencodeServer(), "Name it", "opencode/big-pickle", `{"type":"object"}`, "/repo", "max")
 	if err != nil || text != `{"title":"x"}` {
 		t.Fatalf("text %q err %v", text, err)
 	}
 	create := fake.got("POST /api/session")[0]
 	if create["agent"] != "plan" || create["model"].(map[string]any)["variant"] != "max" {
 		t.Fatalf("create %v", create)
+	}
+	if rules, _ := create["permissions"].([]any); len(rules) == 0 || jsonOf(t, rules[0]) != `{"action":"*","effect":"deny","resource":"*"}` {
+		t.Fatalf("one-shot permissions %v", create["permissions"])
 	}
 	if prompt := fake.got("POST /api/session/ses_1/prompt")[0]["text"].(string); !strings.Contains(prompt, "Return only the JSON object") {
 		t.Fatalf("prompt %q", prompt)

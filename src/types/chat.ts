@@ -180,6 +180,10 @@ export interface ToolCall {
   status?: 'armed' | 'running' | 'done' | 'timeout' | 'error'
   /** Token/tool/time totals of a Claude Task/Agent subagent run */
   subagent_usage?: SubagentUsage
+  /** Set on a Task/Agent call when the history load held back calls of its
+   *  subagent: the number of calls it made. `get_subagent_tool_calls` loads
+   *  them. */
+  sub_tool_count?: number
 }
 
 /** Claude subagent totals (from task_progress events and the final result) */
@@ -500,6 +504,8 @@ export interface WakeupFiredEvent {
   worktree_path: string
   prompt: string
   tool_call_id: string
+  /** Set when the turn must not use the session's own mode */
+  execution_mode?: ExecutionMode
 }
 
 /** Emitted by Rust when a ScheduleWakeup is newly scheduled (UI countdown). */
@@ -1504,6 +1510,8 @@ export interface SubAgent {
   report?: string
   /** Tool calls shown in the expanded detail view */
   toolCalls?: ToolCall[]
+  /** `sub_tool_count` of the Task/Agent tool call */
+  subToolCount?: number
   /** All turn tool calls, to resolve nested Claude Task/Agent sub-tools */
   allToolCalls?: ToolCall[]
 }
@@ -1829,14 +1837,17 @@ export interface QueuedMessage {
   pendingSkills: PendingSkill[]
   /** Snapshot of pending text files at time of queue */
   pendingTextFiles: PendingTextFile[]
-  /** Model to use for this message (snapshot at queue time) */
-  model: string
+  /**
+   * Model to use for this message (snapshot at queue time). When unset, the
+   * backend uses the session's saved model; same for mode and thinking level.
+   */
+  model?: string
   /** Provider profile name to use (snapshot at queue time, null = default) */
   provider: string | null
   /** Execution mode setting (snapshot at queue time) */
-  executionMode: ExecutionMode
+  executionMode?: ExecutionMode
   /** Thinking level setting (snapshot at queue time) */
-  thinkingLevel: ThinkingLevel
+  thinkingLevel?: ThinkingLevel
   /** Effort level for Opus 4.6 adaptive thinking (snapshot at queue time) */
   effortLevel?: EffortLevel
   /** MCP config JSON to pass to CLI (snapshot at queue time) */

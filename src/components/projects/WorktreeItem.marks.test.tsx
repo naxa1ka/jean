@@ -29,6 +29,7 @@ vi.mock('@/services/chat', () => ({
   useRenameSession: () => ({ mutate: vi.fn() }),
   useCloseSession: () => ({ mutate: vi.fn() }),
   useCloseSessions: () => vi.fn(),
+  prefetchWorktreeDefaultSession: vi.fn(),
 }))
 vi.mock('@/services/projects', () => ({
   projectsQueryKeys: { worktrees: (id: string) => ['worktrees', id] },
