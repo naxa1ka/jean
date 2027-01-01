@@ -14,6 +14,7 @@ import {
   useWorktree,
 } from '@/services/projects'
 import { useUIStore } from '@/store/ui-store'
+import { isScratchProject } from '@/types/projects'
 
 /** Package scripts picker for the open_scripts_menu shortcut. */
 export function ScriptsModal() {
@@ -24,7 +25,8 @@ export function ScriptsModal() {
   const project = worktree
     ? projects.find(p => p.id === worktree.project_id)
     : undefined
-  const worktreePath = worktree && !project?.server ? worktree.path : null
+  const worktreePath =
+    worktree && !(project && isScratchProject(project)) ? worktree.path : null
   const { data: scripts = [], isLoading } = usePackageScripts(
     worktreePath,
     worktreeId ? { worktreeId } : null

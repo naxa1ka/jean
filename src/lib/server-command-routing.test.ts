@@ -557,6 +557,29 @@ describe('server command routing', () => {
     }
   })
 
+  it('scopes the orchestrator link of a worktree only when it is set', () => {
+    const decorate = (worktree: object) =>
+      decorateServerResult('r1', 'list_worktrees', [
+        { id: 'w1', project_id: 'p1', ...worktree },
+      ])[0] as Record<string, unknown>
+
+    expect(decorate({ orchestrator_id: 'o1' })).toMatchObject({
+      project_id: 'r1:p1',
+      orchestrator_id: 'r1:o1',
+    })
+    expect(decorate({})).not.toHaveProperty('orchestrator_id')
+  })
+
+  it('decorates a new orchestrator like a project', () => {
+    expect(
+      decorateServerResult('r1', 'create_orchestrator', {
+        id: 'o1',
+        name: 'Release',
+        orchestrator: true,
+      })
+    ).toMatchObject({ id: 'r1:o1', serverId: 'r1', resourceId: 'o1' })
+  })
+
   it('decorates the worktree and session of a forked session', () => {
     expect(
       decorateServerResult('r1', 'fork_session_to_worktree', {

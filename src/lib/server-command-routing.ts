@@ -458,6 +458,9 @@ function decorateWorktree(serverId: ServerId, value: unknown): unknown {
     ...worktree,
     id: scopedId(serverId, worktree.id),
     project_id: scopedId(serverId, worktree.project_id),
+    ...(worktree.orchestrator_id
+      ? { orchestrator_id: scopedId(serverId, worktree.orchestrator_id) }
+      : {}),
     serverId,
     resourceId: worktree.id,
   }
@@ -649,6 +652,7 @@ export function decorateServerResult<T>(
       'init_project',
       'create_folder',
       'save_server_project',
+      'create_orchestrator',
       'setup_server_user',
       'rename_folder',
       'move_item',

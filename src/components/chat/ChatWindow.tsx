@@ -68,7 +68,7 @@ import {
   projectsQueryKeys,
 } from '@/services/projects'
 import { useProjectsStore } from '@/store/projects-store'
-import type { Worktree } from '@/types/projects'
+import { isScratchProject, type Worktree } from '@/types/projects'
 import type {
   AttachedSavedContext,
   LoadedAdvisoryContext,
@@ -817,6 +817,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const { data: projects } = useProjects()
   const projectId = worktree?.project_id
   const project = projectId ? projects?.find(p => p.id === projectId) : null
+  const isScratch = !!project && isScratchProject(project)
 
   // Git status for pull indicator
   const { data: gitStatus } = useGitStatus(activeWorktreeId ?? null)
@@ -2771,7 +2772,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
               worktreePath={activeWorktreePath}
               sessionId={activeSessionId}
               terminalId={sessionTerminalId}
-              showMagicButton={!isModal && !zenMode && !project?.server}
+              showMagicButton={!isModal && !zenMode && !isScratch}
             />
           </Suspense>
         ) : isTerminalAwaitingReconnect ? (
@@ -3740,7 +3741,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                           EMPTY_SAVED_CONTEXTS
                                         }
                                         onOpenMagicModal={
-                                          project?.server
+                                          isScratch
                                             ? undefined
                                             : handleOpenMagicModal
                                         }

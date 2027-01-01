@@ -55,7 +55,9 @@ func lcGetRecentWorktreesCmd(_ context.Context, rt *core.Runtime, a lcRecentArgs
 	}
 	projectNames := map[string]string{}
 	for _, p := range data.Projects {
-		if !p.IsFolder && (a.ProjectIDs == nil || slices.Contains(*a.ProjectIDs, p.ID)) {
+		// Orchestrators have their own sidebar section. Skip them here, because
+		// total and the page size count only the rows that are left.
+		if !p.IsFolder && !p.Orchestrator && (a.ProjectIDs == nil || slices.Contains(*a.ProjectIDs, p.ID)) {
 			projectNames[p.ID] = p.Name
 		}
 	}

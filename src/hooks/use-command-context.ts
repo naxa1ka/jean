@@ -23,12 +23,16 @@ import type {
   Backend,
   Session,
 } from '@/types/chat'
-import type { Project } from '@/types/projects'
+import { isOrchestratorProject, type Project } from '@/types/projects'
 import { useQueryClient } from '@tanstack/react-query'
 import { getMagicPreferences } from '@/services/magic'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import { chatQueryKeys } from '@/services/chat'
-import { projectsQueryKeys, useOpenProjectOnGitHub } from '@/services/projects'
+import {
+  projectsQueryKeys,
+  useOpenProjectOnGitHub,
+  useProjects,
+} from '@/services/projects'
 import { triggerImmediateGitPoll, performGitPull } from '@/services/git-status'
 import { startJeanReviewSession } from '@/lib/jean-review'
 
@@ -45,6 +49,7 @@ export function useCommandContext(
   const themeContext = useContext(ThemeProviderContext)
   const { installedBackends } = useInstalledBackends()
   const openProjectOnGitHub = useOpenProjectOnGitHub()
+  const { data: projects } = useProjects()
 
   // Preferences
   const openPreferences = useCallback(() => {
@@ -512,6 +517,14 @@ export function useCommandContext(
     return !!selectedProjectId
   }, [])
 
+  const hasSelectedGitProject = useCallback(() => {
+    const { selectedProjectId } = useProjectsStore.getState()
+    if (!selectedProjectId) return false
+    return !projects?.some(
+      p => p.id === selectedProjectId && isOrchestratorProject(p)
+    )
+  }, [projects])
+
   const hasInstalledBackend = useCallback(
     () => installedBackends.length > 0,
     [installedBackends]
@@ -950,6 +963,7 @@ export function useCommandContext(
       hasCurrentSessionRunning,
       hasActiveWorktree,
       hasSelectedProject,
+      hasSelectedGitProject,
       hasInstalledBackend,
       hasMultipleSessions,
       hasMultipleWorktrees,
@@ -1006,6 +1020,7 @@ export function useCommandContext(
       hasActiveSession,
       hasActiveWorktree,
       hasSelectedProject,
+      hasSelectedGitProject,
       hasInstalledBackend,
       hasMultipleSessions,
       hasMultipleWorktrees,

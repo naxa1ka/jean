@@ -127,6 +127,7 @@ import { useUIStore } from '@/store/ui-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import {
   isBaseSession,
+  isScratchProject,
   type Project,
   type Worktree,
   type WorktreeGroup,
@@ -2400,14 +2401,15 @@ export function ProjectCanvasView({
     openWorktreeModal,
   ])
 
-  // A server has no worktree list: always show its base session chat.
-  const isServer = !!project.server
+  // A machine or an orchestrator has no worktree list: always show its base
+  // session chat.
+  const isScratch = isScratchProject(project)
   // react-doctor-disable-next-line react-doctor/no-effect-chain -- reacts to server project data loading and the modal closing; no local event handler owns this
   useEffect(() => {
-    if (!isServer || selectedWorktreeModal) return
+    if (!isScratch || selectedWorktreeModal) return
     const base = readyWorktrees.find(isBaseSession)
     if (base) openWorktreeModal(base.id, base.path)
-  }, [isServer, selectedWorktreeModal, readyWorktrees, openWorktreeModal])
+  }, [isScratch, selectedWorktreeModal, readyWorktrees, openWorktreeModal])
 
   // Auto-select session when dashboard opens. Reopens the last opened session
   // of this project in the modal; otherwise only selects a card visually.

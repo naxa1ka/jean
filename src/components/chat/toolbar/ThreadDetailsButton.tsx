@@ -62,7 +62,11 @@ import { DEFAULT_KEYBINDINGS, formatShortcutDisplay } from '@/types/keybindings'
 import type { LoadedLinearIssueContext } from '@/types/linear'
 import type { LoadedPlaneWorkItemContext } from '@/types/plane'
 import type { LoadedOrbitTaskContext } from '@/types/orbit'
-import { isBaseSession } from '@/types/projects'
+import {
+  isBaseSession,
+  isOrchestratorProject,
+  isScratchProject,
+} from '@/types/projects'
 import type { SentryIssueContext } from '@/types/sentry'
 
 export interface ThreadContextItem {
@@ -238,7 +242,10 @@ export function ThreadDetailsButton({
     ? projects.find(p => p.id === worktree.project_id)
     : undefined
   const worktreePath = worktree?.path ?? null
-  const showScripts = !isMobile && !project?.server && !!worktreePath
+  const showScripts =
+    !isMobile && !(project && isScratchProject(project)) && !!worktreePath
+  // Its branch name is a placeholder: show no git details at all.
+  const isOrchestrator = !!project && isOrchestratorProject(project)
 
   useEffect(() => {
     const handler = () => setOpen(prev => !prev)
@@ -326,7 +333,7 @@ export function ThreadDetailsButton({
         onCloseAutoFocus={isMobile ? e => e.preventDefault() : undefined}
         className="w-80 max-h-[min(80vh,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto"
       >
-        {worktree && (
+        {worktree && !isOrchestrator && (
           <>
             <div
               className={cn(
@@ -429,7 +436,7 @@ export function ThreadDetailsButton({
               worktreeId={worktreeId}
               worktreePath={worktreePath}
               serverId={worktree?.serverId}
-              branch={worktree?.branch}
+              branch={isOrchestrator ? null : worktree?.branch}
               server={project?.server}
             />
             {showScripts && (

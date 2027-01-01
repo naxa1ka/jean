@@ -145,6 +145,13 @@ vi.mock('@/services/projects', () => ({
         server: { host: 'dev.example.com', user: 'deploy' },
       },
       {
+        id: 'orc-1',
+        name: 'Release lead',
+        path: '',
+        is_folder: false,
+        orchestrator: true,
+      },
+      {
         id: 'server-legacy',
         name: 'old-copy',
         path: '',
@@ -340,6 +347,19 @@ describe('CommandPalette projects', () => {
     fireEvent.click(serverRow as Element)
 
     expect(openServerProject).toHaveBeenCalledWith('server-1', {})
+    expect(selectProject).not.toHaveBeenCalled()
+  })
+
+  it('lists orchestrators in their own group and opens their chat', () => {
+    render(<CommandPalette />)
+
+    const row = screen.getByText('Release lead').closest('[cmdk-item]')
+    const group = row?.closest('[cmdk-group]')
+    expect(group).toHaveTextContent(/^OrchestratorsRelease lead$/)
+
+    fireEvent.click(row as Element)
+
+    expect(openServerProject).toHaveBeenCalledWith('orc-1', {})
     expect(selectProject).not.toHaveBeenCalled()
   })
 

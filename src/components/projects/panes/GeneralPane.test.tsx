@@ -63,6 +63,22 @@ describe('GeneralPane project avatar', () => {
     HTMLElement.prototype.scrollIntoView = vi.fn()
   })
 
+  it('shows an orchestrator only the settings that need no git repo', () => {
+    mocks.projects = [{ ...project('avatars/a.png'), orchestrator: true }]
+    render(<GeneralPane projectId="project-1" projectPath="/projects/jean" />)
+
+    expect(screen.getByLabelText('Name')).toHaveValue('Jean')
+    expect(screen.getByLabelText('System Prompt')).toBeInTheDocument()
+    for (const label of [
+      'Avatar',
+      'Default Branch',
+      'Worktrees Location',
+      'Keep ready worktrees',
+    ]) {
+      expect(screen.queryByText(label)).toBeNull()
+    }
+  })
+
   it('marks installed Devin as beta in the default backend list', async () => {
     mocks.installedBackends = ['claude', 'devin']
     const user = userEvent.setup()

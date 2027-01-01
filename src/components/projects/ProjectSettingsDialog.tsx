@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/sidebar'
 import { useProjectsStore } from '@/store/projects-store'
 import { useProjects } from '@/services/projects'
+import { isOrchestratorProject } from '@/types/projects'
 import { GeneralPane } from './panes/GeneralPane'
 import { McpServersPane } from './panes/McpServersPane'
 import { JeanJsonPane } from './panes/JeanJsonPane'
@@ -55,6 +56,13 @@ const navigationItems = [
   { id: 'magic-prompts' as const, name: 'Magic Prompts', icon: Wand2 },
   { id: 'mcp-servers' as const, name: 'MCP Servers', icon: Plug },
   { id: 'jean-json' as const, name: 'Jean.json', icon: FileJson },
+]
+
+/** An orchestrator has no git repo, so only these panes apply. */
+const ORCHESTRATOR_PANES: ProjectSettingsPane[] = [
+  'general',
+  'magic-prompts',
+  'mcp-servers',
 ]
 
 const getPaneTitle = (pane: ProjectSettingsPane): string => {
@@ -113,6 +121,10 @@ function ProjectSettingsDialogContent({
 
   const { data: projects = [] } = useProjects()
   const project = projects.find(p => p.id === projectId)
+  const isOrchestrator = !!project && isOrchestratorProject(project)
+  const visibleItems = isOrchestrator
+    ? navigationItems.filter(item => ORCHESTRATOR_PANES.includes(item.id))
+    : navigationItems
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -128,7 +140,7 @@ function ProjectSettingsDialogContent({
     <SettingsPage
       open
       onOpenChange={handleOpenChange}
-      title={`Project Settings — ${project?.name ?? 'Project'}`}
+      title={`${isOrchestrator ? 'Orchestrator' : 'Project'} Settings — ${project?.name ?? 'Project'}`}
     >
       <SidebarProvider className="!min-h-0 !h-full items-stretch overflow-hidden">
         <Sidebar
@@ -146,7 +158,7 @@ function ProjectSettingsDialogContent({
             <SidebarGroup>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {navigationItems.map(item => (
+                  {visibleItems.map(item => (
                     <SidebarMenuItem key={item.id}>
                       <SidebarMenuButton
                         asChild
@@ -187,7 +199,7 @@ function ProjectSettingsDialogContent({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {navigationItems.map(item => (
+                  {visibleItems.map(item => (
                     <SelectItem key={item.id} value={item.id}>
                       {item.name}
                     </SelectItem>

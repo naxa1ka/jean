@@ -25,6 +25,7 @@ func lcRecentFixture(t *testing.T) (*harness, map[string]string) {
 			{ID: "p1", Name: "Alpha", Path: dir(), DefaultBranch: "main"},
 			{ID: "p2", Name: "Beta", Path: dir(), DefaultBranch: "main"},
 			{ID: "f", Name: "Folder", IsFolder: true},
+			{ID: "orc", Name: "Lead", Path: dir(), DefaultBranch: "orchestrator", Orchestrator: true},
 		},
 		Worktrees: []projects.Worktree{
 			{ID: "w1", ProjectID: "p1", Name: "w1", Path: dir(), Branch: "w1", CreatedAt: 10,
@@ -36,6 +37,7 @@ func lcRecentFixture(t *testing.T) (*harness, map[string]string) {
 				CachedBranchDiffAdded: core.Ptr(uint32(7)), CachedBranchDiffRemoved: core.Ptr(uint32(8))},
 			{ID: "wfix", ProjectID: "p1", Name: "fix", Path: dir(), Branch: "fix", CreatedAt: 30, Origin: &autoFix},
 			{ID: "warch", ProjectID: "p1", Name: "arch", Path: dir(), Branch: "arch", CreatedAt: 30, ArchivedAt: &archived},
+			{ID: "worc", ProjectID: "orc", Name: "orchestrator", Path: dir(), Branch: "orchestrator", CreatedAt: 30, SessionType: projects.SessionBase},
 			{ID: "wbad", ProjectID: "p2", Name: "bad", Path: dir(), Branch: "bad", CreatedAt: 30},
 		},
 	})
@@ -47,6 +49,7 @@ func lcRecentFixture(t *testing.T) (*harness, map[string]string) {
 		"s5":     lcAddSession(t, h.rt, "w2", "s5", 100, nil),
 		"s6":     lcAddSession(t, h.rt, "w2", "s6", 300, nil),
 		"fix":    lcAddSession(t, h.rt, "wfix", "fix", 1000, nil),
+		"orc":    lcAddSession(t, h.rt, "worc", "orc", 2000, nil),
 		"arch":   lcAddSession(t, h.rt, "warch", "arch", 1000, nil),
 	}
 	writeFile(t, lcIndexPath(t, h.rt, "wbad"), "{not json")
@@ -126,6 +129,10 @@ func TestLCGetRecentWorktreesOrderingAndPaging(t *testing.T) {
 	want(get(`{"limit":1,"activeSince":200}`), "s6")
 	// Included sessions outside the page are appended once.
 	want(get(`{"limit":1,"includeSessionIds":["`+ids["s1"]+`","`+ids["s6"]+`","`+ids["fix"]+`"]}`), "s6", "s1")
+	// Orchestrators never match, not even by id.
+	if page := get(`{"projectIds":["orc"]}`); len(page.Items) != 0 || page.Total != 0 {
+		t.Fatalf("orchestrator rows: %+v", page)
+	}
 	// Folders never match; project filters narrow the rows.
 	p1 := get(`{"projectIds":["p1","f"]}`)
 	want(p1, "s0", "s1")

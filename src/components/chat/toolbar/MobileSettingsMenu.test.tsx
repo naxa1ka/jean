@@ -56,6 +56,7 @@ vi.mock('@/services/projects', async importOriginal => {
     useProjects: () => ({
       data: [
         { id: 'project-1', path: '/repo', name: 'app', default_branch: 'main' },
+        { id: 'orc-1', path: '/orc', name: 'Lead', orchestrator: true },
       ],
     }),
     usePorts: usePortsMock as unknown as typeof actual.usePorts,
@@ -187,6 +188,33 @@ describe('MobileSettingsMenu', () => {
     expect(
       terminalItem?.querySelector('[data-testid="terminal-active-badge"]')
     ).not.toBeNull()
+  })
+
+  it('offers terminal and GitHub for a project, not for an orchestrator', async () => {
+    const user = userEvent.setup()
+    const { unmount } = render(
+      <MobileSettingsMenu {...baseProps} worktreeId="worktree-1" />
+    )
+    await user.click(screen.getByRole('button', { name: /settings/i }))
+    expect(screen.getByText('Terminal')).toBeInTheDocument()
+    expect(screen.getByText('GitHub')).toBeInTheDocument()
+    unmount()
+
+    useWorktreeMock.mockReturnValue({
+      data: {
+        id: 'worktree-2',
+        path: '/orc',
+        branch: 'orchestrator',
+        project_id: 'orc-1',
+        base_branch: 'orchestrator',
+        serverId: undefined,
+      },
+    })
+    render(<MobileSettingsMenu {...baseProps} worktreeId="worktree-2" />)
+    await user.click(screen.getByRole('button', { name: /settings/i }))
+    expect(screen.getByText('MCP')).toBeInTheDocument()
+    expect(screen.queryByText('Terminal')).toBeNull()
+    expect(screen.queryByText('GitHub')).toBeNull()
   })
 
   it('aligns the mobile Effort label with the other setting labels', async () => {

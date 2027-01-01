@@ -37,6 +37,7 @@ import { useProjectsStore } from '@/store/projects-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import { useBrowserStore } from '@/store/browser-store'
 import { useProjects, useWorktree } from '@/services/projects'
+import { isScratchProject } from '@/types/projects'
 import { providerLabels, useProjectGitProvider } from '@/services/git-provider'
 import {
   githubItemKey,
@@ -119,7 +120,7 @@ export function RightPanel() {
   const project = worktree
     ? projects.find(p => p.id === worktree.project_id)
     : undefined
-  const isServer = !!project?.server
+  const isScratch = !!project && isScratchProject(project)
   const openedItem = useGitHubItemPanelStore(state =>
     worktreeId ? state.items[worktreeId] : undefined
   )
@@ -142,8 +143,8 @@ export function RightPanel() {
 
   const canShowWorktreeTab = !!worktreeId && !!worktreePath
   const available = TABS.filter(t => {
-    if (t.id === 'browser') return canShowBrowserPane(isServer)
-    if (t.id === 'terminal') return !isServer
+    if (t.id === 'browser') return canShowBrowserPane(isScratch)
+    if (t.id === 'terminal') return !isScratch
     return true
   })
   // GitHub tabs are pinned first and cannot be closed

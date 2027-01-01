@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { Plus } from '@/components/icons/reicon'
 import { WelcomeProjectGrid } from './WelcomeProjectGrid'
-import { isFolder } from '@/types/projects'
+import { isFolder, isOrchestratorProject } from '@/types/projects'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import { scheduleIdleWork } from '@/lib/idle'
 import { lazyWithPreload, preloadWhenIdle } from '@/lib/lazy-preload'
@@ -118,7 +118,9 @@ export const MainWindowContent = memo(function MainWindowContent({
     []
   )
 
-  const realProjects = projects.filter(p => !isFolder(p))
+  // Orchestrators have their own sidebar section and do not count as projects.
+  const listedProjects = projects.filter(p => !isOrchestratorProject(p))
+  const realProjects = listedProjects.filter(p => !isFolder(p))
 
   const showWelcome = !activeWorktreePath && !selectedProjectId && !children
   const shouldCheckBackends = backendCheckReady && showWelcome
@@ -143,7 +145,7 @@ export const MainWindowContent = memo(function MainWindowContent({
     !needsMachine
   const showAddButton =
     showWelcome &&
-    projects.length === 0 &&
+    listedProjects.length === 0 &&
     !projectsLoadError &&
     !setupIncomplete
 

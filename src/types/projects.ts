@@ -297,6 +297,18 @@ export function isServerProject(project: Project): boolean {
   return !!project.server
 }
 
+export function isOrchestratorProject(project: Project): boolean {
+  return project.orchestrator === true
+}
+
+/**
+ * A machine or an orchestrator: one chat in a folder that is not a git repo,
+ * so branches, diffs, worktrees, run scripts and PRs do not apply.
+ */
+export function isScratchProject(project: Project): boolean {
+  return isServerProject(project) || isOrchestratorProject(project)
+}
+
 /** `user@host` (or `host`), with `:port` when not 22 — for display. */
 export function formatServerTarget(server: ProjectServer): string {
   const destination = server.user

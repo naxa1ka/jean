@@ -107,6 +107,8 @@ export interface CommandContext {
   hasCurrentSessionRunning: () => boolean
   hasActiveWorktree: () => boolean
   hasSelectedProject: () => boolean
+  /** False for an orchestrator: it has no git repo, worktrees or PRs */
+  hasSelectedGitProject: () => boolean
   hasInstalledBackend: () => boolean
   hasMultipleSessions: () => boolean
   hasMultipleWorktrees: () => boolean

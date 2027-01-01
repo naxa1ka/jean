@@ -59,7 +59,10 @@ import {
 import { BackendLabel, getBackendLabel } from '@/components/ui/backend-label'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
 import type { CliBackend } from '@/types/preferences'
-import type { ProjectWorktreePoolSettings } from '@/types/projects'
+import {
+  isOrchestratorProject,
+  type ProjectWorktreePoolSettings,
+} from '@/types/projects'
 import { overrideHint } from './override-hint'
 
 const POOL_MAX = 10
@@ -80,6 +83,7 @@ export function GeneralPane({
 }) {
   const { data: projects = [] } = useProjects()
   const project = projects.find(p => p.id === projectId)
+  const isOrchestrator = !!project && isOrchestratorProject(project)
 
   const {
     data: branches = [],
@@ -87,7 +91,7 @@ export function GeneralPane({
     isFetching: branchesFetching,
     error: branchesError,
     refetch: refetchBranches,
-  } = useProjectBranches(projectId)
+  } = useProjectBranches(isOrchestrator ? null : projectId)
 
   const { data: preferences } = usePreferences()
   const profiles = preferences?.custom_cli_profiles ?? []
@@ -311,7 +315,11 @@ export function GeneralPane({
             />
           </InlineField>
 
-          <InlineField label="Avatar" description="Shown in the sidebar">
+          <InlineField
+            label="Avatar"
+            description="Shown in the sidebar"
+            hidden={isOrchestrator}
+          >
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted-foreground/20">
                 {avatarUrl ? (
@@ -373,6 +381,7 @@ export function GeneralPane({
 
           <InlineField
             label="Default Branch"
+            hidden={isOrchestrator}
             description="New worktrees start from this branch"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -469,6 +478,7 @@ export function GeneralPane({
 
           <InlineField
             label="Worktrees Location"
+            hidden={isOrchestrator}
             description="Where new worktrees are created"
             htmlFor="project-worktrees-dir"
             layout="stacked"
@@ -604,6 +614,7 @@ export function GeneralPane({
 
         <SettingsSection
           title="Worktree pool"
+          hidden={isOrchestrator}
           description="Jean keeps worktrees ready, with setup already done. A new worktree takes one from the pool. Pool worktrees are reset to the base branch when taken."
         >
           <InlineField

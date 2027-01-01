@@ -86,6 +86,8 @@ interface WorktreeDropdownMenuProps {
   onRunPackageScript?: (script: PackageScript) => void
   /** Server project (Servers tab): no git, GitHub, browser or project settings */
   serverProject?: Project | null
+  /** Machine or orchestrator: no git, worktrees or run scripts */
+  isScratch?: boolean
   /** Closes the open chat session (not the worktree) */
   onCloseSession?: () => void
   /** Renders the trigger as a window title bar button */
@@ -109,11 +111,14 @@ export function WorktreeDropdownMenu({
   packageScripts = [],
   onRunPackageScript,
   serverProject,
+  isScratch: isScratchProp = false,
   onCloseSession,
   inTitleBar = false,
 }: WorktreeDropdownMenuProps) {
   const server = serverProject?.server
   const isServer = !!server
+  const isScratch = isScratchProp || isServer
+  const isOrchestrator = isScratch && !isServer
   const queryClient = useQueryClient()
   const {
     showDeleteConfirm,
@@ -167,18 +172,18 @@ export function WorktreeDropdownMenu({
   ])
   const isGitHubAuthenticated = authData?.authenticated ?? false
   const { data: gitProviderInfo } = useProjectGitProvider(
-    isServer ? null : projectPath,
+    isScratch ? null : projectPath,
     { projectId }
   )
   const gitProvider = gitProviderInfo?.provider ?? 'github'
   const isGithub = gitProvider === 'github'
   const forgeLabels = providerLabels(gitProvider)
   const { data: glabAuth } = useGlabCliAuth({
-    enabled: !isServer && gitProvider === 'gitlab',
+    enabled: !isScratch && gitProvider === 'gitlab',
     hostname: gitProvider === 'gitlab' ? gitProviderInfo?.host : null,
   })
   const { data: teaAuth } = useTeaCliAuth({
-    enabled: !isServer && gitProvider === 'gitea',
+    enabled: !isScratch && gitProvider === 'gitea',
     hostname: gitProvider === 'gitea' ? gitProviderInfo?.host : null,
   })
   const forgeAuthenticated = {
@@ -187,17 +192,17 @@ export function WorktreeDropdownMenu({
     gitea: teaAuth?.authenticated ?? false,
   }[gitProvider]
   const { data: issueResult } = useGitHubIssues(projectPath, 'open', {
-    enabled: !isServer && (forgeAuthenticated || projectId.includes(':')),
+    enabled: !isScratch && (forgeAuthenticated || projectId.includes(':')),
     staleTime: BADGE_STALE_TIME,
     ownerId: projectId,
   })
   const { data: prs } = useGitHubPRs(projectPath, 'open', {
-    enabled: !isServer && (forgeAuthenticated || projectId.includes(':')),
+    enabled: !isScratch && (forgeAuthenticated || projectId.includes(':')),
     staleTime: BADGE_STALE_TIME,
     ownerId: projectId,
   })
   const { data: alerts } = useDependabotAlerts(projectPath, projectId, 'open', {
-    enabled: !isServer && isGitHubAuthenticated && isGithub,
+    enabled: !isScratch && isGitHubAuthenticated && isGithub,
     staleTime: BADGE_STALE_TIME,
   })
   const { data: advisories } = useRepositoryAdvisories(
@@ -205,7 +210,7 @@ export function WorktreeDropdownMenu({
     projectId,
     undefined,
     {
-      enabled: !isServer && isGitHubAuthenticated && isGithub,
+      enabled: !isScratch && isGitHubAuthenticated && isGithub,
       staleTime: BADGE_STALE_TIME,
     }
   )
@@ -214,7 +219,7 @@ export function WorktreeDropdownMenu({
     projectId,
     undefined,
     {
-      enabled: !isServer && isGitHubAuthenticated && isGithub,
+      enabled: !isScratch && isGitHubAuthenticated && isGithub,
       staleTime: BADGE_STALE_TIME,
     }
   )
@@ -242,7 +247,7 @@ export function WorktreeDropdownMenu({
   // Header diff badges hide when the tree is clean, so keep a menu entry to
   // the Git changes view on mobile/web access.
   const showGitItem =
-    !isServer && !!onUncommittedDiffClick && (isMobile || !isNativeApp())
+    !isScratch && !!onUncommittedDiffClick && (isMobile || !isNativeApp())
 
   const openOnServer = (target: ServerOpenTarget) => {
     if (!server) return
@@ -325,14 +330,14 @@ export function WorktreeDropdownMenu({
             New Session
           </DropdownMenuItem>
 
-          {!isServer && (
+          {!isScratch && (
             <DropdownMenuItem onClick={handleNewWorktree}>
               <GitBranch className="mr-2 h-4 w-4" />
               New Worktree
             </DropdownMenuItem>
           )}
 
-          {!isServer && canNewWorktreeFromBranch && (
+          {!isScratch && canNewWorktreeFromBranch && (
             <DropdownMenuItem onClick={handleNewWorktreeFromBranch}>
               <GitBranchPlus className="mr-2 h-4 w-4" />
               New Worktree from Branch
@@ -349,7 +354,7 @@ export function WorktreeDropdownMenu({
             </DropdownMenuItem>
           )}
 
-          {!isMobile && runScripts.length === 1 && (
+          {!isMobile && !isOrchestrator && runScripts.length === 1 && (
             <DropdownMenuItem onClick={handleRun}>
               <Play className="mr-2 h-4 w-4" />
               <span className="flex-1">Run</span>
@@ -358,7 +363,7 @@ export function WorktreeDropdownMenu({
               </span>
             </DropdownMenuItem>
           )}
-          {!isMobile && runScripts.length > 1 && (
+          {!isMobile && !isOrchestrator && runScripts.length > 1 && (
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
                 <Play className="mr-2 h-4 w-4" />
@@ -389,14 +394,14 @@ export function WorktreeDropdownMenu({
             </DropdownMenuItem>
           )}
 
-          {isMobile && !isServer && onToggleBrowser && (
+          {isMobile && !isScratch && onToggleBrowser && (
             <DropdownMenuItem onClick={onToggleBrowser}>
               <Globe className="mr-2 h-4 w-4" />
               Browser
             </DropdownMenuItem>
           )}
 
-          {!isServer &&
+          {!isScratch &&
             showPackageScripts &&
             packageScripts.length > 0 &&
             onRunPackageScript && (
@@ -464,16 +469,18 @@ export function WorktreeDropdownMenu({
           )}
 
           {!isServer && (
-            <>
-              <DropdownMenuItem
-                onClick={() =>
-                  useProjectsStore.getState().openProjectSettings(projectId)
-                }
-              >
-                <Settings className="mr-2 h-4 w-4" />
-                Project Settings
-              </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() =>
+                useProjectsStore.getState().openProjectSettings(projectId)
+              }
+            >
+              <Settings className="mr-2 h-4 w-4" />
+              {isOrchestrator ? 'Orchestrator Settings' : 'Project Settings'}
+            </DropdownMenuItem>
+          )}
 
+          {!isScratch && (
+            <>
               <DropdownMenuSeparator />
 
               {showGitItem && (

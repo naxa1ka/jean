@@ -236,6 +236,7 @@ import {
   useCreateWorktreeKeybinding,
   useWorktreeEvents,
 } from '@/services/projects'
+import { isOrchestratorProject } from '@/types/projects'
 import { isDesktopWindow, isNativeApp } from '@/lib/environment'
 import { isWindows } from '@/lib/platform'
 
@@ -389,12 +390,14 @@ export function MainWindow() {
   // Project pages: project name on mobile, project › worktree on desktop.
   const windowTitle = useMemo(
     () =>
-      resolveWindowTitle({
-        projectName: project?.name,
-        worktreeName: worktree?.name,
-        worktreeBranch: worktree?.branch,
-        isMobile,
-      }),
+      project && isOrchestratorProject(project)
+        ? project.name
+        : resolveWindowTitle({
+            projectName: project?.name,
+            worktreeName: worktree?.name,
+            worktreeBranch: worktree?.branch,
+            isMobile,
+          }),
     [project, worktree, isMobile]
   )
 

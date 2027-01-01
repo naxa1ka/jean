@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useProjects, useUpdateProjectSettings } from '@/services/projects'
-import { isFolder, type Project } from '@/types/projects'
+import { isFolder, isOrchestratorProject, type Project } from '@/types/projects'
 import { cn } from '@/lib/utils'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { isNativeApp, webAccessServerLabel } from '@/lib/environment'
@@ -77,7 +77,7 @@ export function LinkedProjectsModal({
   const availableProjects = useMemo(() => {
     const q = search.toLowerCase().trim()
     return (projects ?? []).filter(p => {
-      if (isFolder(p)) return false
+      if (isFolder(p) || isOrchestratorProject(p)) return false
       if (p.id === projectId) return false
       if ((p.serverId ?? LOCAL_SERVER_ID) !== currentServerId) return false
       if (linkedIds.has(p.id)) return false

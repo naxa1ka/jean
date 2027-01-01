@@ -64,7 +64,12 @@ import {
   useIsGitSyncing,
   performGitSync,
 } from '@/services/git-status'
-import { isBaseSession, type Project, type Worktree } from '@/types/projects'
+import {
+  isBaseSession,
+  isScratchProject,
+  type Project,
+  type Worktree,
+} from '@/types/projects'
 import { NO_SESSION_LABELS, type Session } from '@/types/chat'
 import { SessionMarkChips } from './SessionMarkChips'
 import { useMarkDefinitions } from '@/lib/marks'
@@ -243,7 +248,8 @@ export const SessionChatModal = memo(function SessionChatModal({
 }: SessionChatModalProps) {
   const isMobile = useIsMobile()
   const isTouch = useIsTouchDevice()
-  const isServer = !!project?.server
+  // Machines and orchestrators: no git, worktree list or PRs.
+  const isScratch = !!project && isScratchProject(project)
   const zenMode = useUIStore(state => state.zenMode)
   const leftSidebarVisible = useUIStore(state => state.leftSidebarVisible)
   // While the Inbox shows rows, Cmd/Ctrl+1-9 opens them, so the session tab
@@ -255,9 +261,9 @@ export const SessionChatModal = memo(function SessionChatModal({
     isOpen && isNativeApp() && !isMobile && !recentShortcutsActive
   )
   // Left-edge swipe right: on mobile, go back to the worktree list. Elsewhere
-  // (tablets, or servers that have no worktree list), open the sidebar
-  // without leaving the worktree.
-  const swipeGoesBack = isMobile && !isServer
+  // (tablets, or machines and orchestrators, which have no worktree list),
+  // open the sidebar without leaving the worktree.
+  const swipeGoesBack = isMobile && !isScratch
   const swipeOpenSidebar = useCallback(() => {
     useUIStore.getState().setLeftSidebarVisible(true)
   }, [])
@@ -668,13 +674,13 @@ export const SessionChatModal = memo(function SessionChatModal({
         sessions: tabSessions,
         inputDrafts: useChatStore.getState().inputDrafts,
         onLastSession: 'close-session',
-        keepWorktree: isServer || isBase,
+        keepWorktree: isScratch || isBase,
         finishedSubSessionCount: subSessionIds.length,
         bypassConfirm,
       })
       applyCloseDecision(decision, session.id, subSessionIds)
     },
-    [tabSessions, isServer, isBase, applyCloseDecision, finishedSubSessionsOf]
+    [tabSessions, isScratch, isBase, applyCloseDecision, finishedSubSessionsOf]
   )
 
   const handleTabAuxClick = useCallback(
@@ -706,7 +712,7 @@ export const SessionChatModal = memo(function SessionChatModal({
         sessions: tabSessions,
         inputDrafts: useChatStore.getState().inputDrafts,
         onLastSession: 'close-session',
-        keepWorktree: isServer || isBase,
+        keepWorktree: isScratch || isBase,
         finishedSubSessionCount: subSessionIds.length,
         bypassConfirm: readCloseBypassDetail(e),
       })
@@ -724,7 +730,7 @@ export const SessionChatModal = memo(function SessionChatModal({
     tabSessions,
     currentSessionId,
     applyCloseDecision,
-    isServer,
+    isScratch,
     isBase,
     finishedSubSessionsOf,
   ])
@@ -741,11 +747,11 @@ export const SessionChatModal = memo(function SessionChatModal({
   }, [isOpen])
 
   const handleClose = useCallback(() => {
-    // A server has no worktree list to go back to: it stays open until the
-    // user picks another project or server.
-    if (isServer) return
+    // Machines and orchestrators have no worktree list to go back to: they
+    // stay open until the user picks another project.
+    if (isScratch) return
     onClose()
-  }, [isServer, onClose])
+  }, [isScratch, onClose])
 
   const { data: preferences } = usePreferences()
   const newWorktreeShortcut =
@@ -1176,7 +1182,7 @@ export const SessionChatModal = memo(function SessionChatModal({
 
   if (!isOpen || !worktreeId) return null
 
-  const titleText = isServer
+  const titleText = isScratch
     ? (project?.name ?? '')
     : isBase
       ? 'Base Session'
@@ -1197,7 +1203,7 @@ export const SessionChatModal = memo(function SessionChatModal({
     >
       {/* The project name has priority: it shrinks much slower than the
           worktree title and never collapses */}
-      {project && !isMobile && !isServer && (
+      {project && !isMobile && !isScratch && (
         <span className="flex min-w-12 max-w-48 shrink-[0.2] items-center overflow-hidden font-normal text-muted-foreground">
           <button
             type="button"
@@ -1249,9 +1255,10 @@ export const SessionChatModal = memo(function SessionChatModal({
       packageScripts={packageScripts}
       onRunPackageScript={handlePackageScript}
       serverProject={project.server ? project : null}
+      isScratch={isScratch}
       inTitleBar={headerInTitleBar}
       onCloseSession={
-        currentSessionId && !isServer
+        currentSessionId && !isScratch
           ? () =>
               // Same flow as CMD+W: confirms non-empty sessions.
               window.dispatchEvent(new Event('close-session-or-worktree'))
@@ -1384,7 +1391,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                 {createPortal(worktreeMenu, titleBarMenuSlot)}
                 {createPortal(
                   <>
-                    {isNativeApp() && project && !isServer && (
+                    {isNativeApp() && project && !isScratch && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button
@@ -1408,7 +1415,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                         </TooltipContent>
                       </Tooltip>
                     )}
-                    {currentSessionId && !project?.server && (
+                    {currentSessionId && !isScratch && (
                       <TerminalMagicButton sessionId={currentSessionId} />
                     )}
                     {currentSessionId && (
@@ -1419,7 +1426,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                         session={currentSession}
                       />
                     )}
-                    {!isServer && (
+                    {!isScratch && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button
@@ -1496,7 +1503,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                   )}
                   {!zenMode && (
                     <>
-                      {currentSessionId && !project?.server && (
+                      {currentSessionId && !isScratch && (
                         <TerminalMagicButton sessionId={currentSessionId} />
                       )}
                       {/* Desktop: secondary tools that are not in the menu */}
@@ -1510,7 +1517,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                           />
                         )}
                       </div>
-                      {!isServer && (
+                      {!isScratch && (
                         <ModalCloseButton
                           onClick={handleClose}
                           className={cn(
