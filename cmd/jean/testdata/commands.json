@@ -595,6 +595,11 @@
       "parentId"
     ]
   },
+  "create_orchestrator": {
+    "args": [
+      "name"
+    ]
+  },
   "create_pr_with_ai_content": {
     "args": [
       "customProfileName",
@@ -631,6 +636,7 @@
       "issueContext",
       "linearContext",
       "orbitContext",
+      "orchestratorId",
       "origin",
       "planeContext",
       "prContext",
@@ -647,6 +653,7 @@
       "issueContext",
       "linearContext",
       "orbitContext",
+      "orchestratorId",
       "prContext",
       "projectId",
       "securityContext"
@@ -1616,6 +1623,7 @@
   },
   "import_worktree": {
     "args": [
+      "orchestratorId",
       "path",
       "projectId"
     ]
@@ -2708,6 +2716,11 @@
     "args": [
       "backend",
       "name"
+    ]
+  },
+  "remove_orchestrator": {
+    "args": [
+      "projectId"
     ]
   },
   "remove_plane_work_item_context": {

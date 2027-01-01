@@ -37,6 +37,8 @@ type exArgs struct {
 	Linear         *linear.IssueContext         `json:"linearContext"`
 	Orbit          *orbit.TaskDetail            `json:"orbitContext"`
 	AutoOpenInJean *bool                        `json:"autoOpenInJean"`
+
+	OrchestratorID *string `json:"orchestratorId"`
 }
 
 func exCreateFromExistingBranchCmd(_ context.Context, rt *core.Runtime, a exArgs) (projects.Worktree, error) {
@@ -51,6 +53,13 @@ func exCreateFromExistingBranchCmd(_ context.Context, rt *core.Runtime, a exArgs
 	project := data.FindProject(a.ProjectID)
 	if project == nil {
 		return projects.Worktree{}, errProjectNotFound(a.ProjectID)
+	}
+	if err := projects.CheckNotOrchestrator(project); err != nil {
+		return projects.Worktree{}, err
+	}
+	orchestratorID, err := data.OrchestratorLink(a.OrchestratorID)
+	if err != nil {
+		return projects.Worktree{}, err
 	}
 
 	// `origin/next` checks out a local `next`, so name and store that branch.
@@ -74,6 +83,8 @@ func exCreateFromExistingBranchCmd(_ context.Context, rt *core.Runtime, a exArgs
 		baseRemote: baseRemote,
 		autoOpen:   a.AutoOpenInJean == nil || *a.AutoOpenInJean,
 		createdAt:  core.NowSecs(),
+
+		orchestratorID: orchestratorID,
 		ctx: worktreeContexts{
 			Issue: a.Issue, PR: a.PR, Security: a.Security, Advisory: a.Advisory, Linear: a.Linear, Orbit: a.Orbit,
 		},

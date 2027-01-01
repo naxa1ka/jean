@@ -75,7 +75,7 @@ func envProjectRoot(rt *core.Runtime, projectID string) (string, error) {
 		return "", err
 	}
 	p := data.FindProject(projectID)
-	if p == nil || p.IsFolder || p.Server != nil || p.Path == "" {
+	if p == nil || p.IsFolder || p.IsScratch() || p.Path == "" {
 		return "", fmt.Errorf("Project not found: %s", projectID)
 	}
 	if info, err := os.Stat(p.Path); err != nil || !info.IsDir() {

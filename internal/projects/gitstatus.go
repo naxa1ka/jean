@@ -905,6 +905,9 @@ func fetchWorktreesStatus(_ context.Context, rt *core.Runtime, a projectIDArgs) 
 	if project == nil {
 		return nil, errProjectNotFound(a.ProjectID)
 	}
+	if project.IsScratch() {
+		return nil, nil
+	}
 	var worktrees []Worktree
 	for _, w := range data.WorktreesForProject(a.ProjectID) {
 		if w.ArchivedAt == nil {

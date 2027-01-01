@@ -128,7 +128,7 @@ func setActiveWorktreeForPolling(ctx context.Context, rt *core.Runtime, args fie
 	}
 
 	var info *projects.ActiveWorktreeInfo
-	if id != nil && path != nil && base != nil && !projects.IsServerWorktree(rt, *id) {
+	if id != nil && path != nil && base != nil && !projects.IsScratchWorktree(rt, *id) {
 		w := statusInfo(statusContexts(rt)[*id], *id, *path, *base)
 		w.PRNumber, w.PRURL = prNumber, prURL
 		info = &w
@@ -192,10 +192,10 @@ func setAllWorktreesForPolling(_ context.Context, rt *core.Runtime, args fields)
 		return err
 	}
 	contexts := statusContexts(rt)
-	servers := projects.ServerWorktreeIDs(rt)
+	scratch := projects.ScratchWorktreeIDs(rt)
 	infos := []projects.ActiveWorktreeInfo{}
 	for _, w := range worktrees {
-		if servers[w.WorktreeID] {
+		if scratch[w.WorktreeID] {
 			continue
 		}
 		infos = append(infos, statusInfo(contexts[w.WorktreeID], w.WorktreeID, w.WorktreePath, w.BaseBranch))
@@ -211,7 +211,11 @@ func setPRWorktreesForPolling(_ context.Context, rt *core.Runtime, args fields) 
 	}
 	contexts := statusContexts(rt)
 	infos := []projects.ActiveWorktreeInfo{}
+	scratch := projects.ScratchWorktreeIDs(rt)
 	for _, w := range worktrees {
+		if scratch[w.WorktreeID] {
+			continue
+		}
 		info := statusInfo(contexts[w.WorktreeID], w.WorktreeID, w.WorktreePath, w.BaseBranch)
 		info.PRNumber, info.PRURL = &w.PRNumber, &w.PRURL
 		infos = append(infos, info)

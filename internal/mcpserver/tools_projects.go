@@ -83,11 +83,11 @@ func init() {
 					return nil, err
 				}
 			}
-			return dispatch(c.ctx, c.rt, "create_worktree_from_existing_branch", map[string]any{
+			return dispatch(c.ctx, c.rt, "create_worktree_from_existing_branch", withOrchestrator(c, map[string]any{
 				"projectId":      id,
 				"branchName":     branch,
 				"autoOpenInJean": false,
-			})
+			}))
 		},
 		"import_worktree": func(c *call) (any, error) {
 			id, err := c.args.requireStr("projectId")
@@ -98,7 +98,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return dispatch(c.ctx, c.rt, "import_worktree", map[string]any{"projectId": id, "path": path})
+			return dispatch(c.ctx, c.rt, "import_worktree", withOrchestrator(c, map[string]any{"projectId": id, "path": path}))
 		},
 		"rename_worktree": func(c *call) (any, error) {
 			id, err := c.args.requireStr("worktreeId")
@@ -413,7 +413,7 @@ func createWorktree(c *call) (any, error) {
 		}
 	}
 
-	worktree, err := dispatch(c.ctx, c.rt, "create_worktree", payload)
+	worktree, err := dispatch(c.ctx, c.rt, "create_worktree", withOrchestrator(c, payload))
 	if err != nil {
 		return nil, err
 	}
