@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/projects"
@@ -316,6 +317,46 @@ func TestQuestionCancelledCrashedAndUnarmedRuns(t *testing.T) {
 	reportRunEnd(e.rt, "typed", nil)
 	if len(e.messages("root")) != 3 {
 		t.Fatal("unarmed run reported")
+	}
+}
+
+// An error after partial output is saved as a cancelled run. The lead of an
+// orchestrator's child reads the error; other leads read "cancelled" as before.
+func TestErrorAfterPartialOutputReachesTheLeadOfAnOrchestratorChild(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		orchestrator bool
+		stopped      bool
+		want         string
+	}{
+		{"child", true, false, block("a", "failed", "Error: overloaded\n\nFixed the bug.")},
+		{"child the user stopped", true, true, block("a", "cancelled", "Fixed the bug.")},
+		{"normal delegation", false, false, block("a", "cancelled", "Fixed the bug.")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			startTurnErrorListener(e.rt)
+			if c.orchestrator {
+				must(t, projects.UpdateProjectsData(e.rt, func(data *projects.ProjectsData) error {
+					data.Projects = append(data.Projects, projects.Project{ID: "orc", Name: "Lead", Path: t.TempDir(), Orchestrator: true})
+					data.Worktrees[0].OrchestratorID = ptr("orc")
+					return nil
+				}))
+			}
+			e.lead("root")
+			e.child("a")
+			must(t, e.arm("root", "a"))
+			must(t, e.startRun("a").Cancel(ptr("asst-1"), nil))
+			events := backend.NewEvents(e.rt, "a", "wt")
+			events.Error("overloaded")
+			if c.stopped {
+				events.Cancelled(nil, nil)
+			}
+			reportRunEnd(e.rt, "a", nil)
+			if got := e.messages("root"); !slices.Equal(got, []string{update(c.want)}) {
+				t.Fatalf("got %q", got)
+			}
+		})
 	}
 }
 

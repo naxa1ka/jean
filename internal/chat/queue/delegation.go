@@ -201,9 +201,13 @@ func cancelChildren(rt *core.Runtime, leadID string, visited map[string]bool) er
 // the link is disarmed under the metadata lock before anything is sent. A
 // session whose last run is still live keeps its link.
 func reportRunEnd(rt *core.Runtime, sessionID string, errMsg *string) {
+	turnError := takeTurnError(sessionID)
 	m, err := store.LoadMetadata(rt, sessionID)
 	if err != nil || m == nil || m.DelegatedBy == nil || !m.DelegatedBy.Armed {
 		return
+	}
+	if errMsg == nil && turnError != nil && cancelledByError(rt, m) {
+		errMsg = turnError
 	}
 	if err := reportArmedRunEnd(rt, sessionID, errMsg); err != nil {
 		log.Printf("[Delegation] report for session %s failed: %v", sessionID, err)
