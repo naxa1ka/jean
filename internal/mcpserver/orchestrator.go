@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"log"
+
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/projects"
 )
@@ -13,11 +15,15 @@ func orchestratorForCaller(c *call) string {
 		return ""
 	}
 	m, err := store.LoadMetadata(c.rt, c.source)
+	if err != nil {
+		log.Printf("[MCP] orchestrator of caller %s: %v", c.source, err)
+	}
 	if err != nil || m == nil {
 		return ""
 	}
 	data, err := projects.LoadProjectsData(c.rt)
 	if err != nil {
+		log.Printf("[MCP] orchestrator of caller %s: %v", c.source, err)
 		return ""
 	}
 	w := data.FindWorktree(m.WorktreeID)
