@@ -131,7 +131,10 @@ function liveState(session: Session, status: SessionStatus): WorkState | null {
   if (isActionableWaitingStatus(status)) return 'needs_user'
   // A scheduled session goes on by itself.
   if (isRunning(status) || status === 'scheduled') return 'running'
-  return session.last_run_status === 'crashed' ? 'failed' : null
+  const rejected =
+    session.last_run_status === 'cancelled' &&
+    session.last_run_provider_rejected
+  return rejected || session.last_run_status === 'crashed' ? 'failed' : null
 }
 
 /** The state of a session, with what the orchestrator saved about it. */

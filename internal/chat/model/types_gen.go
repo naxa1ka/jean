@@ -898,6 +898,9 @@ type Session struct {
 	LastRunExecutionMode *string `json:"last_run_execution_mode,omitempty"`
 	// Unix timestamp when the last run started
 	LastRunStartedAt *uint64 `json:"last_run_started_at,omitempty"`
+	// The provider rejected the last run before any output. Its status is
+	// cancelled, but the run failed.
+	LastRunProviderRejected bool `json:"last_run_provider_rejected,omitempty"`
 	// User-assigned marks (fork format; the legacy single label is Label)
 	Labels []LabelData `json:"labels,omitempty"`
 	// User-assigned label with color (e.g. "Needs testing")
@@ -1061,6 +1064,7 @@ func (x *Session) UnmarshalJSON(data []byte) error {
 		decodeField(obj, fieldSpec{key: "last_run_status", alias: "", required: false, option: true, nullOK: false}, &x.LastRunStatus),
 		decodeField(obj, fieldSpec{key: "last_run_execution_mode", alias: "", required: false, option: true, nullOK: false}, &x.LastRunExecutionMode),
 		decodeField(obj, fieldSpec{key: "last_run_started_at", alias: "", required: false, option: true, nullOK: false}, &x.LastRunStartedAt),
+		decodeField(obj, fieldSpec{key: "last_run_provider_rejected", alias: "", required: false, option: false, nullOK: false}, &x.LastRunProviderRejected),
 		decodeField(obj, fieldSpec{key: "labels", alias: "", required: false, option: true, nullOK: false}, &x.Labels),
 		decodeLabelCompat(obj, fieldSpec{key: "label", alias: "", required: false, option: true, nullOK: false}, &x.Label),
 		decodeField(obj, fieldSpec{key: "queued_messages", alias: "", required: false, option: false, nullOK: false}, &x.QueuedMessages),

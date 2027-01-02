@@ -263,6 +263,7 @@ func (m *SessionMetadata) ToSession() Session {
 		LastRunStatus:                       lastRunStatus,
 		LastRunExecutionMode:                lastRunExecutionMode,
 		LastRunStartedAt:                    lastRunStartedAt,
+		LastRunProviderRejected:             last != nil && last.ProviderRejected,
 		Labels:                              slices.Clone(labels),
 		Label:                               firstLabel(labels),
 		QueuedMessages:                      slices.Clone(m.QueuedMessages),

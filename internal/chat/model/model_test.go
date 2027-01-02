@@ -185,3 +185,18 @@ func TestLabelsSurviveSessionRoundTrip(t *testing.T) {
 		t.Fatalf("index entry %s has no label_names: []", out)
 	}
 }
+
+func TestSessionTellsAProviderRejectionFromAStop(t *testing.T) {
+	for _, rejected := range []bool{true, false} {
+		m := NewSessionMetadata("s", "w", "n", 0)
+		m.Runs = []RunEntry{{RunID: "r", Status: RunCancelled, ProviderRejected: rejected}}
+		session := m.ToSession()
+		out, err := MarshalCompact(&session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(out), `"last_run_provider_rejected":true`); got != rejected {
+			t.Errorf("rejected %t: %s", rejected, out)
+		}
+	}
+}

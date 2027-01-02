@@ -112,6 +112,17 @@ describe('row state', () => {
     )
   })
 
+  it('is failed when the provider rejected the last run', () => {
+    const last_run_status = 'cancelled' as const
+    expect(states('done', 'cancelled', { last_run_status })).toBe('done')
+    expect(
+      states('done', 'cancelled', {
+        last_run_status,
+        last_run_provider_rejected: true,
+      })
+    ).toBe('failed')
+  })
+
   it.each([
     'idle',
     'completed',
