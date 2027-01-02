@@ -15,6 +15,8 @@ export interface SettingsSectionProps {
   /** Optional sections stay collapsed until the user opens them. */
   collapsible?: boolean
   defaultOpen?: boolean
+  /** The section does not apply here: render nothing. */
+  hidden?: boolean
   children: React.ReactNode
 }
 
@@ -29,9 +31,11 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   anchorId,
   collapsible = false,
   defaultOpen = true,
+  hidden = false,
   children,
 }) => {
   const [open, setOpen] = useState(defaultOpen)
+  if (hidden) return null
   const header = (
     <div className="space-y-1 px-1">
       <div className="flex flex-wrap items-center gap-3">

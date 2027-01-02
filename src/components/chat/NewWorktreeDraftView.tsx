@@ -56,6 +56,7 @@ import {
   useProjects,
   useWorktreeBranches,
 } from '@/services/projects'
+import { isScratchProject } from '@/types/projects'
 import {
   CROSS_SERVER_CAPABILITY,
   resolveDefaultTargetProjectId,
@@ -104,9 +105,9 @@ export function NewWorktreeDraftView({
   const { data: projects, isSuccess: projectsLoaded } = useProjects()
   const sourceProject = projects?.find(p => p.id === sourceProjectId)
 
-  // Servers (Servers tab) and folders have no worktrees.
+  // Machines, orchestrators and folders have no worktrees.
   const unsupported =
-    projectsLoaded && (!sourceProject || !!sourceProject.server)
+    projectsLoaded && (!sourceProject || isScratchProject(sourceProject))
   useEffect(() => {
     if (unsupported && !embedded) useUIStore.getState().closeWorktreeDraft()
   }, [unsupported, embedded])

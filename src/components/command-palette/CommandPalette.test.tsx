@@ -145,6 +145,13 @@ vi.mock('@/services/projects', () => ({
         server: { host: 'dev.example.com', user: 'deploy' },
       },
       {
+        id: 'orc-1',
+        name: 'Release lead',
+        path: '',
+        is_folder: false,
+        orchestrator: true,
+      },
+      {
         id: 'server-legacy',
         name: 'old-copy',
         path: '',
@@ -343,6 +350,19 @@ describe('CommandPalette projects', () => {
     expect(selectProject).not.toHaveBeenCalled()
   })
 
+  it('lists orchestrators in their own group and opens their chat', () => {
+    render(<CommandPalette />)
+
+    const row = screen.getByText('Release lead').closest('[cmdk-item]')
+    const group = row?.closest('[cmdk-group]')
+    expect(group).toHaveTextContent(/^OrchestratorsRelease lead$/)
+
+    fireEvent.click(row as Element)
+
+    expect(openServerProject).toHaveBeenCalledWith('orc-1', {})
+    expect(selectProject).not.toHaveBeenCalled()
+  })
+
   it('hides the current project in the project view', () => {
     projectStoreState.selectedProjectId = 'project-2'
 
@@ -407,6 +427,36 @@ describe('CommandPalette search', () => {
     vi.clearAllMocks()
     sessionState.entries = [worktreeEntry]
     sessionState.hits = []
+  })
+
+  it('shows only the name of an orchestrator in a session row', () => {
+    sessionState.entries = [
+      {
+        ...worktreeEntry,
+        project_id: 'orc-1',
+        project_name: 'Release lead',
+        worktree_name: 'orchestrator',
+      },
+    ]
+    render(<CommandPalette />)
+    typeSearch('refactor')
+
+    const row = screen.getByText('Refactor palette').closest('[cmdk-item]')
+    expect(row).toHaveTextContent('Release lead')
+    expect(row).not.toHaveTextContent('orchestrator')
+
+    typeSearch('orchestrator')
+    expect(screen.queryByText('Refactor palette')).not.toBeInTheDocument()
+    typeSearch('release lead')
+    expect(screen.getByText('Refactor palette')).toBeInTheDocument()
+  })
+
+  it('still finds a session by its worktree name in a git project', () => {
+    sessionState.entries = [worktreeEntry]
+    render(<CommandPalette />)
+    typeSearch('fix-login')
+
+    expect(screen.getByText('Refactor palette')).toBeInTheDocument()
   })
 
   it('lists matching sessions only while typing, without archived ones', () => {

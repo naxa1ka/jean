@@ -51,14 +51,15 @@ import { GitHubDiscussionsTab } from './GitHubDiscussionsTab'
 import { GitHubItemPanel } from '@/components/github/GitHubItemPanel'
 import { OrbitTaskPreviewDialog } from './OrbitTaskPreviewDialog'
 import type { LinearIssue } from '@/types/linear'
+import { isScratchProject } from '@/types/projects'
 import type { OrbitTask } from '@/types/orbit'
 
 export function NewWorktreeModal() {
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
   const open = useUIStore(state => state.newWorktreeModalOpen)
   const { data: projects } = useProjects()
-  const isServerProject = !!projects?.find(p => p.id === selectedProjectId)
-    ?.server
+  const selectedProject = projects?.find(p => p.id === selectedProjectId)
+  const isScratch = !!selectedProject && isScratchProject(selectedProject)
   const { targets, repoKey } = useProjectServerTargets(
     open ? selectedProjectId : null
   )
@@ -95,11 +96,11 @@ export function NewWorktreeModal() {
     ? (parseServerResourceKey(targetProjectId)?.serverId ?? 'local')
     : 'local'
 
-  // Servers (Servers tab) have only sessions: no worktrees, issues, or PRs.
+  // Machines and orchestrators have only sessions: no worktrees, issues, or PRs.
   useEffect(() => {
-    if (isServerProject) useUIStore.getState().setNewWorktreeModalOpen(false)
-  }, [isServerProject])
-  if (isServerProject) return null
+    if (isScratch) useUIStore.getState().setNewWorktreeModalOpen(false)
+  }, [isScratch])
+  if (isScratch) return null
 
   return (
     <SettingsTargetProvider serverId={serverId}>

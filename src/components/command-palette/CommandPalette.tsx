@@ -1,6 +1,11 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { MessageSquare, Server, Settings } from '@/components/icons/reicon'
+import {
+  Hierarchy,
+  MessageSquare,
+  Server,
+  Settings,
+} from '@/components/icons/reicon'
 import { useUIStore } from '@/store/ui-store'
 import { useCommandContext } from '@/hooks/use-command-context'
 import { usePreferences } from '@/services/preferences'
@@ -34,7 +39,11 @@ import {
   useRemoteConnections,
 } from '@/lib/remote-connections'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
-import type { Project } from '@/types/projects'
+import {
+  isOrchestratorProject,
+  isScratchProject,
+  type Project,
+} from '@/types/projects'
 import { useProjectRepoKeys } from '@/services/project-server-targets'
 import { groupProjectCopies, type ProjectCopies } from './project-copies'
 import {
@@ -58,8 +67,7 @@ interface ProjectCommand {
   serverName: string
   avatarUrl: string | null
   avatarFallback: string
-  isServer: boolean
-  group: string
+  group: 'projects' | 'servers' | 'orchestrators'
   accessedAt: number
   keywords: string[]
   execute: () => void
@@ -128,6 +136,17 @@ export function CommandPalette() {
     () => new Map(projects.map(project => [project.id, project])),
     [projects]
   )
+  // Where a session runs. An orchestrator has only its name: its base worktree
+  // name is not shown, so it must not match a search either.
+  const sessionPlace = useCallback(
+    (row: { projectId: string; projectName: string; worktreeName: string }) => {
+      const project = projectsById.get(row.projectId)
+      return project && isOrchestratorProject(project)
+        ? [row.projectName]
+        : [row.projectName, row.worktreeName]
+    },
+    [projectsById]
+  )
   const showServer = useMemo(() => spansMultipleServers(projects), [projects])
   const { data: appDataDir } = useAppDataDir()
 
@@ -169,6 +188,7 @@ export function CommandPalette() {
       })
       .map(({ primary: project, copies, repoKey }) => {
         const isServer = !!project.server
+        const isOrchestrator = isOrchestratorProject(project)
         const serverNames = copies.map(p => p.serverName ?? 'Local')
         const multiCopy = copies.length > 1
         return {
@@ -184,11 +204,16 @@ export function CommandPalette() {
           serverName: serverNames.join(' '),
           avatarUrl: projectAvatarUrl(project, appDataDir),
           avatarFallback: project.name[0]?.toUpperCase() ?? '?',
-          isServer,
-          group: isServer ? 'servers' : 'projects',
+          group: isServer
+            ? 'servers'
+            : isOrchestrator
+              ? 'orchestrators'
+              : 'projects',
           accessedAt: lastAccess(copies),
           keywords: [
-            ...(isServer ? ['machine', 'server'] : ['project']),
+            ...(isServer
+              ? ['machine', 'server']
+              : [isOrchestrator ? 'orchestrator' : 'project']),
             'switch',
             'open',
             project.name.toLowerCase(),
@@ -196,7 +221,7 @@ export function CommandPalette() {
           ],
           execute: () => {
             useChatStore.getState().clearActiveWorktree()
-            if (isServer) {
+            if (isScratchProject(project)) {
               openServerProject(project.id, queryClient)
               return
             }
@@ -243,8 +268,15 @@ export function CommandPalette() {
 
     return {
       staticGroups,
-      projectCommands: filteredProjectCommands.filter(cmd => !cmd.isServer),
-      serverCommands: filteredProjectCommands.filter(cmd => cmd.isServer),
+      projectCommands: filteredProjectCommands.filter(
+        cmd => cmd.group === 'projects'
+      ),
+      orchestratorCommands: filteredProjectCommands.filter(
+        cmd => cmd.group === 'orchestrators'
+      ),
+      serverCommands: filteredProjectCommands.filter(
+        cmd => cmd.group === 'servers'
+      ),
     }
   }, [commandContext, search, searchLower, projectCommands])
 
@@ -267,13 +299,13 @@ export function CommandPalette() {
           }))
       )
       .filter(row =>
-        [row.name, row.projectName, row.worktreeName].some(text =>
+        [row.name, ...sessionPlace(row)].some(text =>
           text.toLowerCase().includes(searchLower)
         )
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, SESSION_LIMIT)
-  }, [allSessions, searchLower])
+  }, [allSessions, searchLower, sessionPlace])
 
   const messageResults = useMemo((): SessionResult[] => {
     if (!searchLower || !messageSearch) return []
@@ -358,8 +390,10 @@ export function CommandPalette() {
       onSelect={() => handleCommandSelect(cmd.id)}
     >
       <span className="flex shrink-0 items-center">
-        {cmd.isServer ? (
+        {cmd.group === 'servers' ? (
           <Server className="size-4 text-muted-foreground" />
+        ) : cmd.group === 'orchestrators' ? (
+          <Hierarchy className="size-4 text-muted-foreground" />
         ) : cmd.avatarUrl ? (
           <img
             src={cmd.avatarUrl}
@@ -387,11 +421,12 @@ export function CommandPalette() {
 
   const renderSessionItem = (row: SessionResult, group: string) => {
     const BackendIcon = row.backend ? getBackendIcon(row.backend) : null
-    const project = showServer ? projectsById.get(row.projectId) : undefined
+    const project = projectsById.get(row.projectId)
+    const place = sessionPlace(row)
     return (
       <CommandItem
         key={`${group}-${row.sessionId}`}
-        value={`${group}-${row.sessionId} ${row.name} ${row.projectName} ${row.worktreeName}`}
+        value={`${group}-${row.sessionId} ${row.name} ${place.join(' ')}`}
         keywords={row.snippet ? [row.snippet] : undefined}
         onSelect={() => handleSessionSelect(row)}
         className="items-start"
@@ -406,10 +441,8 @@ export function CommandPalette() {
               <span className="truncate">{row.snippet}</span>
             ) : (
               <>
-                {project && <ServerTag project={project} />}
-                <span className="truncate">
-                  {row.projectName} · {row.worktreeName}
-                </span>
+                {showServer && project && <ServerTag project={project} />}
+                <span className="truncate">{place.join(' · ')}</span>
                 {BackendIcon && <BackendIcon className="size-3! shrink-0" />}
               </>
             )}
@@ -447,6 +480,11 @@ export function CommandPalette() {
         {commandGroups.projectCommands.length > 0 && (
           <CommandGroup heading="Projects">
             {commandGroups.projectCommands.map(renderProjectItem)}
+          </CommandGroup>
+        )}
+        {commandGroups.orchestratorCommands.length > 0 && (
+          <CommandGroup heading="Orchestrators">
+            {commandGroups.orchestratorCommands.map(renderProjectItem)}
           </CommandGroup>
         )}
         {commandGroups.serverCommands.length > 0 && (

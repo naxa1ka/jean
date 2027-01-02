@@ -129,6 +129,7 @@ import {
   pullRequestWebUrl,
 } from '@/lib/git-provider'
 import { GIT_PROVIDER_ICONS } from '@/components/icons/git-provider-icons'
+import { isOrchestratorProject } from '@/types/projects'
 import { resolveStackedOnPr } from '@/components/chat/worktree-branch-badge'
 import { chatQueryKeys } from '@/services/chat'
 import { getResumeCommand } from '@/components/chat/session-card-utils'
@@ -479,6 +480,8 @@ export function MobileSettingsMenu({
   const project = worktree
     ? projects?.find(p => p.id === worktree.project_id)
     : null
+  // No git repo, run scripts or terminal.
+  const isOrchestrator = !!project && isOrchestratorProject(project)
   const { data: ports = [] } = usePorts(
     worktree?.path ?? null,
     worktree ? { worktreeId: worktree.id } : null
@@ -491,7 +494,7 @@ export function MobileSettingsMenu({
   const { data: serverPreferences } = usePreferences(preferenceServerId)
   const serverDefaultHost = serverPreferences?.browser_default_host
   const { data: openPRs } = useGitHubPRs(project?.path ?? null, 'open', {
-    enabled: menuOpen && !!project?.path,
+    enabled: menuOpen && !!project?.path && !isOrchestrator,
     ownerId: project?.id,
   })
   const stackedOnPR = resolveStackedOnPr(
@@ -501,7 +504,7 @@ export function MobileSettingsMenu({
     openPRs,
     project?.default_branch
   )
-  const hasOpenSection = !!worktreeId || ports.length > 0
+  const hasOpenSection = (!!worktreeId && !isOrchestrator) || ports.length > 0
 
   const openBackendModelPicker = () => {
     setMenuOpen(false)
@@ -1151,7 +1154,7 @@ export function MobileSettingsMenu({
               <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-foreground" />
             </DropdownMenuItem>
           )}
-          {worktreeId && (
+          {worktreeId && !isOrchestrator && (
             <>
               {singleRunScript && (
                 <DropdownMenuItem
@@ -1189,7 +1192,7 @@ export function MobileSettingsMenu({
               )}
             </>
           )}
-          {worktreeId && (
+          {worktreeId && !isOrchestrator && (
             <DropdownMenuItem onSelect={handleToggleTerminal}>
               <TerminalActivityIcon
                 active={hasActiveTerminal}
@@ -1212,7 +1215,7 @@ export function MobileSettingsMenu({
               <DropdownMenuLabel className="text-xs text-muted-foreground">
                 Open
               </DropdownMenuLabel>
-              {worktreeId && (
+              {worktreeId && !isOrchestrator && (
                 <DropdownMenuItem
                   onSelect={() => {
                     setMenuOpen(false)

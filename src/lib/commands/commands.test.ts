@@ -96,6 +96,8 @@ const createMockContext = (): CommandContext => ({
   hasCurrentSessionRunning: vi.fn().mockReturnValue(false),
   hasActiveWorktree: vi.fn().mockReturnValue(true),
   hasSelectedProject: vi.fn().mockReturnValue(true),
+  hasSelectedGitProject: vi.fn().mockReturnValue(true),
+  isOnOrchestrator: vi.fn().mockReturnValue(false),
   hasInstalledBackend: vi.fn().mockReturnValue(true),
   hasMultipleSessions: vi.fn().mockReturnValue(true),
   hasMultipleWorktrees: vi.fn().mockReturnValue(true),
@@ -249,14 +251,21 @@ describe('Project Commands', () => {
     }
   })
 
-  it('hides import existing worktree without a selected project', () => {
-    const commands = getAllCommands({
+  it('hides the git commands without a selected git project', () => {
+    const ids = getAllCommands({
       ...mockContext,
-      hasSelectedProject: () => false,
-    })
-    expect(
-      commands.find(command => command.id === 'import-existing-worktree')
-    ).toBeUndefined()
+      hasSelectedGitProject: () => false,
+    }).map(command => command.id)
+    expect(ids).toContain('project-settings')
+    for (const id of [
+      'import-existing-worktree',
+      'new-worktree-draft',
+      'open-github-issues',
+      'open-github-pull-requests',
+      'open-github-workflows',
+    ]) {
+      expect(ids).not.toContain(id)
+    }
   })
   it('copy debug details command uses clipboard action', async () => {
     const result = await executeCommand('toggle-debug-mode', mockContext)

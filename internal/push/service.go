@@ -181,6 +181,9 @@ func sessionLookup(rt *core.Runtime) func(string) sessionInfo {
 			}
 			if p := data.ProjectForWorktree(m.WorktreeID); p != nil {
 				info.Project = p.Name
+				if p.Orchestrator { // its base worktree has no name of its own
+					info.Worktree = ""
+				}
 			}
 		}
 		return info

@@ -25,7 +25,11 @@ import {
 import { logger } from '@/lib/logger'
 import { hasLocalMachine } from '@/lib/mobile-shell'
 import { invoke } from '@/lib/transport'
-import { isServerProject, type Project } from '@/types/projects'
+import {
+  isOrchestratorProject,
+  isScratchProject,
+  type Project,
+} from '@/types/projects'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
 import { useProjectsStore } from '@/store/projects-store'
 import { ProjectTree } from './ProjectTree'
@@ -34,6 +38,7 @@ import { SidebarFooter } from './SidebarFooter'
 import { SidebarEmptySpaceMenu } from './SidebarEmptySpaceMenu'
 import { suppressSidebarChromeContextMenu } from './sidebar-context-menu'
 import { RecentWorktreesList } from './RecentWorktreesList'
+import { OrchestratorsList } from './orchestrators/OrchestratorsList'
 import { ServersList } from './servers/ServersList'
 import {
   jeansWithoutLocalEntry,
@@ -140,7 +145,11 @@ export function ProjectsSidebar() {
     ? filterProjectsByServer(projects, serverFilter)
     : projects
   const treeProjects = useMemo(
-    () => visibleProjects.filter(project => !isServerProject(project)),
+    () => visibleProjects.filter(project => !isScratchProject(project)),
+    [visibleProjects]
+  )
+  const orchestrators = useMemo(
+    () => visibleProjects.filter(isOrchestratorProject),
     [visibleProjects]
   )
   const serverProjects = useMemo(
@@ -193,6 +202,7 @@ export function ProjectsSidebar() {
       />
       <RecentWorktreesList projects={visibleProjects}>
         <section aria-label="Projects" className="flex flex-1 flex-col">
+          {!isLoading && <OrchestratorsList orchestrators={orchestrators} />}
           {!isLoading && <ServersList servers={serverProjects} />}
           {showServerMenu && (
             <div className="px-1.5 pb-1">
@@ -296,7 +306,7 @@ export function ProjectsSidebar() {
             </div>
           ) : (
             <div className="flex flex-1 flex-col">
-              {!projects.some(project => !isServerProject(project)) ? (
+              {!projects.some(project => !isScratchProject(project)) ? (
                 <SidebarEmptySpaceMenu
                   offerNewFolder={false}
                   onNewProject={handleNewProject}

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen } from '@/test/test-utils'
 import { WorktreeDropdownMenu } from './WorktreeDropdownMenu'
-import type { Worktree } from '@/types/projects'
+import type { Project, Worktree } from '@/types/projects'
 import { useUIStore } from '@/store/ui-store'
 import type * as EnvironmentModule from '@/lib/environment'
 
@@ -83,6 +83,16 @@ const worktree: Worktree = {
   order: 0,
 }
 
+const machine: Project = {
+  id: 'project-1',
+  name: 'devserver',
+  path: '/data/servers/1',
+  default_branch: 'server',
+  added_at: 0,
+  order: 0,
+  server: { host: 'dev.example.com', user: 'deploy' },
+}
+
 describe('WorktreeDropdownMenu', () => {
   beforeEach(() => {
     envMocks.isNativeApp = false
@@ -113,6 +123,58 @@ describe('WorktreeDropdownMenu', () => {
 
     expect(screen.queryByRole('menuitem', { name: /run/i })).toBeNull()
     expect(actionMocks.handleRun).not.toHaveBeenCalled()
+  })
+
+  const gitItems = [
+    'New Worktree',
+    'Git',
+    'Issues',
+    'Pull Requests',
+    'Workflows',
+    'Project Settings',
+  ]
+  const openMenu = async (
+    props: Partial<React.ComponentProps<typeof WorktreeDropdownMenu>>
+  ) => {
+    const user = userEvent.setup()
+    envMocks.isMobile = false
+    render(
+      <WorktreeDropdownMenu
+        worktree={worktree}
+        projectId="project-1"
+        projectPath="/tmp/project"
+        onUncommittedDiffClick={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        {...props}
+      />
+    )
+    await user.click(screen.getByRole('button'))
+    return screen.getAllByRole('menuitem').map(item => item.textContent?.trim())
+  }
+
+  it('shows git actions and project settings for a normal project', async () => {
+    const items = await openMenu({})
+    expect(items).toEqual(expect.arrayContaining(gitItems))
+    expect(items).toContain('Runjean.json')
+    expect(items).not.toContain('Terminal')
+  })
+
+  it('hides git, run and terminal for an orchestrator but keeps its settings', async () => {
+    const items = await openMenu({ isScratch: true })
+    for (const item of [...gitItems, 'Runjean.json', 'Terminal']) {
+      expect(items).not.toContain(item)
+    }
+    expect(items).toContain('New Session')
+    expect(items).toContain('Orchestrator Settings')
+  })
+
+  it('keeps the terminal and server settings of a machine', async () => {
+    const items = await openMenu({ isScratch: true, serverProject: machine })
+    for (const item of gitItems) expect(items).not.toContain(item)
+    expect(items).toContain('Terminal')
+    expect(items).toContain('Runjean.json')
+    expect(items).toContain('Server Settings')
+    expect(items).not.toContain('Orchestrator Settings')
   })
 
   it('toggles zen mode from the mobile menu only', async () => {

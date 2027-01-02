@@ -559,6 +559,8 @@ export function AttachedContextItem({
 
 interface SessionGroupProps {
   entry: AllSessionsEntry
+  /** An orchestrator shows only its name, not its base worktree */
+  isOrchestrator: boolean
   generatingSessionId: string | null
   onSessionClick: (sessionWithContext: SessionWithContext) => void
   selectedIndex: number
@@ -568,6 +570,7 @@ interface SessionGroupProps {
 
 export function SessionGroup({
   entry,
+  isOrchestrator,
   generatingSessionId,
   onSessionClick,
   selectedIndex,
@@ -579,8 +582,12 @@ export function SessionGroup({
       {/* Project/Worktree header */}
       <div className="text-xs text-muted-foreground px-1 flex items-center gap-1">
         <span className="font-medium">{entry.project_name}</span>
-        <span>/</span>
-        <span>{entry.worktree_name}</span>
+        {!isOrchestrator && (
+          <>
+            <span>/</span>
+            <span>{entry.worktree_name}</span>
+          </>
+        )}
       </div>
 
       {/* Sessions in this group */}

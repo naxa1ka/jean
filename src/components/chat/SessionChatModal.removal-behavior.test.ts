@@ -14,7 +14,7 @@ describe('SessionChatModal removal behavior', () => {
 
     expect(start).toBeGreaterThan(-1)
     expect(gesture).toContain('setLeftSidebarVisible(true)')
-    expect(gesture).toContain('const swipeGoesBack = isMobile && !isServer')
+    expect(gesture).toContain('const swipeGoesBack = isMobile && !isScratch')
     expect(gesture).toContain(
       'onSwipeBack: swipeGoesBack ? onClose : swipeOpenSidebar'
     )

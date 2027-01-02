@@ -14,7 +14,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/coollabsio/jean/internal/chat/model"
 	"github.com/coollabsio/jean/internal/chat/registry"
+	"github.com/coollabsio/jean/internal/chat/store"
+	"github.com/coollabsio/jean/internal/core"
+	"github.com/coollabsio/jean/internal/projects"
 )
 
 type fakeClock struct{ t time.Time }
@@ -416,5 +420,39 @@ func TestAwayMinutesHoldsBackPushWhileDesktopIsUsed(t *testing.T) {
 	}
 	if err := s.register(Device{InstallationID: "bad", Device: "b", AwayMinutes: 61}); err == nil {
 		t.Error("awayMinutes 61 accepted")
+	}
+}
+
+// An orchestrator's base worktree has no name of its own, so a push names only
+// the orchestrator.
+func TestSessionLookupNamesTheWorktreeExceptOnAnOrchestrator(t *testing.T) {
+	rt, err := core.NewRuntime(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.SaveProjectsData(rt, &projects.ProjectsData{
+		Projects: []projects.Project{
+			{ID: "p-git", Name: "coolify"},
+			{ID: "p-orc", Name: "Release lead", Orchestrator: true},
+		},
+		Worktrees: []projects.Worktree{
+			{ID: "w-git", ProjectID: "p-git", Name: "fix-login", Path: t.TempDir()},
+			{ID: "w-orc", ProjectID: "p-orc", Name: "orchestrator", Path: t.TempDir()},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lookup := sessionLookup(rt)
+	for _, c := range []struct{ session, worktree, body string }{
+		{"s-git", "w-git", "Finished · coolify / fix-login"},
+		{"s-orc", "w-orc", "Finished · Release lead"},
+	} {
+		if err := store.SaveMetadata(rt, &model.SessionMetadata{ID: c.session, WorktreeID: c.worktree, Name: "Chat"}); err != nil {
+			t.Fatal(err)
+		}
+		info := lookup(c.session)
+		if title, body := pushText(statusFinished, info, c.session, false); title != "Chat" || body != c.body || info.WorktreeID != c.worktree {
+			t.Errorf("%s: got %q, %q (worktree %q), want body %q", c.session, title, body, info.WorktreeID, c.body)
+		}
 	}
 }

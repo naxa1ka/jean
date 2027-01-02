@@ -1,22 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { fireEvent, render, screen } from '@/test/test-utils'
+import { fireEvent, render, screen, within } from '@/test/test-utils'
 import { ProjectsSidebar } from './ProjectsSidebar'
 import { useProjectsStore } from '@/store/projects-store'
 import { useUIStore } from '@/store/ui-store'
 import type * as EnvironmentModule from '@/lib/environment'
+import type { Project } from '@/types/projects'
 import type * as MobileShellModule from '@/lib/mobile-shell'
 
 const mocks = vi.hoisted(() => ({
   createFolder: vi.fn(),
   isMobile: false,
   hasLocalMachine: true,
+  projects: [] as Partial<Project>[],
+  treeProjects: [] as string[],
 }))
 
 vi.mock('@/services/projects', () => ({
-  useProjects: () => ({ data: [], isLoading: false, isError: false }),
+  useProjects: () => ({
+    data: mocks.projects,
+    isLoading: false,
+    isError: false,
+  }),
   useCreateFolder: () => ({ mutate: mocks.createFolder, isPending: false }),
   useRemoveServerProject: () => ({ mutate: vi.fn() }),
+  useCreateOrchestrator: () => ({ mutate: vi.fn(), isPending: false }),
+  useRemoveOrchestrator: () => ({ mutate: vi.fn() }),
+  useUpdateProjectSettings: () => ({ mutate: vi.fn(), isPending: false }),
   openServerProject: vi.fn(),
 }))
 vi.mock('@/hooks/useInstalledBackends', () => ({
@@ -37,7 +47,12 @@ vi.mock('@/lib/environment', async importOriginal => ({
   ...(await importOriginal<typeof EnvironmentModule>()),
   isNativeApp: () => false,
 }))
-vi.mock('./ProjectTree', () => ({ ProjectTree: () => null }))
+vi.mock('./ProjectTree', () => ({
+  ProjectTree: ({ projects }: { projects: Project[] }) => {
+    mocks.treeProjects = projects.map(project => project.id)
+    return null
+  },
+}))
 vi.mock('./RecentWorktreesList', () => ({
   RecentWorktreesList: ({ children }: { children?: React.ReactNode }) =>
     children,
@@ -48,6 +63,8 @@ describe('ProjectsSidebar header, footer and folder creation', () => {
     mocks.createFolder.mockReset()
     mocks.isMobile = false
     mocks.hasLocalMachine = true
+    mocks.projects = []
+    mocks.treeProjects = []
     useProjectsStore.setState({
       addProjectDialogOpen: false,
       selectedProjectId: null,
@@ -172,6 +189,29 @@ describe('ProjectsSidebar header, footer and folder creation', () => {
       fireEvent.contextMenu(chrome, { bubbles: true, cancelable: true })
     ).toBe(false)
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
+  })
+
+  it('shows orchestrators in their own section, not in the project tree', () => {
+    mocks.projects = [
+      { id: 'p1', name: 'alpha' },
+      { id: 'o1', name: 'Release lead', orchestrator: true },
+    ]
+    render(<ProjectsSidebar />)
+
+    expect(mocks.treeProjects).toEqual(['p1'])
+    expect(
+      within(screen.getByRole('list', { name: 'Orchestrators' })).getByText(
+        'Release lead'
+      )
+    ).toBeInTheDocument()
+  })
+
+  it('keeps the empty project list when there are only orchestrators', () => {
+    mocks.projects = [{ id: 'o1', name: 'Release lead', orchestrator: true }]
+    render(<ProjectsSidebar />)
+
+    expect(screen.getByText('No projects found')).toBeInTheDocument()
+    expect(screen.getByText('Release lead')).toBeInTheDocument()
   })
 
   it('offers New project in the empty project list', async () => {

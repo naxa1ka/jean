@@ -11,7 +11,7 @@ import {
 import { useLocalDashboardEnabled } from '@/lib/remote-connections'
 import { invokeForServer } from '@/lib/transport'
 import { useProjects } from '@/services/projects'
-import { isFolder, isServerProject, type Project } from '@/types/projects'
+import { isFolder, isScratchProject, type Project } from '@/types/projects'
 import { LOCAL_SERVER_ID, type ServerId } from '@/types/server-resource'
 
 export const CROSS_SERVER_CAPABILITY = 'cross_server_worktrees'
@@ -130,7 +130,7 @@ export function buildProjectServerTargets({
   )
   const existing: Extract<ProjectServerTarget, { kind: 'existing' }>[] = []
   for (const project of projects) {
-    if (isFolder(project) || isServerProject(project)) continue
+    if (isFolder(project) || isScratchProject(project)) continue
     const serverId = projectServerId(project)
     const server = serverById.get(serverId)
     if (!server) continue
@@ -386,7 +386,7 @@ export function useProjectRepoKeys(
     const keys = new Map<string, string>()
     if (!active) return keys
     for (const project of projects) {
-      if (isFolder(project) || isServerProject(project)) continue
+      if (isFolder(project) || isScratchProject(project)) continue
       const origin = originUrls.get(projectServerId(project))?.[
         rawProjectId(project)
       ]

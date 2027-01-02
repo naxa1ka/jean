@@ -69,7 +69,15 @@ describe('LinkedProjectsModal', () => {
       project({ id: 'coolify-io', name: 'coolify.io' }),
       project({ id: 'coolpack', name: 'coolpack' }),
       project({ id: 'folder', name: 'folder', is_folder: true }),
+      project({ id: 'orc', name: 'Release lead', orchestrator: true }),
     ]
+  })
+
+  it('does not offer orchestrators', () => {
+    renderModal()
+
+    expect(screen.getByText('coolpack')).toBeInTheDocument()
+    expect(screen.queryByText('Release lead')).toBeNull()
   })
 
   it('adds the selected visible project with ArrowDown and Enter', async () => {

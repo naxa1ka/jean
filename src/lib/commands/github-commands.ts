@@ -24,7 +24,7 @@ export const githubCommands: AppCommand[] = [
       setNewWorktreeModalDefaultTab('issues')
       setNewWorktreeModalOpen(true)
     },
-    isAvailable: context => context.hasSelectedProject(),
+    isAvailable: context => context.hasSelectedGitProject(),
   },
 
   {
@@ -41,7 +41,7 @@ export const githubCommands: AppCommand[] = [
       setNewWorktreeModalDefaultTab('prs')
       setNewWorktreeModalOpen(true)
     },
-    isAvailable: context => context.hasSelectedProject(),
+    isAvailable: context => context.hasSelectedGitProject(),
   },
 
   {
@@ -77,7 +77,7 @@ export const githubCommands: AppCommand[] = [
       })
     },
     isAvailable: context => {
-      if (!context.hasSelectedProject()) return false
+      if (!context.hasSelectedGitProject()) return false
       const { selectedProjectId } = useProjectsStore.getState()
       const projects = context.queryClient.getQueryData<Project[]>(
         projectsQueryKeys.list()

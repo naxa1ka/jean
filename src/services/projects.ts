@@ -669,7 +669,7 @@ async function openBaseSessionForProject(
   }
 }
 
-/** Select a server project and open its chat (base session). */
+/** Select a server or orchestrator project and open its chat (base session). */
 export function openServerProject(
   projectId: string,
   queryClient: ReturnType<typeof useQueryClient>
@@ -4248,6 +4248,59 @@ export function useRemoveServerProject() {
     onError: error => {
       logger.error('Failed to remove server', { error })
       toast.error('Failed to remove server', {
+        description: error instanceof Error ? error.message : String(error),
+      })
+    },
+  })
+}
+
+/** Hook to create an orchestrator on a Jean and open its chat. */
+export function useCreateOrchestrator() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({
+      name,
+      serverId,
+    }: {
+      name: string
+      /** Jean that stores the orchestrator and runs its sessions */
+      serverId: string
+    }): Promise<Project> =>
+      serverId === LOCAL_SERVER_ID
+        ? invoke<Project>('create_orchestrator', { name })
+        : invokeForServer<Project>(serverId, 'create_orchestrator', { name }),
+    onSuccess: project => {
+      invalidateProjectLists(queryClient)
+      toast.success(`Added orchestrator: ${project.name}`)
+      openServerProject(project.id, queryClient)
+    },
+    onError: error => {
+      logger.error('Failed to create orchestrator', { error })
+      toast.error('Failed to create orchestrator', {
+        description: error instanceof Error ? error.message : String(error),
+      })
+    },
+  })
+}
+
+/** Hook to remove an orchestrator with its own chat and folder. */
+export function useRemoveOrchestrator() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async (projectId: string): Promise<void> => {
+      await invoke('remove_orchestrator', { projectId })
+    },
+    onSuccess: (_data, projectId) => {
+      invalidateProjectLists(queryClient)
+      const { selectedProjectId, selectProject } = useProjectsStore.getState()
+      if (selectedProjectId === projectId) selectProject(null)
+      toast.success('Orchestrator removed')
+    },
+    onError: error => {
+      logger.error('Failed to remove orchestrator', { error })
+      toast.error('Failed to remove orchestrator', {
         description: error instanceof Error ? error.message : String(error),
       })
     },

@@ -7,6 +7,8 @@ import {
   SessionGroup,
   type SessionWithContext,
 } from './LoadContextItems'
+import { useProjects } from '@/services/projects'
+import { isOrchestratorProject } from '@/types/projects'
 import type { SavedContext, AllSessionsEntry } from '@/types/chat'
 import type { AttachedSavedContext } from '@/types/github'
 
@@ -79,6 +81,7 @@ export function ContextsTab({
   onDeleteContext,
   onSessionClick,
 }: ContextsTabProps) {
+  const { data: projects } = useProjects()
   const isEmpty =
     !hasContexts && !hasSessions && !hasAttachedContexts && !isLoading && !error
 
@@ -193,6 +196,10 @@ export function ContextsTab({
                     <SessionGroup
                       key={entry.worktree_id}
                       entry={entry}
+                      isOrchestrator={projects.some(
+                        p =>
+                          p.id === entry.project_id && isOrchestratorProject(p)
+                      )}
                       generatingSessionId={generatingSessionId}
                       onSessionClick={onSessionClick}
                       selectedIndex={selectedIndex}

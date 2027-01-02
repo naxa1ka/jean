@@ -9,7 +9,11 @@ import type * as PreferencesModule from '@/services/preferences'
 import type * as ProjectsModule from '@/services/projects'
 
 const mocks = vi.hoisted(() => ({
-  projects: [] as { id: string; server?: { host: string } }[],
+  projects: [] as {
+    id: string
+    server?: { host: string }
+    orchestrator?: boolean
+  }[],
   isMobile: false,
   isNativeApp: false,
   preferences: {
@@ -151,9 +155,7 @@ describe('NewWorktreeModal investigation selector', () => {
       screen.getByRole('button', { name: 'Choose backend and model' })
     )
     await user.click(screen.getByRole('tab', { name: 'Claude' }))
-    await user.click(
-      within(screen.getByRole('listbox')).getByText('Opus 5.6')
-    )
+    await user.click(within(screen.getByRole('listbox')).getByText('Opus 5.6'))
     mocks.preferences = { ...mocks.preferences }
     rerender(<NewWorktreeModal />)
     expect(
@@ -200,9 +202,12 @@ describe('NewWorktreeModal background hint', () => {
   })
 })
 
-describe('NewWorktreeModal for servers', () => {
-  it('closes without rendering when the selected project is a server', () => {
-    mocks.projects = [{ id: 'srv', server: { host: 'example.com' } }]
+describe('NewWorktreeModal for machines and orchestrators', () => {
+  it.each([
+    { id: 'srv', server: { host: 'example.com' } },
+    { id: 'srv', orchestrator: true },
+  ])('closes without rendering for %o', project => {
+    mocks.projects = [project]
     useProjectsStore.setState({ selectedProjectId: 'srv' })
     render(<NewWorktreeModal />)
 

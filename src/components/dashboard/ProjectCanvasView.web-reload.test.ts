@@ -7,6 +7,13 @@ describe('ProjectCanvasView web reload recovery', () => {
     'utf8'
   )
 
+  it('always opens the base chat of a machine or an orchestrator', () => {
+    expect(source).toContain('const isScratch = isScratchProject(project)')
+    expect(source).toMatch(
+      /if \(!isScratch \|\| selectedWorktreeModal\) return\s+const base = readyWorktrees\.find\(isBaseSession\)\s+if \(base\) openWorktreeModal\(base\.id, base\.path\)/
+    )
+  })
+
   it('restores the open session modal and active session', () => {
     expect(source).toContain('consumeWebReloadState(projectId)')
     expect(source).toContain('setActiveSession(')

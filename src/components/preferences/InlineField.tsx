@@ -22,6 +22,7 @@ export function InlineField({
   layout = 'inline',
   htmlFor,
   className,
+  hidden = false,
   children,
 }: {
   id?: string
@@ -33,8 +34,11 @@ export function InlineField({
   layout?: 'inline' | 'stacked'
   htmlFor?: string
   className?: string
+  /** The setting does not apply here: render nothing. */
+  hidden?: boolean
   children?: ReactNode
 }) {
+  if (hidden) return null
   const inline = layout === 'inline'
   return (
     <div

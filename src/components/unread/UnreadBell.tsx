@@ -42,6 +42,8 @@ import {
   useTrackedServerSources,
 } from '@/services/multi-server-sessions'
 import { usePreferences } from '@/services/preferences'
+import { useProjects } from '@/services/projects'
+import { isOrchestratorProject } from '@/types/projects'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
@@ -126,14 +128,15 @@ function sessionItemOf(item: TrackedItemEntry, session: Session): UnreadItem {
   }
 }
 
-/** `project · worktree [· server]` line of every bell row. */
+/** `project · worktree [· server]` line of every bell row. An orchestrator shows only its name. */
 function RowContext({
   projectName,
   worktreeName,
   serverName,
 }: {
   projectName: string
-  worktreeName: string
+  /** Undefined for an orchestrator */
+  worktreeName: string | undefined
   serverName?: string
 }) {
   return (
@@ -141,7 +144,7 @@ function RowContext({
       <span className="shrink-0 font-medium uppercase tracking-wider">
         {projectName}
       </span>
-      <span className="truncate">· {worktreeName}</span>
+      {worktreeName && <span className="truncate">· {worktreeName}</span>}
       {serverName && <span className="truncate">· {serverName}</span>}
     </span>
   )
@@ -282,6 +285,11 @@ export function UnreadBell() {
   const isMobile = useIsMobile()
   const showDesktopKeyboardAffordances = isNativeApp() && !isMobile
   const queryClient = useQueryClient()
+  const { data: projects } = useProjects()
+  const orchestratorIds = useMemo(
+    () => new Set(projects.filter(isOrchestratorProject).map(p => p.id)),
+    [projects]
+  )
   const unreadCount = useUnreadCount()
   const { data: preferences } = usePreferences()
   const animationEnabled =
@@ -952,7 +960,11 @@ export function UnreadBell() {
                         <div className="flex items-center gap-1.5">
                           <RowContext
                             projectName={item.project_name}
-                            worktreeName={item.worktree_name}
+                            worktreeName={
+                              orchestratorIds.has(item.project_id)
+                                ? undefined
+                                : item.worktree_name
+                            }
                             serverName={item.serverName}
                           />
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -966,7 +978,10 @@ export function UnreadBell() {
                         </div>
                         <span className="flex items-center gap-1.5 text-[13px]">
                           <span className="truncate">
-                            {item.session?.name ?? item.worktree_name}
+                            {item.session?.name ??
+                              (orchestratorIds.has(item.project_id)
+                                ? item.project_name
+                                : item.worktree_name)}
                           </span>
                           <SessionMarkChips
                             labels={item.marks}
@@ -1033,7 +1048,11 @@ export function UnreadBell() {
                       <div className="flex items-center gap-1.5">
                         <RowContext
                           projectName={item.projectName}
-                          worktreeName={item.worktreeName}
+                          worktreeName={
+                            orchestratorIds.has(item.projectId)
+                              ? undefined
+                              : item.worktreeName
+                          }
                           serverName={item.serverName}
                         />
                         <span className="ml-auto flex shrink-0 items-center gap-1.5">

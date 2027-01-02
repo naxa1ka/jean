@@ -15,7 +15,12 @@ import {
   loadSession,
 } from '@/services/chat'
 import { isTauri, saveWorktreePr, projectsQueryKeys } from '@/services/projects'
-import type { Project, Worktree } from '@/types/projects'
+import type { MultiServerProject } from '@/services/multi-server-projects'
+import {
+  isOrchestratorProject,
+  type Project,
+  type Worktree,
+} from '@/types/projects'
 import { preferencesQueryKeys } from '@/services/preferences'
 import type {
   AppPreferences,
@@ -261,6 +266,19 @@ function lookupSessionLabel(
         projectsQueryKeys.list()
       )
       projectName = projects?.find(p => p.id === match.project_id)?.name
+      const orchestrator = [
+        ...(projects ?? []).map(p => ({ ...p, key: p.id })),
+        ...queryClient
+          .getQueriesData<MultiServerProject[]>({
+            queryKey: ['multi-server', 'projects'],
+          })
+          .flatMap(([, remote]) => remote ?? []),
+      ].find(p => p.key === match.project_id && isOrchestratorProject(p))
+      // An orchestrator shows only its name, not its base worktree
+      if (orchestrator) {
+        projectName = orchestrator.name
+        worktreeName = undefined
+      }
       break
     }
   }

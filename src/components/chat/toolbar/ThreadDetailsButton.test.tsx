@@ -55,12 +55,14 @@ vi.mock('@/lib/platform', async importOriginal => ({
 
 beforeEach(() => {
   git.scripts = []
+  git.project = { id: 'project-1' }
   platform.openExternal.mockClear()
   environment.mobile = false
   environment.claudeReady = false
   environment.claudeUsage = undefined
 })
 const git = vi.hoisted(() => ({
+  project: { id: 'project-1' } as { id: string; orchestrator?: boolean },
   status: undefined as unknown,
   scripts: [] as { name: string; command: string; args: string[] }[],
 }))
@@ -79,7 +81,7 @@ vi.mock('@/services/projects', () => ({
         }
       : undefined,
   }),
-  useProjects: () => ({ data: [{ id: 'project-1' }] }),
+  useProjects: () => ({ data: [git.project] }),
   usePackageScripts: (path: string | null) => ({
     data: path ? git.scripts : [],
     isLoading: false,
@@ -146,6 +148,20 @@ describe('ThreadDetailsButton', () => {
       type: 'uncommitted',
     })
     window.removeEventListener('open-git-diff', onDiff)
+  })
+
+  it('shows no branch, PR or scripts for an orchestrator', async () => {
+    const user = userEvent.setup()
+    git.project = { id: 'project-1', orchestrator: true }
+    git.scripts = [{ name: 'dev', command: 'bun', args: ['run', 'dev'] }]
+    renderDetails({ prUrl: 'https://github.com/o/r/pull/42', prNumber: 42 })
+
+    await user.click(screen.getByRole('button', { name: /^details/i }))
+
+    expect(screen.queryByText('feature-x')).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /PR #42/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /scripts/i })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Open in' })).toBeVisible()
   })
 
   it('shows only MCP servers and usage on the worktree list', async () => {

@@ -69,14 +69,16 @@ import {
   performGitPull,
   performGitSync,
 } from '@/services/git-status'
-import type {
-  RevertCommitResponse,
-  CreatePrResponse,
-  DetectPrResponse,
-  MergeConflictsResponse,
-  MergePrResponse,
-  ReviewJob,
-  StartReviewJobResponse,
+import {
+  isOrchestratorProject,
+  isScratchProject,
+  type RevertCommitResponse,
+  type CreatePrResponse,
+  type DetectPrResponse,
+  type MergeConflictsResponse,
+  type MergePrResponse,
+  type ReviewJob,
+  type StartReviewJobResponse,
 } from '@/types/projects'
 import type { Session } from '@/types/chat'
 import {
@@ -475,13 +477,16 @@ export function MagicModal() {
   const project = worktree
     ? projects?.find(p => p.id === worktree.project_id)
     : null
-  const isServerProject = !!project?.server
-  // Magic commands (git, GitHub, review) do not apply to servers (Servers tab).
+  const isOrchestrator = !!project && isOrchestratorProject(project)
+  const isScratch = !!project && isScratchProject(project)
+  // Magic commands (git, GitHub, review) do not apply to machines or orchestrators.
   useEffect(() => {
-    if (!magicModalOpen || !isServerProject) return
+    if (!magicModalOpen || !isScratch) return
     setMagicModalOpen(false)
-    toast.info('Magic commands are not available for servers')
-  }, [isServerProject, magicModalOpen, setMagicModalOpen])
+    toast.info(
+      `Magic commands are not available for ${isOrchestrator ? 'orchestrators' : 'servers'}`
+    )
+  }, [isScratch, isOrchestrator, magicModalOpen, setMagicModalOpen])
   const opencodeModelOptions = useMemo(() => {
     const models = availableOpencodeModels?.length
       ? availableOpencodeModels

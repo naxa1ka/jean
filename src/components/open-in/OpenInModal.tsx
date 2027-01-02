@@ -46,6 +46,7 @@ import {
   useWorktree,
   usePorts,
 } from '@/services/projects'
+import { isOrchestratorProject } from '@/types/projects'
 import type { GitRepoOwner } from '@/services/git-status'
 import {
   useLoadedIssueContexts,
@@ -161,6 +162,10 @@ export function OpenInModal() {
     () => projects?.find(project => project.id === selectedProjectId),
     [projects, selectedProjectId]
   )
+  const ownerProject = worktree
+    ? projects?.find(project => project.id === worktree.project_id)
+    : selectedProject
+  const isOrchestrator = !!ownerProject && isOrchestratorProject(ownerProject)
   const canOpenFinder = canOpenInFinder(
     worktree?.serverId ?? selectedProject?.serverId
   )
@@ -241,6 +246,7 @@ export function OpenInModal() {
       if (opt.id === 'editor') return canOpenEditor
       if (opt.id === 'terminal') return canOpenTerminal
       if (opt.id === 'finder') return canOpenFinder
+      if (opt.id === 'github') return !isOrchestrator
       return true
     })
   }, [
@@ -249,6 +255,7 @@ export function OpenInModal() {
     canOpenFinder,
     canOpenEditor,
     canOpenTerminal,
+    isOrchestrator,
     worktree?.pr_url,
     worktree?.pr_number,
     forgeLabels.name,

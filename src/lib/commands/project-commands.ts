@@ -89,7 +89,8 @@ export const projectCommands: AppCommand[] = [
     keywords: ['worktree', 'new', 'draft', 'prompt', 'start', 'compose'],
     shortcut: 'mod+shift+n',
 
-    isAvailable: context => isDesktopWindow() && context.hasSelectedProject(),
+    isAvailable: context =>
+      isDesktopWindow() && context.hasSelectedGitProject(),
 
     execute: () => {
       openWorktreeDraftForSelectedProject()
@@ -105,7 +106,7 @@ export const projectCommands: AppCommand[] = [
     group: 'projects',
     keywords: ['import', 'worktree', 'existing', 'git', 'unmanaged'],
 
-    isAvailable: context => context.hasSelectedProject(),
+    isAvailable: context => context.hasSelectedGitProject(),
 
     execute: () => {
       const projectId = useProjectsStore.getState().selectedProjectId
