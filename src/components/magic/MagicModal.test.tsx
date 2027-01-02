@@ -12,6 +12,7 @@ import { MagicModal } from './MagicModal'
 import type { CliBackend } from '@/types/preferences'
 import { queryClient } from '@/lib/query-client'
 import { chatQueryKeys } from '@/services/chat'
+import type { Project } from '@/types/projects'
 
 const mocks = vi.hoisted(() => {
   const worktree = {
@@ -66,6 +67,7 @@ const mocks = vi.hoisted(() => {
     preferencesServerId: vi.fn(),
     worktreePaths: {} as Record<string, string>,
     worktree,
+    projectOverrides: {} as Partial<Project>,
     customCommands: [] as {
       id: string
       name: string
@@ -197,6 +199,7 @@ vi.mock('@/services/projects', () => ({
         name: 'Project',
         path: '/repo',
         default_branch: 'main',
+        ...mocks.projectOverrides,
       },
     ],
   }),
@@ -366,6 +369,7 @@ describe('MagicModal manual PR link', () => {
     mocks.installedBackends = ['claude', 'codex']
     mocks.resolveConflictsBackend = 'codex'
     mocks.customCommands = []
+    mocks.projectOverrides = {}
     mocks.isNativeApp = false
     mocks.invokeMock.mockImplementation((command: string) => {
       if (command === 'detect_and_link_pr') return Promise.resolve(null)
@@ -378,6 +382,16 @@ describe('MagicModal manual PR link', () => {
       }
       return Promise.resolve(null)
     })
+  })
+
+  it.each([
+    ['an orchestrator', { orchestrator: true }, true],
+    ['a git project', {}, false],
+  ])('on %s, closes itself: %o -> %s', (_name, overrides, closes) => {
+    mocks.projectOverrides = overrides
+    render(<MagicModal />)
+
+    expect(mocks.setMagicModalOpen.mock.calls).toEqual(closes ? [[false]] : [])
   })
 
   it.each([
