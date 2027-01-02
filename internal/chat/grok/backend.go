@@ -321,6 +321,7 @@ type grokCancelledDone struct {
 	SessionID      string `json:"session_id"`
 	WaitingForPlan bool   `json:"waiting_for_plan"`
 	WorktreeID     string `json:"worktree_id"`
+	Quiet          bool   `json:"quiet,omitempty"`
 }
 
 func resumeTail(rt *core.Runtime, req backend.ResumeRequest, pid int) {
@@ -340,7 +341,7 @@ func resumeTail(rt *core.Runtime, req backend.ResumeRequest, pid int) {
 		return
 	}
 	if response.Cancelled {
-		if err := rt.Emit(backend.EventDone, grokCancelledDone{Content: response.Content, SessionID: sessionID, WorktreeID: worktreeID}); err != nil {
+		if err := rt.Emit(backend.EventDone, grokCancelledDone{Content: response.Content, SessionID: sessionID, WorktreeID: worktreeID, Quiet: backend.DoneQuiet(rt, sessionID, false)}); err != nil {
 			log.Printf("Failed to emit chat:done event: %v", err)
 		}
 	}

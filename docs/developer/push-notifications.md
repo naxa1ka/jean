@@ -111,6 +111,7 @@ The keys are snake_case and stable. A missing or invalid file starts an empty li
 - The server waits one second before it sends `Finished`. It waits again if a send still holds the session claim. A new `chat:sending` cancels the pending push and resets the finish dedupe window for that session. The sender also skips `Finished` if prompts remain queued, unless the queue is waiting for user input. Other statuses go out immediately.
 - Dedupe: the same session and status within 5 s are sent once. A turn can emit `chat:done` more than once (backend and `send_chat_message`), so this matters.
 - `chat:cancelled` marks the session's `Finished` as already sent, so a stopped turn's later `chat:done` sends nothing.
-- A Claude turn that ends on a question tool arrives as a plain `chat:done` and is sent as `Finished`. The desktop shows `Needs your input` for it because it inspects the tool calls.
+- A Claude turn that ends on a question tool arrives as a plain `chat:done` and is sent as `Finished`. The desktop shows `Needs your input` for it because it inspects the tool calls. For a child of an orchestrator, and for each `quiet` finish, the sender reads the metadata and sends the waiting status instead.
+- `quiet: true` on `chat:done` or `chat:error` sends nothing, unless the session waits for the user: see [notifications.md](notifications.md#quiet-notifications-for-orchestrator-children).
 
 When you add an event that the frontend answers with "Needs your input", add it to `needsInputEvents` in `internal/push/service.go`.

@@ -196,12 +196,13 @@ func GetUnreadSessionCount(rt *core.Runtime) (int, error) {
 		return 0, err
 	}
 	count := 0
+	children := store.NewUnreadChildren(rt, data)
 	for _, project := range data.Projects {
 		for _, worktree := range data.WorktreesForProject(project.ID) {
 			if worktree.ArchivedAt != nil {
 				continue
 			}
-			ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+			ids, err := unreadSessionIDs(rt, children, worktree)
 			if err != nil {
 				return 0, err
 			}
@@ -219,12 +220,13 @@ func ListUnreadSessions(rt *core.Runtime) (model.AllSessionsResponse, error) {
 		return model.AllSessionsResponse{}, err
 	}
 	entries := []model.AllSessionsEntry{}
+	children := store.NewUnreadChildren(rt, data)
 	for _, project := range data.Projects {
 		for _, worktree := range data.WorktreesForProject(project.ID) {
 			if worktree.ArchivedAt != nil {
 				continue
 			}
-			ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+			ids, err := unreadSessionIDs(rt, children, worktree)
 			if err != nil {
 				return model.AllSessionsResponse{}, err
 			}
@@ -259,6 +261,42 @@ func allSessionsEntry(project *projects.Project, worktree *projects.Worktree, se
 		WorktreePath: worktree.Path,
 		Sessions:     sessions,
 	}
+}
+
+// unreadSessionIDs returns the sessions of a worktree that the unread bell
+// counts and lists, without the children that need no attention.
+func unreadSessionIDs(rt *core.Runtime, children *store.UnreadChildren, worktree *projects.Worktree) ([]string, error) {
+	ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+	return slices.DeleteFunc(ids, func(id string) bool { return children.Hides(worktree, id) }), err
+}
+
+// MarkHandledChildrenOpened marks the unread children that the bell hides as
+// opened. Call it before the orchestrator is removed: without their link they
+// are normal sessions, and the bell would show all of them.
+func MarkHandledChildrenOpened(rt *core.Runtime, orchestratorID string) error {
+	data, err := projects.LoadProjectsData(rt)
+	if err != nil {
+		return err
+	}
+	children := store.NewUnreadChildren(rt, data)
+	var handled []string
+	for i := range data.Worktrees {
+		worktree := &data.Worktrees[i]
+		orchestrator := data.OrchestratorFor(worktree)
+		if orchestrator == nil || orchestrator.ID != orchestratorID || worktree.ArchivedAt != nil {
+			continue
+		}
+		ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if children.Hides(worktree, id) {
+				handled = append(handled, id)
+			}
+		}
+	}
+	return SetSessionsLastOpenedBulk(rt, handled)
 }
 
 // unreadSessionIDsForWorktree returns the unread sessions of a worktree from

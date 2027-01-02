@@ -113,6 +113,28 @@ try {
 }
 ```
 
+## Quiet notifications for orchestrator children
+
+The children of an orchestrator do not disturb the user, except when the user must act or nobody else handles a failure. Normal sessions notify as always.
+
+| Event                            | Child of an orchestrator                          | Orchestrator chat                       |
+| -------------------------------- | ------------------------------------------------- | --------------------------------------- |
+| Finished                         | silent if an orchestrator will go on, else notify | silent while a child works, else notify |
+| Failed                           | silent if a lead gets the result, else notify     | notify                                  |
+| Question, permission, plan ready | notify                                            | notify                                  |
+| Login error                      | notify                                            | notify                                  |
+
+- One rule decides: `RunEndQuiet` in `internal/chat/store/quiet.go`. On a read error it notifies.
+- The answer travels on the event: `chat:done` and `chat:error` carry `quiet: true`. The rule runs when the event is emitted, because the delegation link is disarmed right after the send returns. Do not ask the rule again later. A new emitter of `chat:done` must set the flag (`backend.DoneQuiet`).
+- The client only reads the flag (`useStreamingEvents.ts`): a quiet event updates the state, but plays no sound and shows no banner. A server without the flag notifies as before.
+- The phone push reads the same flag. Some backends emit `chat:done` before the question or plan is saved, so a quiet finish is dropped only in `send`, after a look at the metadata. If the session waits by then, the push is `Needs your input` or `Plan ready for review`.
+- The unread bell has no event, so `UnreadChildren` in the same file decides from saved data. A child is in the bell when it waits for the user, when it failed and no lead got the result, or when it finished and nobody went on after it. The count and the list use the same helper, because the bell waits until they agree. A finished child is still marked as unread in the tabs of its own worktree.
+- An armed link proves only that a result was ordered. `LinkOpen` says if it will still come: the user can close a child's question or plan without a new run (skip it, approve it in another session), and then the link stays armed for nothing. Such a child silences nobody and holds no result of its siblings.
+- A lead with a held queue (`QueueHoldReason`: the provider rejected its last run, or it was stopped) keeps a result without a turn. It does not count as "gets the result".
+- A scheduled wakeup does not count as work: the server only announces it (`chat:wakeup_fired`), and a connected client queues the prompt. Without an open client nothing goes on, so a finish with a pending wakeup notifies.
+- Before an orchestrator is removed, `MarkHandledChildrenOpened` marks the children that the bell hides as opened. Without it, all of them would come into the bell as normal sessions.
+- An error after partial output, and a login error, are saved as a cancelled run. The lead of an orchestrator's child gets them as `failed` with the error text (`internal/chat/queue/turnerror.go`). Known limit: the bell treats such a run as finished.
+
 ## Implementation Details
 
 ### Frontend (TypeScript)

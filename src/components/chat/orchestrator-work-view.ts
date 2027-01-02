@@ -131,7 +131,21 @@ function liveState(session: Session, status: SessionStatus): WorkState | null {
   if (isActionableWaitingStatus(status)) return 'needs_user'
   // A scheduled session goes on by itself.
   if (isRunning(status) || status === 'scheduled') return 'running'
-  return session.last_run_status === 'crashed' ? 'failed' : null
+  const rejected =
+    session.last_run_status === 'cancelled' &&
+    session.last_run_provider_rejected
+  return rejected || session.last_run_status === 'crashed' ? 'failed' : null
+}
+
+/** The state of a session, with what the orchestrator saved about it. */
+function workState(
+  session: Session,
+  status: SessionStatus,
+  saved?: WorkState
+): WorkState {
+  // A session that stopped is in review until somebody says what that means.
+  const resting = saved && saved !== 'running' ? saved : 'review'
+  return liveState(session, status) ?? resting
 }
 
 /** Each new worktree has a "Session 1" that nobody used. */
@@ -143,6 +157,18 @@ function isUnused(session: Session, status: SessionStatus): boolean {
     session.last_message_at === undefined &&
     !session.message_count
   )
+}
+
+/**
+ * The state of a child that no item names; null when nobody used it. The
+ * orchestrator line on a project page counts with it, so that it agrees with
+ * the work tree.
+ */
+export function childWorkState(
+  session: Session,
+  status: SessionStatus
+): WorkState | null {
+  return isUnused(session, status) ? null : workState(session, status)
 }
 
 /** Rows and groups of the work panel. Pure: all live state comes in. */
@@ -164,14 +190,13 @@ export function buildWorkView(
     fallbackSessionId?: string
   ): WorkRow => {
     const status = session && statusOf(session)
-    const live = session && status ? liveState(session, status) : null
-    // The session stopped, and nobody said what that means yet.
-    const resting =
-      session && (!saved || saved.state === 'running') ? 'review' : null
     const sessionId = session?.id ?? fallbackSessionId
     return {
       ...row,
-      state: live ?? resting ?? saved?.state ?? 'review',
+      state:
+        session && status
+          ? workState(session, status, saved?.state)
+          : (saved?.state ?? 'review'),
       projectName: source?.projectName ?? saved?.project ?? '',
       prUrl: httpsUrl(saved?.prUrl) ?? httpsUrl(source?.worktree.pr_url),
       time: !session
@@ -227,7 +252,7 @@ export function buildWorkView(
       if (
         shownSessions.has(session.id) ||
         !source.isChild(session) ||
-        isUnused(session, statusOf(session))
+        !childWorkState(session, statusOf(session))
       ) {
         continue
       }

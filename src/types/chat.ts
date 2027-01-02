@@ -432,6 +432,8 @@ export interface Session {
   terminal_label?: string
   /** Status of the last run (for immediate status on app restart) */
   last_run_status?: RunStatus
+  /** The provider rejected the last run (status `cancelled`). Older servers omit it. */
+  last_run_provider_rejected?: boolean
   /** Execution mode of the last run (plan/build/yolo) */
   last_run_execution_mode?: ExecutionMode
   /** Unix timestamp when the last run started */
@@ -642,6 +644,8 @@ export interface DoneEvent {
    * leading-space word fragments cannot leave a glued optimistic message.
    */
   content?: string | null
+  /** The backend decided that the user needs no notification. */
+  quiet?: boolean
 }
 
 /**
@@ -694,6 +698,8 @@ export interface ErrorEvent {
   session_id: string
   worktree_id: string // Kept for backward compatibility
   error: string
+  /** The backend decided that the user needs no notification. */
+  quiet?: boolean
 }
 
 /**

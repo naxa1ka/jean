@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
+	"github.com/coollabsio/jean/internal/chat/registry"
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/projects"
 )
@@ -258,6 +260,78 @@ func TestAChildThatNeedsTheUserReportsAtOnce(t *testing.T) {
 	}
 }
 
+// The user can close a question without a new run. That child stays armed, but
+// its siblings must not wait for it.
+func TestAClosedQuestionDoesNotHoldASiblingsResult(t *testing.T) {
+	e := newEnv(t)
+	e.lead("root")
+	e.child("asked")
+	e.child("b")
+	must(t, e.arm("root", "asked"))
+	must(t, e.arm("root", "b"))
+	e.completedRun("asked")
+	e.waitFor("asked", ptr("question"))
+	reportRunEnd(e.rt, "asked", nil)
+	e.waitFor("asked", nil)
+	e.completedRun("b")
+	reportRunEnd(e.rt, "b", nil)
+	got := e.messages("root")
+	if len(got) != 2 || got[1] != update(block("b", "done", "Fixed the bug.")) {
+		t.Fatalf("got %q", got)
+	}
+	// An answer still brings its result.
+	e.completedRun("asked")
+	reportRunEnd(e.rt, "asked", nil)
+	if got := e.messages("root"); e.link("asked").Armed || len(got) != 3 {
+		t.Fatalf("after the answer: %q", got)
+	}
+}
+
+// The wait is cleared before the run of the answer is saved. In between only
+// the send shows that the child works.
+func TestAnAnswerThatStartsItsRunHoldsTheBatchAndIsStopped(t *testing.T) {
+	answering := func(t *testing.T) (*env, *registry.SendClaim) {
+		e := newEnv(t)
+		e.lead("root")
+		for _, id := range []string{"asked", "b"} {
+			e.child(id)
+			must(t, e.arm("root", id))
+		}
+		e.completedRun("asked")
+		e.waitFor("asked", ptr("question"))
+		reportRunEnd(e.rt, "asked", nil)
+		e.waitFor("asked", nil)
+		claim, ok := registry.TryAcquireSendClaim("asked")
+		if !ok {
+			t.Fatal("no claim")
+		}
+		t.Cleanup(claim.Release)
+		return e, claim
+	}
+	t.Run("a send that fails before its run flushes the batch", func(t *testing.T) {
+		e, claim := answering(t)
+		e.completedRun("b")
+		reportRunEnd(e.rt, "b", nil)
+		if got := e.messages("root"); len(got) != 1 {
+			t.Fatalf("not held: %q", got)
+		}
+		claim.Release()
+		reportRunEnd(e.rt, "asked", ptr("no such model"))
+		got := e.messages("root")
+		if len(got) != 2 || !strings.Contains(got[1], "session: asked\nworktree: wt\nname: Child\nstatus: failed\n---\nError: no such model") ||
+			!strings.Contains(got[1], block("b", "done", "Fixed the bug.")) {
+			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("a stop of the lead stops it", func(t *testing.T) {
+		e, _ := answering(t)
+		must(t, CancelChildren(e.rt, "root"))
+		if link := e.link("asked"); link.Armed || !link.Stopped {
+			t.Fatalf("link %+v", link)
+		}
+	})
+}
+
 func TestQuestionCancelledCrashedAndUnarmedRuns(t *testing.T) {
 	e := newEnv(t)
 	e.lead("root")
@@ -289,6 +363,75 @@ func TestQuestionCancelledCrashedAndUnarmedRuns(t *testing.T) {
 	reportRunEnd(e.rt, "typed", nil)
 	if len(e.messages("root")) != 3 {
 		t.Fatal("unarmed run reported")
+	}
+}
+
+// An error after partial output is saved as a cancelled run. The lead of an
+// orchestrator's child reads the error; other leads read "cancelled" as before.
+func TestErrorAfterPartialOutputReachesTheLeadOfAnOrchestratorChild(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		orchestrator bool
+		stopped      bool
+		want         string
+	}{
+		{"child", true, false, block("a", "failed", "Error: overloaded\n\nFixed the bug.")},
+		{"child the user stopped", true, true, block("a", "cancelled", "Fixed the bug.")},
+		{"normal delegation", false, false, block("a", "cancelled", "Fixed the bug.")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			startTurnErrorListener(e.rt)
+			if c.orchestrator {
+				e.orchestrate()
+			}
+			e.lead("root")
+			e.child("a")
+			must(t, e.arm("root", "a"))
+			must(t, e.startRun("a").Cancel(ptr("asst-1"), nil))
+			events := backend.NewEvents(e.rt, "a", "wt")
+			events.Error("overloaded")
+			if c.stopped {
+				events.Cancelled(nil, nil)
+			}
+			reportRunEnd(e.rt, "a", nil)
+			if got := e.messages("root"); !slices.Equal(got, []string{update(c.want)}) {
+				t.Fatalf("got %q", got)
+			}
+		})
+	}
+}
+
+// orchestrate links "wt" to an orchestrator.
+func (e *env) orchestrate() {
+	e.t.Helper()
+	must(e.t, projects.UpdateProjectsData(e.rt, func(data *projects.ProjectsData) error {
+		data.Projects = append(data.Projects, projects.Project{ID: "orc", Name: "Lead", Path: e.t.TempDir(), Orchestrator: true})
+		data.Worktrees[0].OrchestratorID = ptr("orc")
+		return nil
+	}))
+}
+
+// A second send that is refused as busy reports too, before the first one ends.
+func TestARefusedSendKeepsTheErrorOfTheActiveTurn(t *testing.T) {
+	e := newEnv(t)
+	startTurnErrorListener(e.rt)
+	e.orchestrate()
+	e.lead("root")
+	e.child("a")
+	must(t, e.arm("root", "a"))
+	claim, ok := registry.TryAcquireSendClaim("a")
+	if !ok {
+		t.Fatal("no claim")
+	}
+	t.Cleanup(claim.Release)
+	must(t, e.startRun("a").Cancel(ptr("asst-1"), nil))
+	backend.NewEvents(e.rt, "a", "wt").Error("overloaded")
+	reportRunEnd(e.rt, "a", ptr("Session already has an active request"))
+	claim.Release()
+	reportRunEnd(e.rt, "a", nil)
+	if got := e.messages("root"); !slices.Equal(got, []string{update(block("a", "failed", "Error: overloaded\n\nFixed the bug."))}) {
+		t.Fatalf("got %q", got)
 	}
 }
 

@@ -366,13 +366,18 @@ States: `waiting`, `running`, `review`, `needs_user`, `done`, `failed`.
 - `OrchestratorWorkPanel.tsx` takes the place of the sub-session panel and
   strip on an orchestrator page. `orchestrator-work-view.ts` (pure) merges the
   items with the live session lists: a session that waits, works or crashed
-  wins over the saved state. The sidebar row uses the same view.
+  wins over the saved state. A run that the provider rejected is failed, too
+  (`last_run_provider_rejected`). The sidebar row uses the same view.
 
 **Worktrees of an orchestrator in project lists.** A worktree with
 `orchestrator_id` is hidden when that orchestrator exists; when it is gone or
 not loaded, the worktree shows as normal. The rule is `OrchestratorFor` in Go and
 `orchestratorOf` in `src/lib/orchestrator-worktrees.ts`; do not write it again.
 
+- The line of an orchestrator counts with `childWorkState`, the state rule of
+  the work tree, so the two agree: a child that stopped is in review, and an
+  unused first session does not count. The line does not know the states that
+  the orchestrator saved for its items.
 - Hidden in: the project canvas (one line per orchestrator,
   `CanvasOrchestratorLines.tsx`), the sidebar tree and Recent
   (`get_recent_worktrees` filters in Go, because it does the paging).

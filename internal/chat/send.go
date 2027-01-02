@@ -586,6 +586,7 @@ func finishTurn(rt *core.Runtime, writer *store.RunLogWriter, req *backend.SendR
 		emit(rt, "chat:done", backend.RunDoneEvent{
 			RunID: runID, SessionID: sid, StatusVersion: statusVersion,
 			WaitingForPlan: waitingForPlan, WorktreeID: wid,
+			Quiet: backend.DoneQuiet(rt, sid, waitingForPlan),
 		})
 	}
 

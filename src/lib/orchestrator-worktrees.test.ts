@@ -99,6 +99,7 @@ describe('orchestratorLines', () => {
       child: [
         session('a'),
         session('review'),
+        session('unused'),
         session('x', { archived_at: 1 }),
       ],
       child2: [session('b')],
@@ -113,7 +114,8 @@ describe('orchestratorLines', () => {
       ],
       projects,
       sessionsOf: id => sessions[id] ?? [],
-      isInReview: s => s.id === 'review',
+      stateOf: s =>
+        s.id === 'unused' ? null : s.id === 'review' ? 'review' : 'running',
     })
     expect(
       lines.map(line => [line.orchestrator.id, orchestratorLineSummary(line)])

@@ -201,9 +201,18 @@ func cancelChildren(rt *core.Runtime, leadID string, visited map[string]bool) er
 // the link is disarmed under the metadata lock before anything is sent. A
 // session whose last run is still live keeps its link.
 func reportRunEnd(rt *core.Runtime, sessionID string, errMsg *string) {
+	// A send that is refused as busy reports too: the run end, and its error,
+	// belong to the send that is active.
+	if registry.IsSessionActivelyManaged(sessionID) {
+		return
+	}
+	turnError := takeTurnError(sessionID)
 	m, err := store.LoadMetadata(rt, sessionID)
 	if err != nil || m == nil || m.DelegatedBy == nil || !m.DelegatedBy.Armed {
 		return
+	}
+	if errMsg == nil && turnError != nil && cancelledByError(rt, m) {
+		errMsg = turnError
 	}
 	if err := reportArmedRunEnd(rt, sessionID, errMsg); err != nil {
 		log.Printf("[Delegation] report for session %s failed: %v", sessionID, err)
@@ -216,9 +225,6 @@ func (service) ReportRunEnd(rt *core.Runtime, sessionID string, errMsg *string) 
 }
 
 func reportArmedRunEnd(rt *core.Runtime, sessionID string, errMsg *string) error {
-	if registry.IsSessionActivelyManaged(sessionID) {
-		return nil
-	}
 	reply := lastReply(rt, sessionID)
 	expects, err := expectsUpdate(rt, sessionID)
 	if err != nil {
@@ -356,26 +362,16 @@ func flushLead(rt *core.Runtime, leadID string, immediate bool) error {
 		}
 	}
 
-	lead, err := store.LoadMetadata(rt, leadID)
-	if err != nil {
-		return err
-	}
-	if lead == nil {
-		log.Printf("[Delegation] lead session %s is gone; dropping its update", leadID)
-		return nil
-	}
-	if lead.ArchivedAt != nil {
-		log.Printf("[Delegation] lead session %s is closed; dropping its update", leadID)
-		return nil
-	}
-	// The lead may have moved worktrees since it sent the work.
 	data, err := projects.LoadProjectsData(rt)
 	if err != nil {
 		return err
 	}
-	worktree := data.FindWorktree(lead.WorktreeID)
-	if worktree == nil || worktree.ArchivedAt != nil {
-		log.Printf("[Delegation] lead worktree %s is gone; dropping update for %s", lead.WorktreeID, leadID)
+	lead, worktree, err := store.ReachableLead(rt, data, leadID)
+	if err != nil {
+		return err
+	}
+	if lead == nil {
+		log.Printf("[Delegation] lead %s or its worktree is gone or closed; dropping its update", leadID)
 		return nil
 	}
 	message, err := updateMessage(updateText(pending), continuationMode(lead))
@@ -396,10 +392,16 @@ func pendingOutcome(link *model.SessionDelegation) *model.DelegationOutcome {
 	return nil
 }
 
-// isWorking: armed and not waiting for the user, so the lead's batch waits
-// for it.
+// isWorking: the link will give a result and the child does not wait for the
+// user, so the lead's batch waits for it. After an answer the wait is cleared
+// before the new run is saved: there only the send shows that the child works.
+// The end of a send always reports, also when no run started.
 func isWorking(child *model.SessionMetadata) bool {
-	return child.DelegatedBy != nil && child.DelegatedBy.Armed && !child.WaitingForInput && !child.HasPendingPlanWaiting()
+	if child.WaitingForInput || child.HasPendingPlanWaiting() {
+		return false
+	}
+	armed := child.DelegatedBy != nil && child.DelegatedBy.Armed
+	return store.LinkOpen(child) || (armed && registry.IsSessionActivelyManaged(child.ID))
 }
 
 func childrenOf(rt *core.Runtime, leadID string) ([]*model.SessionMetadata, error) {

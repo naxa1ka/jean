@@ -85,6 +85,8 @@ type ErrorEvent struct {
 	SessionID  string `json:"session_id"`
 	WorktreeID string `json:"worktree_id"`
 	Error      string `json:"error"`
+	// Quiet: the user needs no notification (store.RunEndQuiet).
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // DoneEvent is the chat:done a backend emits when its turn ends. Some
@@ -94,6 +96,8 @@ type DoneEvent struct {
 	SessionID      string `json:"session_id"`
 	WorktreeID     string `json:"worktree_id"`
 	WaitingForPlan bool   `json:"waiting_for_plan"`
+	// Quiet: the user needs no notification (store.RunEndQuiet).
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // RunDoneEvent is the chat:done send_chat_message emits for Claude, Codex,
@@ -105,6 +109,8 @@ type RunDoneEvent struct {
 	StatusVersion  *uint64 `json:"status_version"`
 	WaitingForPlan bool    `json:"waiting_for_plan"`
 	WorktreeID     string  `json:"worktree_id"`
+	// Quiet: the user needs no notification (store.RunEndQuiet).
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // CancelledEvent is chat:cancelled, sent as soon as a turn is stopped and
@@ -212,12 +218,19 @@ func (e Events) Thinking(content string) {
 // is its result and waits for nobody.
 func (e Events) Done(waitingForPlan bool) {
 	waitingForPlan = waitingForPlan && !store.IsReadOnlyChild(e.rt, e.sessionID)
-	e.emit(EventDone, DoneEvent{SessionID: e.sessionID, WorktreeID: e.worktreeID, WaitingForPlan: waitingForPlan})
+	e.emit(EventDone, DoneEvent{SessionID: e.sessionID, WorktreeID: e.worktreeID, WaitingForPlan: waitingForPlan, Quiet: DoneQuiet(e.rt, e.sessionID, waitingForPlan)})
 }
 
-// Error emits chat:error.
+// DoneQuiet is the quiet flag of a chat:done. A plan always needs the user.
+func DoneQuiet(rt *core.Runtime, sessionID string, waitingForPlan bool) bool {
+	return !waitingForPlan && store.RunEndQuiet(rt, sessionID, false)
+}
+
+// Error emits chat:error. Only the user can fix a login error, so it is never
+// quiet.
 func (e Events) Error(message string) {
-	e.emit(EventError, ErrorEvent{SessionID: e.sessionID, WorktreeID: e.worktreeID, Error: message})
+	quiet := !IsCLIAuthError(message) && store.RunEndQuiet(e.rt, e.sessionID, true)
+	e.emit(EventError, ErrorEvent{SessionID: e.sessionID, WorktreeID: e.worktreeID, Error: message, Quiet: quiet})
 }
 
 // Cancelled emits chat:cancelled stamped with the current time.

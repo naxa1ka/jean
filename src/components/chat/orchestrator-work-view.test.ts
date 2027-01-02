@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 import type { Session } from '@/types/chat'
 import type { OrchestratorWorkItem } from '@/types/orchestrator-work'
 import type { Worktree } from '@/types/projects'
-import { buildWorkView, httpsUrl, workSources } from './orchestrator-work-view'
+import {
+  buildWorkView,
+  childWorkState,
+  httpsUrl,
+  workSources,
+} from './orchestrator-work-view'
 import type { SessionStatus } from './session-card-utils'
 
 function session(id: string, partial: Partial<Session> = {}): Session {
@@ -105,6 +110,29 @@ describe('row state', () => {
     expect(states('done', 'crashed', { last_run_status: 'crashed' })).toBe(
       'failed'
     )
+  })
+
+  it('is failed when the provider rejected the last run', () => {
+    const last_run_status = 'cancelled' as const
+    expect(states('done', 'cancelled', { last_run_status })).toBe('done')
+    expect(
+      states('done', 'cancelled', {
+        last_run_status,
+        last_run_provider_rejected: true,
+      })
+    ).toBe('failed')
+  })
+
+  it.each([
+    'idle',
+    'completed',
+    'cancelled',
+    'vibing',
+    'plan_approval',
+  ] as const)('gives a %s child the same state on the project line', status => {
+    const child = session('s', { last_run_status: 'completed' })
+    const { rows } = view([], [entry('w', 'alpha', [child])], { s: status })
+    expect(childWorkState(child, status)).toBe(rows[0]?.state)
   })
 
   it('keeps the saved state of an item without ids', () => {

@@ -109,6 +109,7 @@ type notification struct {
 	SessionID  string
 	WorktreeID string
 	Status     string // one of the status constants
+	Quiet      bool   // the user needs no notification (store.RunEndQuiet)
 }
 
 type service struct {
@@ -141,6 +142,8 @@ type sessionInfo struct {
 	Project           string
 	Worktree          string
 	QueueWillContinue bool
+	Child             bool   // a child of an orchestrator
+	WaitStatus        string // what the user must do; "" when the session does not wait
 }
 
 func newService(dataDir, relayURL string, lookup func(string) sessionInfo) *service {
@@ -175,7 +178,14 @@ func sessionLookup(rt *core.Runtime) func(string) sessionInfo {
 		}
 		info := sessionInfo{Name: strings.TrimSpace(m.Name), WorktreeID: m.WorktreeID}
 		info.QueueWillContinue = len(m.QueuedMessages) > 0 && !m.WaitingForInput
+		if store.WaitsForUser(m) {
+			info.WaitStatus = statusNeedsInput
+			if m.WaitingForInputType != nil && *m.WaitingForInputType == "plan" {
+				info.WaitStatus = statusPlanReady
+			}
+		}
 		if data, err := projects.LoadProjectsData(rt); err == nil {
+			info.Child = store.OrchestratorOfChild(rt, data, m) != nil
 			if w := data.FindWorktree(m.WorktreeID); w != nil {
 				info.Worktree = w.Name
 			}
@@ -384,6 +394,7 @@ func mapEvent(event string, payload json.RawMessage) (n notification, ok bool) {
 		WorktreeID     string `json:"worktree_id"`
 		WaitingForPlan bool   `json:"waiting_for_plan"`
 		Cancelled      bool   `json:"cancelled"`
+		Quiet          bool   `json:"quiet"`
 	}
 	switch {
 	case event == "chat:done", event == "chat:error", needsInputEvents[event]:
@@ -393,7 +404,7 @@ func mapEvent(event string, payload json.RawMessage) (n notification, ok bool) {
 	if json.Unmarshal(payload, &p) != nil {
 		return n, false
 	}
-	n.SessionID, n.WorktreeID = p.SessionID, p.WorktreeID
+	n.SessionID, n.WorktreeID, n.Quiet = p.SessionID, p.WorktreeID, p.Quiet
 	if n.SessionID == "" {
 		n.SessionID = p.SessionIDCamel
 	}
@@ -446,6 +457,10 @@ func (s *service) onEvent(event string, payload json.RawMessage) {
 	defer s.eventMu.Unlock()
 	if n.Status == statusFailed || n.Status == statusPlanReady {
 		s.cancelFinish(n.SessionID)
+	}
+	// A quiet finish goes on to send: its turn can still end in a question.
+	if n.Quiet && n.Status == statusFailed {
+		return
 	}
 	if !s.claim(n) {
 		return
@@ -533,7 +548,17 @@ func (s *service) send(ctx context.Context, n notification) {
 		return
 	}
 	info := s.lookup(n.SessionID)
-	if n.Status == statusFinished && info.QueueWillContinue {
+	if n.Status == statusFinished && (n.Quiet || info.Child) && info.WaitStatus != "" {
+		// Some backends end the turn before the question or plan is saved.
+		n.Status, n.Quiet = info.WaitStatus, false
+		s.eventMu.Lock()
+		first := s.claim(n)
+		s.eventMu.Unlock()
+		if !first { // an event of the same turn sent it
+			return
+		}
+	}
+	if n.Quiet || (n.Status == statusFinished && info.QueueWillContinue) {
 		return
 	}
 	if n.WorktreeID == "" {

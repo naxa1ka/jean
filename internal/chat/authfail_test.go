@@ -1,6 +1,10 @@
 package chat
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/coollabsio/jean/internal/chat/backend"
+)
 
 func TestDetectsCLIAuthErrors(t *testing.T) {
 	for _, message := range []string{
@@ -8,7 +12,7 @@ func TestDetectsCLIAuthErrors(t *testing.T) {
 		"Claude is not authenticated.",
 		"/login isn't available in this environment",
 	} {
-		if !isCLIAuthError(message) {
+		if !backend.IsCLIAuthError(message) {
 			t.Errorf("isCLIAuthError(%q) = false, want true", message)
 		}
 	}
@@ -19,7 +23,7 @@ func TestIgnoresOtherProviderErrors(t *testing.T) {
 		"Claude AI usage limit reached",
 		"API Error: 529 overloaded",
 	} {
-		if isCLIAuthError(message) {
+		if backend.IsCLIAuthError(message) {
 			t.Errorf("isCLIAuthError(%q) = true, want false", message)
 		}
 	}

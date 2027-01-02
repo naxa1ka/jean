@@ -236,7 +236,9 @@ export async function fetchRecentWorktrees(
   const pinnedIds = new Set(includeSessionIds)
   // `total` has no pinned child of an orchestrator, so it takes no page place.
   const paged = items.filter(
-    item => !item.worktree.orchestrator_id || !pinnedIds.has(item.session.id)
+    item =>
+      !orchestratorOf(item.worktree, projects) ||
+      !pinnedIds.has(item.session.id)
   )
   const activeCount =
     activeSince === undefined
@@ -1421,7 +1423,7 @@ function expandProjectOf(
 }
 
 /** The loaded projects, local and remote, with the ids that the UI uses. */
-function cachedProjects(queryClient: QueryClient): Project[] {
+export function cachedProjects(queryClient: QueryClient): Project[] {
   const remote = queryClient.getQueriesData<MultiServerProject[]>({
     queryKey: ['multi-server', 'projects'],
   })

@@ -105,9 +105,11 @@ describe('fetchRecentWorktrees', () => {
       total: 1,
       failedWorktreeIds: [],
     })
-    const result = await fetchRecentWorktrees([project('normal')], 1, [
-      childItem.session.id,
-    ])
+    const result = await fetchRecentWorktrees(
+      [project('normal'), { ...project('orc'), orchestrator: true }],
+      1,
+      [childItem.session.id]
+    )
     expect(result.items.map(item => item.projectName)).toEqual([
       'normal',
       'child',

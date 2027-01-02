@@ -78,7 +78,7 @@
  },
  {
   "name": "remove_project",
-  "description": "Remove a project from Jean (same as the UI \"Remove project\"). Repository files on disk are kept. Fails if the project has worktrees. Does not remove folders.",
+  "description": "Remove a project from Jean (same as the UI \"Remove project\"). Repository files on disk are kept; the scratch folder of an orchestrator is deleted. Fails if the project has worktrees. Does not remove folders.",
   "inputSchema": {
    "type": "object",
    "properties": {
