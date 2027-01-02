@@ -96,13 +96,17 @@ describe('folder tree context helpers', () => {
     ])
   })
 
-  it('skips auto-fix worktrees when expanding sessions', () => {
+  it('skips auto-fix worktrees and children when expanding sessions', () => {
     expect(
-      visibleWorktreeIds([
-        { id: 'wt-1', origin: 'manual' },
-        { id: 'fix', origin: 'auto_fix' },
-        { id: 'wt-2' },
-      ] as never)
+      visibleWorktreeIds(
+        [
+          { id: 'wt-1', origin: 'manual' },
+          { id: 'fix', origin: 'auto_fix' },
+          { id: 'child', orchestrator_id: 'orc' },
+          { id: 'wt-2', orchestrator_id: 'gone' },
+        ] as never,
+        [{ id: 'orc', orchestrator: true }] as never
+      )
     ).toEqual(['wt-1', 'wt-2'])
   })
 })

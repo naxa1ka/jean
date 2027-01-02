@@ -14,12 +14,16 @@ import {
 import { usePreferences } from '@/services/preferences'
 import { useProjectsStore } from '@/store/projects-store'
 import { closeLeftSidebarOnMobile, useUIStore } from '@/store/ui-store'
+import { blockingWorktrees } from '@/lib/orchestrator-worktrees'
 import { requestImportExistingWorktree } from '@/lib/import-existing-worktree'
 import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
 import { useCreateWorktreeGroupAndRename } from './useCreateWorktreeGroupAndRename'
 
 /** Sidebar project actions, computed once per row for both of its menus. */
-export function useProjectMenuActions(project: Project) {
+export function useProjectMenuActions(
+  project: Project,
+  allProjects: readonly Project[]
+) {
   const createBaseSession = useCreateBaseSession()
   const moveItem = useMoveItem()
   const removeProject = useRemoveProject()
@@ -36,13 +40,15 @@ export function useProjectMenuActions(project: Project) {
   )
   // Prefer loaded worktrees: project.worktree_count can be stale. The
   // permanent base session does not count: it never blocks project removal.
-  const worktreeCount = cachedWorktrees
-    ? cachedWorktrees.filter(worktree => worktree.session_type !== 'base')
-        .length
-    : Math.max(
-        0,
-        (project.worktree_count ?? 0) - (project.has_base_session ? 1 : 0)
-      )
+  const { total: worktreeCount, hidden: hiddenWorktreeCount } = cachedWorktrees
+    ? blockingWorktrees(cachedWorktrees, allProjects)
+    : {
+        total: Math.max(
+          0,
+          (project.worktree_count ?? 0) - (project.has_base_session ? 1 : 0)
+        ),
+        hidden: project.hidden_worktree_count ?? 0,
+      }
   const { data: preferences } = usePreferences()
   const openProjectSettings = useProjectsStore(
     state => state.openProjectSettings
@@ -56,6 +62,7 @@ export function useProjectMenuActions(project: Project) {
     project,
     preferences,
     worktreeCount,
+    hiddenWorktreeCount,
     isNested: project.parent_id !== undefined,
     handleNewWorktree: () => {
       selectProject(project.id)

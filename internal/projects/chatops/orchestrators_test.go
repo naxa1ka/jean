@@ -51,6 +51,22 @@ func TestRemoveOrchestratorKeepsLinkedWorktrees(t *testing.T) {
 	}
 }
 
+func TestCreatingEventNamesTheOrchestrator(t *testing.T) {
+	for _, command := range []string{"create_worktree", "create_worktree_from_existing_branch"} {
+		t.Run(command, func(t *testing.T) {
+			p := newCWProject(t, true)
+			o := orcCreate(p.h)
+			gitT(t, p.repo, "branch", "child")
+			p.h.mustCall(command, `{"projectId":"p1","customName":"kid","branchName":"child","orchestratorId":"`+o.ID+`"}`)
+			creating := decode[projects.WorktreeCreatingEvent](t, p.h.waitEvent("worktree:creating"))
+			if deref(creating.OrchestratorID) != o.ID {
+				t.Errorf("creating = %+v", creating)
+			}
+			p.created()
+		})
+	}
+}
+
 func TestRemoveOrchestratorRefusesOtherProjects(t *testing.T) {
 	p := newCWProject(t, false)
 	if _, err := p.h.call("remove_orchestrator", `{"projectId":"p1"}`); err == nil || err.Error() != "Project is not an orchestrator." {

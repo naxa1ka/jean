@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@/test/test-utils'
+import { AllProjectsContext } from './all-projects-context'
 import { ProjectTreeItem } from './ProjectTreeItem'
 import type { Project, Worktree } from '@/types/projects'
 import { useProjectsStore } from '@/store/projects-store'
@@ -204,6 +205,34 @@ describe('ProjectTreeItem', () => {
     expect(
       screen.queryByRole('status', { name: '2 workspaces' })
     ).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['loaded worktrees', true],
+    ['the project summary', false],
+  ])('does not count worktrees of an orchestrator in %s', (_, loaded) => {
+    mocks.worktrees = loaded
+      ? [worktree, { ...worktree, id: 'child', orchestrator_id: 'orc' }]
+      : undefined
+    useProjectsStore.setState({
+      selectedProjectId: null,
+      selectedWorktreeId: null,
+      expandedProjectIds: new Set(),
+    })
+
+    render(
+      <AllProjectsContext
+        value={[{ ...project, id: 'orc', orchestrator: true }]}
+      >
+        <ProjectTreeItem
+          project={{ ...project, worktree_count: 2, hidden_worktree_count: 1 }}
+        />
+      </AllProjectsContext>
+    )
+
+    expect(
+      screen.getByRole('status', { name: '1 workspace' })
+    ).toBeInTheDocument()
   })
 
   // #912: a badge after the sync control pushed it left when it appeared.

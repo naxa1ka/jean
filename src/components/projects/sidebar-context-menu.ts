@@ -1,4 +1,5 @@
 import type { MouseEvent as ReactMouseEvent } from 'react'
+import { orchestratorOf } from '@/lib/orchestrator-worktrees'
 import { isFolder, type Project, type Worktree } from '@/types/projects'
 
 /**
@@ -113,9 +114,23 @@ export function collectDescendantFolderIds(
   return walkDescendants(projects, folderId, 'folders').map(folder => folder.id)
 }
 
-/** Sidebar session rows skip auto-fix worktrees, same as the project tree. */
-export function visibleWorktreeIds(worktrees: readonly Worktree[]): string[] {
-  return worktrees.flatMap(worktree =>
-    worktree.origin === 'auto_fix' ? [] : [worktree.id]
+/**
+ * Worktrees of the project tree: no auto-fix worktrees, and none that belong to
+ * an orchestrator.
+ */
+export function visibleWorktrees(
+  worktrees: readonly Worktree[],
+  projects: readonly Project[]
+): Worktree[] {
+  return worktrees.filter(
+    worktree =>
+      worktree.origin !== 'auto_fix' && !orchestratorOf(worktree, projects)
   )
+}
+
+export function visibleWorktreeIds(
+  worktrees: readonly Worktree[],
+  projects: readonly Project[]
+): string[] {
+  return visibleWorktrees(worktrees, projects).map(worktree => worktree.id)
 }

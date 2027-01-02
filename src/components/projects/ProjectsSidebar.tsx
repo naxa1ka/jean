@@ -31,6 +31,7 @@ import {
   type Project,
 } from '@/types/projects'
 import { LOCAL_SERVER_ID } from '@/types/server-resource'
+import { AllProjectsContext } from './all-projects-context'
 import { useProjectsStore } from '@/store/projects-store'
 import { ProjectTree } from './ProjectTree'
 import { SidebarHeader } from './SidebarHeader'
@@ -319,14 +320,16 @@ export function ProjectsSidebar() {
                   </div>
                 </SidebarEmptySpaceMenu>
               ) : (
-                <ProjectTree
-                  projects={treeProjects}
-                  groupByServer={
-                    showServerFilter && serverFilter === ALL_SERVERS
-                  }
-                  onNewProject={handleNewProject}
-                  onNewFolder={handleNewFolder}
-                />
+                <AllProjectsContext value={projects}>
+                  <ProjectTree
+                    projects={treeProjects}
+                    groupByServer={
+                      showServerFilter && serverFilter === ALL_SERVERS
+                    }
+                    onNewProject={handleNewProject}
+                    onNewFolder={handleNewFolder}
+                  />
+                </AllProjectsContext>
               )}
             </div>
           )}

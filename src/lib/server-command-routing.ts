@@ -368,6 +368,7 @@ function scopedId(serverId: ServerId, resourceId: unknown): unknown {
 const EVENT_RESOURCE_KEYS = new Set([
   ...ROUTED_ARGUMENT_KEYS,
   'parent_session_id',
+  'orchestratorId',
 ])
 
 /** Add server ownership before a backend event enters shared client state. */

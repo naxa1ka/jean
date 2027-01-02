@@ -492,6 +492,9 @@ type ProjectListItem struct {
 	Project
 	WorktreeCount  int  `json:"worktree_count"`
 	HasBaseSession bool `json:"has_base_session"`
+	// HiddenWorktreeCount is the part of WorktreeCount that belongs to an
+	// orchestrator, which project lists do not show.
+	HiddenWorktreeCount int `json:"hidden_worktree_count,omitempty"`
 }
 
 // Worktree is a git worktree created for a project, or the project's base session.
@@ -856,7 +859,9 @@ type WorktreeCreatingEvent struct {
 	SecurityAlertNumber *uint64         `json:"securityAlertNumber"`
 	AdvisoryGHSAID      *string         `json:"advisoryGhsaId"`
 	Origin              *WorktreeOrigin `json:"origin"`
-	AutoOpenInJean      bool            `json:"autoOpenInJean"`
+	// OrchestratorID hides the pending row, like Worktree.OrchestratorID.
+	OrchestratorID *string `json:"orchestratorId,omitempty"`
+	AutoOpenInJean bool    `json:"autoOpenInJean"`
 }
 
 // WorktreeCreatedEvent is emitted as "worktree:created".

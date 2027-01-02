@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { ArrowDownUp } from '@/components/icons/reicon'
 import { DisclosureChevron } from './DisclosureChevron'
 import { ProjectAvatar } from './ProjectAvatar'
@@ -28,6 +35,8 @@ import { ProjectContextMenu } from './ProjectContextMenu'
 import { ProjectMenuItems } from './ProjectMenuItems'
 import { useProjectMenuActions } from './useProjectMenuActions'
 import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
+import { AllProjectsContext } from './all-projects-context'
+import { visibleWorktrees } from './sidebar-context-menu'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
 
 const EMPTY_GROUPS: WorktreeGroup[] = []
@@ -39,7 +48,8 @@ interface ProjectTreeItemProps {
 export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
   const isMobile = useIsMobile()
   const isOffline = project.offline === true
-  const menuActions = useProjectMenuActions(project)
+  const projects = useContext(AllProjectsContext)
+  const menuActions = useProjectMenuActions(project, projects)
   const isProjectExpanded = useProjectsStore(state =>
     state.expandedProjectIds.has(project.id)
   )
@@ -54,16 +64,13 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
     enabled: shouldLoadWorktrees,
   })
   const worktrees = useMemo(
-    () =>
-      (loadedWorktrees ?? []).filter(
-        worktree => worktree.origin !== 'auto_fix'
-      ),
-    [loadedWorktrees]
+    () => visibleWorktrees(loadedWorktrees ?? [], projects),
+    [loadedWorktrees, projects]
   )
   // Prefer loaded worktrees: project.worktree_count can be stale
   const worktreeCount = loadedWorktrees
     ? worktrees.length
-    : (project.worktree_count ?? 0)
+    : (project.worktree_count ?? 0) - (project.hidden_worktree_count ?? 0)
   const hasWorktrees = !isOffline && worktreeCount > 0
   const isExpanded = hasWorktrees && isProjectExpanded
 
@@ -344,7 +351,7 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
             <RowOptionsMenu
               label="Project options"
               isMobile={isMobile}
-              contentClassName="w-64"
+              contentClassName="min-w-64"
             >
               <ProjectMenuItems
                 ui={dropdownMenuPrimitives}

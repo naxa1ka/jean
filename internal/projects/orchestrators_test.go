@@ -206,6 +206,21 @@ func TestImportWorktreeLinksTheOrchestrator(t *testing.T) {
 	repo := initRepo(t, filepath.Join(t.TempDir(), "repo"))
 	h.save(&ProjectsData{Projects: []Project{{ID: "p", Name: "App", Path: repo, DefaultBranch: "main"}}})
 	o := orcCreate(t, h, "Lead")
+	// Only an import by the user opens the worktree.
+	opens := func(id string) bool {
+		t.Helper()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, event := range h.events {
+			if payload, ok := strings.CutPrefix(event, "worktree:created "); ok {
+				if e := decode[WorktreeCreatedEvent](t, payload); e.Worktree.ID == id {
+					return e.AutoOpenInJean
+				}
+			}
+		}
+		t.Fatalf("no worktree:created for %s", id)
+		return false
+	}
 	importAs := func(name, orchestratorID string) (Worktree, error) {
 		path := filepath.Join(t.TempDir(), name)
 		gitT(t, repo, "worktree", "add", "-q", "-b", name, path)
@@ -216,10 +231,10 @@ func TestImportWorktreeLinksTheOrchestrator(t *testing.T) {
 		}
 		return w, err
 	}
-	if w, err := importAs("linked", o.ID); err != nil || deref(h.load().FindWorktree(w.ID).OrchestratorID) != o.ID {
+	if w, err := importAs("linked", o.ID); err != nil || deref(h.load().FindWorktree(w.ID).OrchestratorID) != o.ID || opens(w.ID) {
 		t.Fatalf("%+v %v", w, err)
 	}
-	if w, err := importAs("plain", ""); err != nil || h.load().FindWorktree(w.ID).OrchestratorID != nil {
+	if w, err := importAs("plain", ""); err != nil || h.load().FindWorktree(w.ID).OrchestratorID != nil || !opens(w.ID) {
 		t.Fatalf("%+v %v", w, err)
 	}
 	for _, id := range []string{"gone", "p"} {

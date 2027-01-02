@@ -1,4 +1,12 @@
-import { memo, useCallback, useState, useRef, useEffect, useMemo } from 'react'
+import {
+  memo,
+  useCallback,
+  useContext,
+  useState,
+  useRef,
+  useEffect,
+  useMemo,
+} from 'react'
 import { StatusIndicator } from '@/components/ui/status-indicator'
 import type { IndicatorStatus } from '@/components/ui/status-indicator'
 import {
@@ -36,6 +44,7 @@ import {
 import { LabelModal } from '@/components/chat/LabelModal'
 import { SidebarSessionContextMenu } from './SidebarSessionContextMenu'
 import { StatusGroupContextMenu } from './StatusGroupContextMenu'
+import { AllProjectsContext } from './all-projects-context'
 import { visibleWorktreeIds } from './sidebar-context-menu'
 import { middleClickClose } from '@/lib/middle-click'
 import { hasCloseConfirmBypassModifier } from '@/lib/confirm-bypass'
@@ -186,13 +195,14 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
 
   const renameSession = useRenameSession()
   const { data: projectWorktrees } = useWorktrees(projectId)
+  const projects = useContext(AllProjectsContext)
   const expandedWorktreeIds = useProjectsStore(
     state => state.expandedWorktreeIds
   )
   const projectWorktreeIds = useMemo(() => {
-    const ids = visibleWorktreeIds(projectWorktrees ?? [])
+    const ids = visibleWorktreeIds(projectWorktrees ?? [], projects)
     return ids.length > 0 ? ids : [worktreeId]
-  }, [projectWorktrees, worktreeId])
+  }, [projectWorktrees, projects, worktreeId])
   const allWorktreesExpanded = projectWorktreeIds.every(id =>
     expandedWorktreeIds.has(id)
   )

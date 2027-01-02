@@ -22,7 +22,7 @@ export function ProjectContextMenu({
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="w-64">
+      <ContextMenuContent className="min-w-64">
         <ProjectMenuItems ui={contextMenuPrimitives} actions={actions} />
       </ContextMenuContent>
     </ContextMenu>

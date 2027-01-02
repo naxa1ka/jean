@@ -368,6 +368,20 @@ States: `waiting`, `running`, `review`, `needs_user`, `done`, `failed`.
   items with the live session lists: a session that waits, works or crashed
   wins over the saved state. The sidebar row uses the same view.
 
+**Worktrees of an orchestrator in project lists.** A worktree with
+`orchestrator_id` is hidden when that orchestrator exists; when it is gone or
+not loaded, the worktree shows as normal. The rule is `OrchestratorFor` in Go and
+`orchestratorOf` in `src/lib/orchestrator-worktrees.ts`; do not write it again.
+
+- Hidden in: the project canvas (one line per orchestrator,
+  `CanvasOrchestratorLines.tsx`), the sidebar tree and Recent
+  (`get_recent_worktrees` filters in Go, because it does the paging).
+- `ProjectCanvasView` filters only what it draws. Auto-open, close and the
+  session modal use the full lists, or a click on a child would open nothing.
+- `worktree_count` has all worktrees, because they block project removal.
+  `hidden_worktree_count` is the hidden part.
+- Search, tracked items and load context show children as before.
+
 **Mode limit.** An MCP caller cannot start a run above its own mode, but a
 session's saved mode can be higher than such a limited run. Turns that Jean
 starts to continue the run (a child's result, a wakeup) therefore use

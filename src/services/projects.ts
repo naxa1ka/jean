@@ -22,6 +22,7 @@ import { useLocalDashboardEnabled } from '@/lib/remote-connections'
 import { hasLocalMachine } from '@/lib/mobile-shell'
 import { listen, type UnlistenFn } from '@/lib/transport'
 import { toast } from 'sonner'
+import { orchestratorOf } from '@/lib/orchestrator-worktrees'
 import { logger } from '@/lib/logger'
 import { fileToBase64 } from '@/lib/file-base64'
 import { disposeAllWorktreeTerminals } from '@/lib/terminal-instances'
@@ -232,17 +233,21 @@ export async function fetchRecentWorktrees(
         b.worktree.created_at - a.worktree.created_at ||
         a.worktree.id.localeCompare(b.worktree.id)
     )
+  const pinnedIds = new Set(includeSessionIds)
+  // `total` has no pinned child of an orchestrator, so it takes no page place.
+  const paged = items.filter(
+    item => !item.worktree.orchestrator_id || !pinnedIds.has(item.session.id)
+  )
   const activeCount =
     activeSince === undefined
       ? 0
-      : items.findIndex(item => item.lastActivityAt <= activeSince)
+      : paged.findIndex(item => item.lastActivityAt <= activeSince)
   const pageSize = Math.max(
     limit,
-    activeCount === -1 ? items.length : activeCount
+    activeCount === -1 ? paged.length : activeCount
   )
-  const visibleItems = items.slice(0, pageSize)
+  const visibleItems = paged.slice(0, pageSize)
   const visibleIds = new Set(visibleItems.map(item => item.session.id))
-  const pinnedIds = new Set(includeSessionIds)
   for (const item of items) {
     if (pinnedIds.has(item.session.id) && !visibleIds.has(item.session.id)) {
       visibleItems.push(item)
@@ -660,6 +665,8 @@ async function openBaseSessionForProject(
     queryClient.invalidateQueries({
       queryKey: projectsQueryKeys.worktrees(projectId),
     })
+    // The user went to another project meanwhile: keep their selection
+    if (useProjectsStore.getState().selectedProjectId !== projectId) return
     // Select worktree in sidebar but stay on ProjectCanvasView (don't set activeWorktreePath)
     useProjectsStore.getState().selectWorktree(session.id)
     // Mark for auto-open so ProjectCanvasView opens the chat modal when it renders
@@ -1401,6 +1408,54 @@ export function useCreateWorktreeKeybinding() {
  */
 const failedWorktreeCreations = new Set<string>()
 
+/**
+ * Open the project in the sidebar, so a new worktree is visible. Not for a child
+ * of an orchestrator: no project list shows it.
+ */
+function expandProjectOf(
+  worktree: Pick<Worktree, 'project_id' | 'orchestrator_id'>,
+  queryClient: QueryClient
+) {
+  if (orchestratorOf(worktree, cachedProjects(queryClient))) return
+  useProjectsStore.getState().expandProject(worktree.project_id)
+}
+
+/** The loaded projects, local and remote, with the ids that the UI uses. */
+function cachedProjects(queryClient: QueryClient): Project[] {
+  const remote = queryClient.getQueriesData<MultiServerProject[]>({
+    queryKey: ['multi-server', 'projects'],
+  })
+  return [
+    ...(queryClient.getQueryData<Project[]>(projectsQueryKeys.list()) ?? []),
+    ...remote.flatMap(([, projects]) =>
+      (projects ?? []).map(project => ({ ...project, id: project.key }))
+    ),
+  ]
+}
+
+/**
+ * Add a worktree from an event to the list of its project. A list that was not
+ * loaded would then have only this worktree, so load the others too.
+ */
+function updateWorktreeList(
+  projectId: string,
+  queryClient: QueryClient,
+  update: (old: Worktree[]) => Worktree[]
+) {
+  const queryKey = projectsQueryKeys.worktrees(projectId)
+  const loaded = queryClient.getQueryData<Worktree[]>(queryKey)
+  queryClient.setQueryData<Worktree[]>(queryKey, update(loaded ?? []))
+  if (loaded) return
+  queryClient
+    .fetchQuery({
+      ...worktreesQueryOptions(projectId, queryClient),
+      staleTime: 0,
+    })
+    .catch(error =>
+      logger.warn('Failed to load the other worktrees', { error, projectId })
+    )
+}
+
 /** Shared post-ready logic for ready worktrees */
 function handleWorktreeReady(
   worktree: Worktree,
@@ -1409,16 +1464,11 @@ function handleWorktreeReady(
 ) {
   // Update cache
   const readyWorktree = { ...worktree, status: 'ready' as const }
-  queryClient.setQueryData<Worktree[]>(
-    projectsQueryKeys.worktrees(worktree.project_id),
-    old => {
-      if (!old) return [readyWorktree]
-      const exists = old.some(w => w.id === worktree.id)
-      if (exists)
-        return old.map(w => (w.id === worktree.id ? readyWorktree : w))
-      return [...old, readyWorktree]
-    }
-  )
+  updateWorktreeList(worktree.project_id, queryClient, old => {
+    const exists = old.some(w => w.id === worktree.id)
+    if (exists) return old.map(w => (w.id === worktree.id ? readyWorktree : w))
+    return [...old, readyWorktree]
+  })
   queryClient.setQueryData<Worktree>(
     [...projectsQueryKeys.all, 'worktree', worktree.id],
     readyWorktree
@@ -1432,10 +1482,9 @@ function handleWorktreeReady(
 
   // Keep the project visible, but only select the new worktree for interactive
   // creations. MCP create_worktree defaults to autoOpenInJean=false.
-  const { expandProject, selectWorktree } = useProjectsStore.getState()
-  expandProject(worktree.project_id)
+  expandProjectOf(worktree, queryClient)
   if (shouldAutoOpen) {
-    selectWorktree(worktree.id)
+    useProjectsStore.getState().selectWorktree(worktree.id)
   }
 
   // Register worktree path
@@ -1611,38 +1660,38 @@ export function useWorktreeEvents() {
           securityAlertNumber,
           advisoryGhsaId,
           origin,
+          orchestratorId,
         } = event.payload
         logger.info('Worktree creating (background started)', { id, name })
 
         // Add pending worktree to cache so it appears instantly on all clients
-        queryClient.setQueryData<Worktree[]>(
-          projectsQueryKeys.worktrees(projectId),
-          old => {
-            // Skip if this worktree already exists (e.g. on the originating client)
-            if (old?.some(w => w.id === id)) return old
-            const pending: Worktree = {
-              id,
-              project_id: projectId,
-              name,
-              path,
-              branch,
-              pr_number: prNumber,
-              issue_number: issueNumber,
-              security_alert_number: securityAlertNumber,
-              advisory_ghsa_id: advisoryGhsaId,
-              origin,
-              created_at: Math.floor(Date.now() / 1000),
-              status: 'pending' as const,
-              session_type: 'worktree' as Worktree['session_type'],
-              order: 0,
-            }
-            return [...(old ?? []), pending]
+        updateWorktreeList(projectId, queryClient, old => {
+          // Skip if this worktree already exists (e.g. on the originating client)
+          if (old.some(w => w.id === id)) return old
+          const pending: Worktree = {
+            id,
+            project_id: projectId,
+            name,
+            path,
+            branch,
+            pr_number: prNumber,
+            issue_number: issueNumber,
+            security_alert_number: securityAlertNumber,
+            advisory_ghsa_id: advisoryGhsaId,
+            origin,
+            orchestrator_id: orchestratorId,
+            created_at: Math.floor(Date.now() / 1000),
+            status: 'pending' as const,
+            session_type: 'worktree' as Worktree['session_type'],
+            order: 0,
           }
-        )
+          return [...old, pending]
+        })
 
-        // Auto-expand the project so the new worktree is visible in sidebar
-        const { expandProject } = useProjectsStore.getState()
-        expandProject(projectId)
+        expandProjectOf(
+          { project_id: projectId, orchestrator_id: orchestratorId },
+          queryClient
+        )
 
         // Start timeout recovery in case worktree:created/error events are never received
         startPendingTimeout(id, projectId)

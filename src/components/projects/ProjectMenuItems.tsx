@@ -15,6 +15,7 @@ import {
 import { getEditorLabel, getTerminalLabel } from '@/types/preferences'
 import { getFileManagerName } from '@/lib/platform'
 import { canOpenInFinder } from '@/lib/environment'
+import { blockingWorktreesLabel } from '@/lib/orchestrator-worktrees'
 import type { MenuPrimitives } from './menu-primitives'
 import type { ProjectMenuActions } from './useProjectMenuActions'
 
@@ -106,7 +107,9 @@ export function ProjectMenuItems({ ui, actions }: ProjectMenuItemsProps) {
         Remove Project
         {worktreeCount > 0 && (
           <span className="ml-auto text-xs opacity-60 shrink-0">
-            ({worktreeCount} worktrees)
+            (
+            {blockingWorktreesLabel(worktreeCount, actions.hiddenWorktreeCount)}
+            )
           </span>
         )}
       </ui.Item>

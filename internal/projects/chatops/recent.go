@@ -63,16 +63,25 @@ func lcGetRecentWorktreesCmd(_ context.Context, rt *core.Runtime, a lcRecentArgs
 	}
 
 	items := []RecentWorktreeItem{}
+	// Pinned sessions in worktrees of an orchestrator: after the page, in no count.
+	hiddenPinned := []RecentWorktreeItem{}
 	failed := []string{}
 	for _, w := range data.Worktrees {
 		name, ok := projectNames[w.ProjectID]
 		if w.ArchivedAt != nil || (w.Origin != nil && *w.Origin == projects.OriginAutoFix) || !ok {
 			continue
 		}
+		hidden := data.OrchestratorFor(&w) != nil
+		if hidden && (a.IncludeSessionIDs == nil || len(*a.IncludeSessionIDs) == 0) {
+			continue
+		}
 		ws, err := store.LoadSessions(rt, w.ID)
 		if err != nil {
 			log.Printf("get_recent_worktrees: sessions failed for %s: %v", w.ID, err)
-			failed = append(failed, w.ID)
+			// Recent does not show a hidden worktree, so it does not report it either.
+			if !hidden {
+				failed = append(failed, w.ID)
+			}
 			continue
 		}
 		// The base session is the project checkout: it has no branch diff.
@@ -93,10 +102,15 @@ func lcGetRecentWorktreesCmd(_ context.Context, rt *core.Runtime, a lcRecentArgs
 			if s.LastMessageAt != nil {
 				lastActivity = *s.LastMessageAt
 			}
-			items = append(items, RecentWorktreeItem{
+			item := RecentWorktreeItem{
 				ProjectID: w.ProjectID, ProjectName: name, Worktree: w, Session: s,
 				LastActivityAt: lastActivity, Added: added, Removed: removed,
-			})
+			}
+			if !hidden {
+				items = append(items, item)
+			} else if slices.Contains(*a.IncludeSessionIDs, s.ID) {
+				hiddenPinned = append(hiddenPinned, item)
+			}
 		}
 	}
 	sort.SliceStable(items, func(i, j int) bool {
@@ -133,6 +147,7 @@ func lcGetRecentWorktreesCmd(_ context.Context, rt *core.Runtime, a lcRecentArgs
 			}
 		}
 	}
+	page = append(page, hiddenPinned...)
 	return &RecentWorktreesResponse{Items: page, Total: total, FailedWorktreeIDs: failed}, nil
 }
 

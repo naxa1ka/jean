@@ -92,14 +92,14 @@ export function FolderContextMenu({
   const handleExpandProjectsAndSessions = () => {
     revealProjects()
     useProjectsStore.getState().setProjectsExpanded(projectIds, true)
-    void loadVisibleWorktreeIds(queryClient, projectIds).then(ids => {
+    void loadVisibleWorktreeIds(queryClient, projectIds, projects).then(ids => {
       useProjectsStore.getState().setWorktreesExpanded(ids, true)
     })
   }
 
   const handleCollapseProjectsAndSessions = () => {
     useProjectsStore.getState().setProjectsExpanded(projectIds, false)
-    void loadVisibleWorktreeIds(queryClient, projectIds).then(ids => {
+    void loadVisibleWorktreeIds(queryClient, projectIds, projects).then(ids => {
       useProjectsStore.getState().setWorktreesExpanded(ids, false)
     })
   }
@@ -174,7 +174,8 @@ export function FolderContextMenu({
 
 async function loadVisibleWorktreeIds(
   queryClient: ReturnType<typeof useQueryClient>,
-  projectIds: string[]
+  projectIds: string[],
+  projects: readonly Project[]
 ): Promise<string[]> {
   let failed = false
   const lists = await Promise.all(
@@ -196,5 +197,5 @@ async function loadVisibleWorktreeIds(
     })
   )
   if (failed) toast.error('Failed to load worktrees')
-  return lists.flatMap(visibleWorktreeIds)
+  return lists.flatMap(worktrees => visibleWorktreeIds(worktrees, projects))
 }
