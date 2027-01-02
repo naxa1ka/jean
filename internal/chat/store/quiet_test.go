@@ -68,6 +68,21 @@ func (w *quietWorld) wait(id, kind string) {
 	w.sessions[id].WaitingForInput, w.sessions[id].WaitingForInputType = true, &kind
 }
 
+// asked arms the link of a child that ended with a question at 100. The user
+// closed the question; no run came after it.
+func (w *quietWorld) asked(id string) {
+	link := w.link("chat", true)
+	link.CreatedAt = 80
+	link.Outcome = &model.DelegationOutcome{Status: model.DelegationQuestion, EndedAt: 100, ReportedAt: core.Ptr(uint64(100))}
+	w.sessions[id].DelegatedBy = link
+}
+
+func (w *quietWorld) wakeup(id string, fireAt uint64) {
+	w.sessions[id].ScheduledWakeup = &model.ScheduledWakeup{FireAtUnix: fireAt, Prompt: "go on"}
+}
+
+func (w *quietWorld) reject(id string) { w.sessions[id].Runs[0].ProviderRejected = true }
+
 func (w *quietWorld) save(t *testing.T) *core.Runtime {
 	t.Helper()
 	rt := newRuntime(t)
@@ -129,7 +144,7 @@ func TestRunEndQuiet(t *testing.T) {
 		{"queued message in the orchestrator", "child", false, true, func(w *quietWorld) { w.queue("chat") }},
 		{"held queue in the orchestrator", "child", false, false, func(w *quietWorld) {
 			w.queue("chat")
-			w.sessions["chat"].Runs[0].ProviderRejected = true
+			w.reject("chat")
 		}},
 		{"running archived chat", "child", false, false, func(w *quietWorld) { w.live("chat"); w.sessions["chat"].ArchivedAt = archived() }},
 
@@ -143,6 +158,56 @@ func TestRunEndQuiet(t *testing.T) {
 			w.wait("other", "question")
 		}},
 		{"another running child without a link", "child", false, false, func(w *quietWorld) { w.live("other") }},
+
+		// A link that stays armed after its question was closed gives no result
+		{"another child with a closed question", "child", false, false, func(w *quietWorld) { w.asked("other") }},
+		{"chat, child with a closed question", "chat", false, false, func(w *quietWorld) { w.asked("other") }},
+		{"child fails, sibling with a closed question", "child", true, false, func(w *quietWorld) { w.asked("other") }},
+		{"chat, child with an answered question runs", "chat", false, true, func(w *quietWorld) { w.asked("other"); w.live("other") }},
+		{"child ends after its question was answered", "child", false, true, func(w *quietWorld) {
+			w.asked("child")
+			w.sessions["child"].Runs = quietRun(model.RunCompleted, 110, 120)
+		}},
+		{"chat, child armed again after a question", "chat", false, true, func(w *quietWorld) {
+			w.asked("other")
+			w.sessions["other"].DelegatedBy.CreatedAt = 110
+		}},
+
+		// A lead with a held queue gets the result, but does not act on it
+		{"armed child, lead was rejected", "child", false, false, func(w *quietWorld) {
+			w.sessions["child"].DelegatedBy = w.link("chat", true)
+			w.reject("chat")
+		}},
+		{"armed child fails, lead was rejected", "child", true, false, func(w *quietWorld) {
+			w.sessions["child"].DelegatedBy = w.link("chat", true)
+			w.reject("chat")
+		}},
+		{"armed child, lead was stopped", "child", false, false, func(w *quietWorld) {
+			w.sessions["child"].DelegatedBy = w.link("inner", true)
+			w.sessions["inner"].DelegatedBy.Stopped = true
+		}},
+		{"another armed child, lead was rejected", "child", false, false, func(w *quietWorld) {
+			w.sessions["other"].DelegatedBy = w.link("chat", true)
+			w.reject("chat")
+		}},
+
+		// A scheduled wakeup starts the next run
+		{"chat with a wakeup", "chat", false, true, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()+600) }},
+		{"chat failed with a wakeup", "chat", true, false, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()+600) }},
+		{"chat with a stale wakeup", "chat", false, false, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()-600) }},
+		{"chat, child with a wakeup", "chat", false, true, func(w *quietWorld) { w.wakeup("other", core.NowSecs()+600) }},
+		{"chat, waiting child with a wakeup", "chat", false, false, func(w *quietWorld) {
+			w.wakeup("other", core.NowSecs()+600)
+			w.wait("other", "question")
+		}},
+		{"orchestrator with a wakeup", "child", false, true, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()+600) }},
+		{"orchestrator with a stale wakeup", "child", false, false, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()-600) }},
+		{"rejected orchestrator with a wakeup", "child", false, false, func(w *quietWorld) {
+			w.wakeup("chat", core.NowSecs()+600)
+			w.reject("chat")
+		}},
+		{"child fails, orchestrator with a wakeup", "child", true, false, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()+600) }},
+		{"normal finish with a wakeup", "normal", false, false, func(w *quietWorld) { w.wakeup("normal", core.NowSecs()+600) }},
 
 		// Failures without a lead
 		{"failure while the orchestrator runs", "child", true, false, func(w *quietWorld) { w.live("chat") }},
@@ -242,6 +307,21 @@ func TestUnreadChildrenHides(t *testing.T) {
 			outcome(w, model.DelegationFailed, 100)
 			w.sessions["child"].Runs[0].Status = model.RunCrashed
 		}},
+		{"closed question", "child", false, func(w *quietWorld) { w.asked("child") }},
+		{"lead will get the result, but was rejected", "child", false, func(w *quietWorld) {
+			w.sessions["child"].DelegatedBy = w.link("chat", true)
+			w.reject("chat")
+		}},
+		{"lead got the result, but was rejected before", "child", false, func(w *quietWorld) {
+			outcome(w, model.DelegationDone, 100)
+			w.reject("chat")
+		}},
+		{"lead got the result and was rejected after a later run", "child", true, func(w *quietWorld) {
+			outcome(w, model.DelegationDone, 100)
+			w.sessions["chat"].Runs = append(quietRun(model.RunCompleted, 110, 120), quietRun(model.RunCancelled, 130, 130)...)
+			w.sessions["chat"].Runs[1].ProviderRejected = true
+		}},
+		{"queue child, orchestrator with a wakeup", "child", true, func(w *quietWorld) { w.wakeup("chat", core.NowSecs()+600) }},
 		{"old failed outcome before a new crash", "child", false, func(w *quietWorld) {
 			outcome(w, model.DelegationFailed, 80)
 			w.sessions["child"].Runs[0].Status = model.RunCrashed

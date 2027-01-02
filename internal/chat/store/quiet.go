@@ -2,6 +2,7 @@ package store
 
 import (
 	"log"
+	"slices"
 
 	"github.com/coollabsio/jean/internal/chat/model"
 	"github.com/coollabsio/jean/internal/core"
@@ -43,7 +44,7 @@ func runEndQuiet(rt *core.Runtime, sessionID string, failed bool) (bool, error) 
 		if failed || project == nil || !project.Orchestrator {
 			return false, nil
 		}
-		if queueContinues(m) {
+		if startsItself(m) {
 			return true, nil
 		}
 		f, err := loadFamily(rt, data, project.ID)
@@ -80,14 +81,35 @@ func ReachableLead(rt *core.Runtime, data *projects.ProjectsData, leadID string)
 	return lead, worktree, nil
 }
 
-// leadGetsResult reports whether the end of the current run goes to a lead.
-// DelegatedBy alone is not enough: it stays after the result was delivered.
+// LinkOpen reports whether the session's delegation link will still give its
+// lead a result. A child that ends with a question or a plan keeps its link
+// armed for the run after the answer. The user can close that wait without such
+// a run (skip the question, carry out the plan in another session): then the
+// link stays armed, but nothing comes. Callers check separately whether the
+// session waits for the user now.
+func LinkOpen(m *model.SessionMetadata) bool {
+	link := m.DelegatedBy
+	if link == nil || !link.Armed {
+		return false
+	}
+	asked := link.Outcome
+	// Arm keeps the older outcome of the same lead: that one is not of this work.
+	if asked == nil || !asked.Status.NeedsUser() || asked.EndedAt < link.CreatedAt {
+		return true
+	}
+	run := latestRun(m)
+	return run != nil && (lastRunLive(m) || runEnd(run) > asked.EndedAt)
+}
+
+// leadGetsResult reports whether the end of the current run goes to a lead that
+// acts on it. DelegatedBy alone is not enough: it stays after the result was
+// delivered. A lead with a held queue keeps the result without a turn.
 func leadGetsResult(rt *core.Runtime, data *projects.ProjectsData, m *model.SessionMetadata) (bool, error) {
-	if m.DelegatedBy == nil || !m.DelegatedBy.Armed {
+	if !LinkOpen(m) {
 		return false, nil
 	}
 	lead, _, err := ReachableLead(rt, data, m.DelegatedBy.OriginSessionID)
-	return lead != nil, err
+	return lead != nil && QueueHoldReason(lead) == "", err
 }
 
 // leadGotResult reports whether the outcome on the link is the one of the last
@@ -103,7 +125,11 @@ func leadGotResult(rt *core.Runtime, data *projects.ProjectsData, m *model.Sessi
 		return false, nil
 	}
 	lead, _, err := ReachableLead(rt, data, link.OriginSessionID)
-	return lead != nil, err
+	if err != nil || lead == nil {
+		return false, err
+	}
+	// A queue that is held now can be held since a later turn.
+	return QueueHoldReason(lead) == "" || ranSince(lead, link.Outcome.EndedAt), nil
 }
 
 func latestRun(m *model.SessionMetadata) *model.RunEntry {
@@ -130,12 +156,43 @@ func lastRunLive(m *model.SessionMetadata) bool {
 	return run != nil && (run.Status == model.RunRunning || run.Status == model.RunResumable)
 }
 
-// queueContinues reports whether a queued prompt starts the next turn by
-// itself: the queue drain does not hold it until the user acts.
-func queueContinues(m *model.SessionMetadata) bool {
-	run := latestRun(m)
-	held := m.WaitingForInput || (run != nil && run.ProviderRejected) || (m.DelegatedBy != nil && m.DelegatedBy.Stopped)
-	return len(m.QueuedMessages) > 0 && !held
+// QueueHoldReason is why the session's queued prompts wait for an explicit user
+// action; "" when they do not. After a provider rejection (usage limit, auth,
+// API error) the next prompt would hit the same wall.
+func QueueHoldReason(m *model.SessionMetadata) string {
+	switch run := latestRun(m); {
+	case run != nil && run.ProviderRejected:
+		return "provider_rejected"
+	case m.DelegatedBy != nil && m.DelegatedBy.Stopped:
+		return "stopped_with_lead"
+	}
+	return ""
+}
+
+// wakeupGrace is how long after its time a wakeup still counts. The background
+// loop fires one within 10 seconds and clears it; if the clear fails, the saved
+// one is stale.
+const wakeupGrace = 60
+
+// wakesUp reports whether a scheduled wakeup starts the next turn. It goes
+// through the queue, so a held queue stops it too.
+func wakesUp(m *model.SessionMetadata) bool {
+	wakeup := m.ScheduledWakeup
+	return wakeup != nil && wakeup.FireAtUnix+wakeupGrace >= core.NowSecs() && !WaitsForUser(m) && QueueHoldReason(m) == ""
+}
+
+// startsItself reports whether the next turn of the session starts without the
+// user: from a queued prompt or a wakeup.
+func startsItself(m *model.SessionMetadata) bool {
+	return wakesUp(m) || (len(m.QueuedMessages) > 0 && !m.WaitingForInput && QueueHoldReason(m) == "")
+}
+
+// ranSince reports whether the session started a run at or after the given
+// time. A run that the provider rejected did nothing.
+func ranSince(m *model.SessionMetadata, at uint64) bool {
+	return slices.ContainsFunc(m.Runs, func(run model.RunEntry) bool {
+		return run.StartedAt >= at && !run.ProviderRejected
+	})
 }
 
 // family is every open session of one orchestrator in an open worktree.
@@ -177,10 +234,11 @@ func loadFamily(rt *core.Runtime, data *projects.ProjectsData, orchestratorID st
 }
 
 // childWorks reports whether a child runs or is about to: a send arms the link
-// a moment before the run starts. Plan queue children have no link.
+// a moment before the run starts, and a wakeup starts the next run. Plan queue
+// children have no link.
 func (f *family) childWorks() bool {
 	for _, m := range f.children {
-		if !WaitsForUser(m) && (lastRunLive(m) || (m.DelegatedBy != nil && m.DelegatedBy.Armed)) {
+		if !WaitsForUser(m) && (lastRunLive(m) || LinkOpen(m) || wakesUp(m)) {
 			return true
 		}
 	}
@@ -192,7 +250,7 @@ func (f *family) childWorks() bool {
 // wake it.
 func (f *family) continues(rt *core.Runtime, data *projects.ProjectsData, childID string) (bool, error) {
 	for _, m := range f.chats {
-		if (lastRunLive(m) && !WaitsForUser(m)) || queueContinues(m) {
+		if (lastRunLive(m) && !WaitsForUser(m)) || startsItself(m) {
 			return true, nil
 		}
 	}
@@ -211,7 +269,7 @@ func (f *family) continues(rt *core.Runtime, data *projects.ProjectsData, childI
 // after the given time.
 func (f *family) chatRanSince(at uint64) bool {
 	for _, m := range f.chats {
-		if run := latestRun(m); run != nil && run.StartedAt >= at {
+		if ranSince(m, at) {
 			return true
 		}
 	}

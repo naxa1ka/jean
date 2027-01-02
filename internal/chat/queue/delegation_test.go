@@ -258,6 +258,33 @@ func TestAChildThatNeedsTheUserReportsAtOnce(t *testing.T) {
 	}
 }
 
+// The user can close a question without a new run. That child stays armed, but
+// its siblings must not wait for it.
+func TestAClosedQuestionDoesNotHoldASiblingsResult(t *testing.T) {
+	e := newEnv(t)
+	e.lead("root")
+	e.child("asked")
+	e.child("b")
+	must(t, e.arm("root", "asked"))
+	must(t, e.arm("root", "b"))
+	e.completedRun("asked")
+	e.waitFor("asked", ptr("question"))
+	reportRunEnd(e.rt, "asked", nil)
+	e.waitFor("asked", nil)
+	e.completedRun("b")
+	reportRunEnd(e.rt, "b", nil)
+	got := e.messages("root")
+	if len(got) != 2 || got[1] != update(block("b", "done", "Fixed the bug.")) {
+		t.Fatalf("got %q", got)
+	}
+	// An answer still brings its result.
+	e.completedRun("asked")
+	reportRunEnd(e.rt, "asked", nil)
+	if got := e.messages("root"); e.link("asked").Armed || len(got) != 3 {
+		t.Fatalf("after the answer: %q", got)
+	}
+}
+
 func TestQuestionCancelledCrashedAndUnarmedRuns(t *testing.T) {
 	e := newEnv(t)
 	e.lead("root")

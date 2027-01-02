@@ -167,13 +167,6 @@ var drains = struct {
 // its exit, the window in which a new push must not be stranded.
 var drainReturned func(sessionID string)
 
-// runHoldsQueue: a provider rejection (usage limit, auth, API error) means
-// the next queued prompt would hit the same wall, so the queue waits for an
-// explicit retry.
-func runHoldsQueue(run *model.RunEntry) bool {
-	return run != nil && run.ProviderRejected
-}
-
 func lastRun(m *model.SessionMetadata) *model.RunEntry {
 	if len(m.Runs) == 0 {
 		return nil
@@ -188,13 +181,8 @@ func holdQueue(rt *core.Runtime, sessionID, worktreeID string) bool {
 	if err != nil || m == nil || len(m.QueuedMessages) == 0 {
 		return false
 	}
-	reason := ""
-	switch {
-	case runHoldsQueue(lastRun(m)):
-		reason = "provider_rejected"
-	case m.DelegatedBy != nil && m.DelegatedBy.Stopped:
-		reason = "stopped_with_lead"
-	default:
+	reason := store.QueueHoldReason(m)
+	if reason == "" {
 		return false
 	}
 	log.Printf("[QueueDrain] holding queue session=%s reason=%s", sessionID, reason)

@@ -386,10 +386,10 @@ func pendingOutcome(link *model.SessionDelegation) *model.DelegationOutcome {
 	return nil
 }
 
-// isWorking: armed and not waiting for the user, so the lead's batch waits
-// for it.
+// isWorking: the link will give a result and the child does not wait for the
+// user, so the lead's batch waits for it.
 func isWorking(child *model.SessionMetadata) bool {
-	return child.DelegatedBy != nil && child.DelegatedBy.Armed && !child.WaitingForInput && !child.HasPendingPlanWaiting()
+	return store.LinkOpen(child) && !child.WaitingForInput && !child.HasPendingPlanWaiting()
 }
 
 func childrenOf(rt *core.Runtime, leadID string) ([]*model.SessionMetadata, error) {
