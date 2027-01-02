@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderHook, waitFor } from '@testing-library/react'
 import { useChatStore } from '@/store/chat-store'
 import { useTerminalStore } from '@/store/terminal-store'
 import { useUIStore } from '@/store/ui-store'
@@ -148,6 +148,7 @@ const { mockInvoke, mockListen, mockDisposeTerminal, mockEnvironment } =
     mockEnvironment: {
       native: true,
       mobile: false,
+      backend: false,
     },
   }))
 
@@ -160,6 +161,7 @@ vi.mock('@/lib/transport', () => ({
 vi.mock('@/lib/environment', async importOriginal => ({
   ...((await importOriginal()) as object),
   isNativeApp: () => mockEnvironment.native,
+  hasBackend: () => mockEnvironment.backend,
 }))
 
 vi.mock('@/hooks/use-mobile', () => ({
@@ -1372,5 +1374,97 @@ describe('resolveShortcutWithBypass', () => {
     expect(
       resolveShortcutWithBypass('mod+shift+w', DEFAULT_KEYBINDINGS, undefined)
     ).toEqual({ matchedAction: null, bypassConfirm: false })
+  })
+})
+
+describe('git and run shortcuts on an orchestrator', () => {
+  const onDiff = vi.fn()
+
+  function renderOn(project: object) {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    })
+    queryClient.setQueryData(projectsQueryKeys.list(), [
+      { id: 'p-shown', name: 'Shown', path: '/shown', ...project },
+      { id: 'p-other', name: 'Other', path: '/other' },
+    ])
+    queryClient.setQueryData(projectsQueryKeys.worktrees('p-shown'), [
+      { id: 'wt-shown', project_id: 'p-shown', path: '/shown' },
+    ])
+    return renderHook(() => useMainWindowEventListeners(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    })
+  }
+
+  function press(key: string, shiftKey = false) {
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        code: `Key${key.toUpperCase()}`,
+        metaKey: true,
+        ctrlKey: true,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+  }
+
+  const runScriptCalls = () =>
+    mockInvoke.mock.calls.filter(([command]) => command === 'get_run_scripts')
+
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    mockInvoke.mockReset()
+    mockInvoke.mockResolvedValue([])
+    onDiff.mockReset()
+    mockEnvironment.backend = true
+    window.addEventListener('open-git-diff', onDiff)
+    useUIStore.setState({
+      sessionChatModalOpen: true,
+      sessionChatModalWorktreeId: 'wt-shown',
+      commandPaletteOpen: false,
+      preferencesOpen: false,
+      magicModalOpen: false,
+      commitModalOpen: false,
+      gitDiffModalOpen: false,
+    })
+    // The sidebar selection can be another project than the chat on screen.
+    useProjectsStore.setState({
+      selectedProjectId: 'p-other',
+      selectedWorktreeId: 'wt-shown',
+    })
+    useChatStore.setState({ worktreePaths: { 'wt-shown': '/shown' } })
+  })
+
+  afterEach(() => {
+    window.removeEventListener('open-git-diff', onDiff)
+    mockEnvironment.backend = false
+    useUIStore.setState({
+      sessionChatModalOpen: false,
+      sessionChatModalWorktreeId: null,
+      commitModalOpen: false,
+    })
+  })
+
+  it.each([
+    ['an orchestrator', { orchestrator: true }, false],
+    ['a git project', {}, true],
+    ['a machine', { server: { host: 'dev' } }, true],
+  ])('on %s', async (_name, project, acts) => {
+    const { unmount } = renderOn(project)
+
+    press('c', true)
+    press('g')
+    press('r')
+
+    expect(useUIStore.getState().commitModalOpen).toBe(acts)
+    expect(onDiff).toHaveBeenCalledTimes(acts ? 1 : 0)
+    await waitFor(() => expect(runScriptCalls()).toHaveLength(acts ? 1 : 0))
+    unmount()
   })
 })

@@ -673,6 +673,16 @@ function executeKeybindingAction(
     return
   }
 
+  // An orchestrator has no git repo and no run script.
+  const GIT_OR_RUN_ACTIONS = new Set<KeybindingAction>([
+    'open_commit_modal',
+    'open_git_diff',
+    'execute_run',
+  ])
+  if (GIT_OR_RUN_ACTIONS.has(action) && commandContext.isOnOrchestrator()) {
+    return
+  }
+
   switch (action) {
     case 'focus_chat_input':
       logger.debug('Keybinding: focus_chat_input')

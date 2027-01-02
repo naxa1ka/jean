@@ -97,6 +97,7 @@ const createMockContext = (): CommandContext => ({
   hasActiveWorktree: vi.fn().mockReturnValue(true),
   hasSelectedProject: vi.fn().mockReturnValue(true),
   hasSelectedGitProject: vi.fn().mockReturnValue(true),
+  isOnOrchestrator: vi.fn().mockReturnValue(false),
   hasInstalledBackend: vi.fn().mockReturnValue(true),
   hasMultipleSessions: vi.fn().mockReturnValue(true),
   hasMultipleWorktrees: vi.fn().mockReturnValue(true),

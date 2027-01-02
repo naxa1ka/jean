@@ -23,7 +23,11 @@ import type {
   Backend,
   Session,
 } from '@/types/chat'
-import { isOrchestratorProject, type Project } from '@/types/projects'
+import {
+  isOrchestratorProject,
+  type Project,
+  type Worktree,
+} from '@/types/projects'
 import { useQueryClient } from '@tanstack/react-query'
 import { getMagicPreferences } from '@/services/magic'
 import { useInstalledBackends } from '@/hooks/useInstalledBackends'
@@ -525,6 +529,32 @@ export function useCommandContext(
     )
   }, [projects])
 
+  const isOnOrchestrator = useCallback(() => {
+    const { selectedWorktreeId, selectedProjectId } =
+      useProjectsStore.getState()
+    const ui = useUIStore.getState()
+    // Same order as the run shortcut: modal, open chat, selection.
+    const worktreeId =
+      (ui.sessionChatModalOpen ? ui.sessionChatModalWorktreeId : null) ??
+      useChatStore.getState().activeWorktreeId ??
+      selectedWorktreeId
+    const worktree = worktreeId
+      ? (queryClient.getQueryData<Worktree>([
+          ...projectsQueryKeys.all,
+          'worktree',
+          worktreeId,
+        ]) ??
+        queryClient
+          .getQueriesData<Worktree[]>({
+            queryKey: [...projectsQueryKeys.all, 'worktrees'],
+          })
+          .flatMap(([, worktrees]) => worktrees ?? [])
+          .find(w => w.id === worktreeId))
+      : undefined
+    const projectId = worktree?.project_id ?? selectedProjectId
+    return !!projects?.some(p => p.id === projectId && isOrchestratorProject(p))
+  }, [projects, queryClient])
+
   const hasInstalledBackend = useCallback(
     () => installedBackends.length > 0,
     [installedBackends]
@@ -964,6 +994,7 @@ export function useCommandContext(
       hasActiveWorktree,
       hasSelectedProject,
       hasSelectedGitProject,
+      isOnOrchestrator,
       hasInstalledBackend,
       hasMultipleSessions,
       hasMultipleWorktrees,
@@ -1021,6 +1052,7 @@ export function useCommandContext(
       hasActiveWorktree,
       hasSelectedProject,
       hasSelectedGitProject,
+      isOnOrchestrator,
       hasInstalledBackend,
       hasMultipleSessions,
       hasMultipleWorktrees,

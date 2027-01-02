@@ -116,7 +116,7 @@ function ProjectSettingsDialogContent({
     initialPane && navigationItems.some(item => item.id === initialPane)
       ? (initialPane as ProjectSettingsPane)
       : 'general'
-  const [activePane, setActivePane] =
+  const [requestedPane, setActivePane] =
     useState<ProjectSettingsPane>(validInitialPane)
 
   const { data: projects = [] } = useProjects()
@@ -125,6 +125,10 @@ function ProjectSettingsDialogContent({
   const visibleItems = isOrchestrator
     ? navigationItems.filter(item => ORCHESTRATOR_PANES.includes(item.id))
     : navigationItems
+  // Checked on each render: the project list can load after the first one.
+  const activePane = visibleItems.some(item => item.id === requestedPane)
+    ? requestedPane
+    : 'general'
 
   const handleOpenChange = useCallback(
     (open: boolean) => {

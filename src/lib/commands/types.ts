@@ -107,8 +107,13 @@ export interface CommandContext {
   hasCurrentSessionRunning: () => boolean
   hasActiveWorktree: () => boolean
   hasSelectedProject: () => boolean
-  /** False for an orchestrator: it has no git repo, worktrees or PRs */
+  /**
+   * False for an orchestrator: it has no git repo, worktrees or PRs.
+   * True for a machine, which has no git repo either (unchanged behavior).
+   */
   hasSelectedGitProject: () => boolean
+  /** The chat on screen, or else the selection, belongs to an orchestrator */
+  isOnOrchestrator: () => boolean
   hasInstalledBackend: () => boolean
   hasMultipleSessions: () => boolean
   hasMultipleWorktrees: () => boolean
