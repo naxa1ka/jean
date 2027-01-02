@@ -68,7 +68,11 @@ import {
   projectsQueryKeys,
 } from '@/services/projects'
 import { useProjectsStore } from '@/store/projects-store'
-import { isScratchProject, type Worktree } from '@/types/projects'
+import {
+  isScratchProject,
+  newWorktreeProjectId,
+  type Worktree,
+} from '@/types/projects'
 import type {
   AttachedSavedContext,
   LoadedAdvisoryContext,
@@ -818,6 +822,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const projectId = worktree?.project_id
   const project = projectId ? projects?.find(p => p.id === projectId) : null
   const isScratch = !!project && isScratchProject(project)
+  const canApproveInNewWorktree = !!newWorktreeProjectId(projectId, project)
 
   // Git status for pull indicator
   const { data: gitStatus } = useGitStatus(activeWorktreeId ?? null)
@@ -2528,6 +2533,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
     handleClearContextApprovalBuild,
     handleWorktreeBuildApproval,
     handleWorktreeYoloApproval,
+    canApproveInNewWorktree,
     scrollViewportRef,
     beginKeyboardScroll,
     endKeyboardScroll,
@@ -3022,12 +3028,12 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                       handleClearContextApprovalBuild
                                     }
                                     onWorktreeBuildApproval={
-                                      worktree?.project_id
+                                      canApproveInNewWorktree
                                         ? handleWorktreeBuildApproval
                                         : undefined
                                     }
                                     onWorktreeYoloApproval={
-                                      worktree?.project_id
+                                      canApproveInNewWorktree
                                         ? handleWorktreeYoloApproval
                                         : undefined
                                     }
@@ -3365,12 +3371,12 @@ const ChatWindowContent = memo(function ChatWindowContent({
                                     floatingClearContextApprove
                                   }
                                   onWorktreeBuildApprove={
-                                    worktree?.project_id
+                                    canApproveInNewWorktree
                                       ? floatingWorktreeBuildApprove
                                       : undefined
                                   }
                                   onWorktreeYoloApprove={
-                                    worktree?.project_id
+                                    canApproveInNewWorktree
                                       ? floatingWorktreeYoloApprove
                                       : undefined
                                   }

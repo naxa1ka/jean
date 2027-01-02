@@ -912,8 +912,12 @@ export const MessageItem = memo(function MessageItem({
             onPlanApprovalYolo={handlePlanApprovalYolo}
             onClearContextApproval={handleClearContextApproval}
             onClearContextBuildApproval={handleClearContextApprovalBuild}
-            onWorktreeBuildApproval={handleWorktreeBuildApproval}
-            onWorktreeYoloApproval={handleWorktreeYoloApproval}
+            onWorktreeBuildApproval={
+              onWorktreeBuildApproval && handleWorktreeBuildApproval
+            }
+            onWorktreeYoloApproval={
+              onWorktreeYoloApproval && handleWorktreeYoloApproval
+            }
             sessionId={sessionId}
             buttonRef={isLatestPlanRequest ? approveButtonRef : undefined}
             shortcut={approveShortcut}
@@ -1014,8 +1018,12 @@ export const MessageItem = memo(function MessageItem({
                 onPlanApprovalYolo={handlePlanApprovalYolo}
                 onClearContextApproval={handleClearContextApproval}
                 onClearContextBuildApproval={handleClearContextApprovalBuild}
-                onWorktreeBuildApproval={handleWorktreeBuildApproval}
-                onWorktreeYoloApproval={handleWorktreeYoloApproval}
+                onWorktreeBuildApproval={
+                  onWorktreeBuildApproval && handleWorktreeBuildApproval
+                }
+                onWorktreeYoloApproval={
+                  onWorktreeYoloApproval && handleWorktreeYoloApproval
+                }
                 sessionId={sessionId}
                 buttonRef={isLatestPlanRequest ? approveButtonRef : undefined}
                 shortcut={approveShortcut}

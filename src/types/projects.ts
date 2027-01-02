@@ -309,6 +309,18 @@ export function isScratchProject(project: Project): boolean {
   return isServerProject(project) || isOrchestratorProject(project)
 }
 
+/**
+ * Project that a plan can go to as a new worktree, or null. An orchestrator
+ * has no git repo, so `create_worktree` fails for it.
+ */
+export function newWorktreeProjectId(
+  projectId: string | null | undefined,
+  project: Project | null | undefined
+): string | null {
+  if (!projectId || (project && isOrchestratorProject(project))) return null
+  return projectId
+}
+
 /** `user@host` (or `host`), with `:port` when not 22 — for display. */
 export function formatServerTarget(server: ProjectServer): string {
   const destination = server.user

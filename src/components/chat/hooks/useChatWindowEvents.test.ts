@@ -86,6 +86,7 @@ describe('useChatWindowEvents worktree approval shortcuts', () => {
       handleClearContextApprovalBuild: vi.fn(),
       handleWorktreeBuildApproval: vi.fn(),
       handleWorktreeYoloApproval: vi.fn(),
+      canApproveInNewWorktree: true,
       scrollViewportRef,
       beginKeyboardScroll: vi.fn(),
       endKeyboardScroll: vi.fn(),
@@ -292,6 +293,18 @@ describe('useChatWindowEvents worktree approval shortcuts', () => {
     window.dispatchEvent(new CustomEvent('approve-plan-worktree-yolo'))
 
     expect(params.handleWorktreeYoloApproval).not.toHaveBeenCalled()
+  })
+
+  it('ignores only the worktree approval shortcuts on an orchestrator', () => {
+    const params = renderUseChatWindowEvents({ canApproveInNewWorktree: false })
+
+    window.dispatchEvent(new CustomEvent('approve-plan-worktree-build'))
+    window.dispatchEvent(new CustomEvent('approve-plan-worktree-yolo'))
+    window.dispatchEvent(new CustomEvent('approve-plan-clear-context'))
+
+    expect(params.handleWorktreeBuildApproval).not.toHaveBeenCalled()
+    expect(params.handleWorktreeYoloApproval).not.toHaveBeenCalled()
+    expect(params.handleClearContextApproval).toHaveBeenCalledWith('msg-1')
   })
 
   it('ignores approval shortcuts while plan is still streaming', () => {

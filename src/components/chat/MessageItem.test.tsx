@@ -89,6 +89,39 @@ describe('MessageItem', () => {
     isFindingFixed: vi.fn(() => false),
   }
 
+  it.each([
+    ['offers', vi.fn(), 1],
+    ['does not offer', undefined, 0],
+  ])(
+    '%s New Worktree approval, by the handlers it gets',
+    async (_name, handler, count) => {
+      const user = userEvent.setup()
+      render(
+        <MessageItem
+          {...baseProps}
+          message={{
+            ...baseMessage,
+            tool_calls: [
+              { id: 'plan-1', name: 'ExitPlanMode', input: { plan: 'Do it' } },
+            ],
+          }}
+          onClearContextApprovalBuild={vi.fn()}
+          onWorktreeBuildApproval={handler}
+          onWorktreeYoloApproval={handler}
+        />
+      )
+      const approve = screen.getByRole('button', { name: 'Approve' })
+      const menu = approve.parentElement?.querySelector(
+        '[aria-haspopup="menu"]'
+      )
+      if (!menu) throw new Error('no approve menu')
+      await user.click(menu)
+
+      expect(await screen.findByText('New Session')).toBeInTheDocument()
+      expect(screen.queryAllByText('New Worktree')).toHaveLength(count)
+    }
+  )
+
   it('moves all screenshots blocks of a message into one gallery at the bottom', () => {
     render(
       <MessageItem

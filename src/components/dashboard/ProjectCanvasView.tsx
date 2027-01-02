@@ -128,6 +128,7 @@ import { useTerminalStore } from '@/store/terminal-store'
 import {
   isBaseSession,
   isScratchProject,
+  newWorktreeProjectId,
   type Project,
   type Worktree,
   type WorktreeGroup,
@@ -2032,14 +2033,18 @@ export function ProjectCanvasView({
       worktreeId: selectedFlatCard?.worktreeId ?? '',
       worktreePath: selectedFlatCard?.worktreePath ?? '',
     })
+  const selectedCardProjectId =
+    (selectedFlatCard &&
+      worktreeById.get(selectedFlatCard.worktreeId)?.project_id) ||
+    projectId
   const { handleWorktreeApproval, handleWorktreeApprovalYolo } =
     useWorktreeApproval({
       worktreeId: selectedFlatCard?.worktreeId ?? '',
       worktreePath: selectedFlatCard?.worktreePath ?? '',
-      projectId:
-        (selectedFlatCard &&
-          worktreeById.get(selectedFlatCard.worktreeId)?.project_id) ||
-        projectId,
+      projectId: newWorktreeProjectId(
+        selectedCardProjectId,
+        projectsById.get(selectedCardProjectId) ?? project
+      ),
     })
 
   const deleteWorktree = useDeleteWorktree()

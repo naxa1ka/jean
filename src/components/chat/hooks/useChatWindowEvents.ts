@@ -53,6 +53,8 @@ interface UseChatWindowEventsParams {
   handleClearContextApprovalBuild: (messageId: string) => void
   handleWorktreeBuildApproval: (messageId: string) => void
   handleWorktreeYoloApproval: (messageId: string) => void
+  /** False when the plan cannot go to a new worktree (orchestrator) */
+  canApproveInNewWorktree: boolean
   /** Ref to the chat scroll viewport for keyboard scrolling */
   scrollViewportRef: RefObject<HTMLDivElement | null>
   /** Begin a user-initiated keyboard scroll: cancels auto-scroll, blocks handleScroll */
@@ -92,6 +94,7 @@ export function useChatWindowEvents({
   handleClearContextApprovalBuild,
   handleWorktreeBuildApproval,
   handleWorktreeYoloApproval,
+  canApproveInNewWorktree,
   scrollViewportRef,
   beginKeyboardScroll,
   endKeyboardScroll,
@@ -569,6 +572,7 @@ export function useChatWindowEvents({
 
   // Worktree build keyboard shortcut
   useEffect(() => {
+    if (!canApproveInNewWorktree) return
     const handler = () => {
       if (!isModal && useUIStore.getState().sessionChatModalOpen) return
       if (hasPendingPlanApproval && pendingPlanMessage) {
@@ -583,10 +587,12 @@ export function useChatWindowEvents({
     hasPendingPlanApproval,
     pendingPlanMessage,
     handleWorktreeBuildApproval,
+    canApproveInNewWorktree,
   ])
 
   // Worktree yolo keyboard shortcut
   useEffect(() => {
+    if (!canApproveInNewWorktree) return
     const handler = () => {
       if (!isModal && useUIStore.getState().sessionChatModalOpen) return
       if (hasPendingPlanApproval && pendingPlanMessage) {
@@ -601,5 +607,6 @@ export function useChatWindowEvents({
     hasPendingPlanApproval,
     pendingPlanMessage,
     handleWorktreeYoloApproval,
+    canApproveInNewWorktree,
   ])
 }
