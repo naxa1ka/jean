@@ -429,6 +429,23 @@ describe('CommandPalette search', () => {
     sessionState.hits = []
   })
 
+  it('shows only the name of an orchestrator in a session row', () => {
+    sessionState.entries = [
+      {
+        ...worktreeEntry,
+        project_id: 'orc-1',
+        project_name: 'Release lead',
+        worktree_name: 'orchestrator',
+      },
+    ]
+    render(<CommandPalette />)
+    typeSearch('refactor')
+
+    const row = screen.getByText('Refactor palette').closest('[cmdk-item]')
+    expect(row).toHaveTextContent('Release lead')
+    expect(row).not.toHaveTextContent('orchestrator')
+  })
+
   it('lists matching sessions only while typing, without archived ones', () => {
     render(<CommandPalette />)
     expect(screen.queryByText('Refactor palette')).not.toBeInTheDocument()

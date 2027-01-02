@@ -42,6 +42,8 @@ import {
   useTrackedServerSources,
 } from '@/services/multi-server-sessions'
 import { usePreferences } from '@/services/preferences'
+import { useProjects } from '@/services/projects'
+import { isOrchestratorProject } from '@/types/projects'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
@@ -126,22 +128,28 @@ function sessionItemOf(item: TrackedItemEntry, session: Session): UnreadItem {
   }
 }
 
-/** `project · worktree [· server]` line of every bell row. */
+/** `project · worktree [· server]` line of every bell row. An orchestrator shows only its name. */
 function RowContext({
+  projectId,
   projectName,
   worktreeName,
   serverName,
 }: {
+  projectId: string
   projectName: string
   worktreeName: string
   serverName?: string
 }) {
+  const { data: projects } = useProjects()
+  const isOrchestrator = projects.some(
+    p => p.id === projectId && isOrchestratorProject(p)
+  )
   return (
     <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
       <span className="shrink-0 font-medium uppercase tracking-wider">
         {projectName}
       </span>
-      <span className="truncate">· {worktreeName}</span>
+      {!isOrchestrator && <span className="truncate">· {worktreeName}</span>}
       {serverName && <span className="truncate">· {serverName}</span>}
     </span>
   )
@@ -951,6 +959,7 @@ export function UnreadBell() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5">
                           <RowContext
+                            projectId={item.project_id}
                             projectName={item.project_name}
                             worktreeName={item.worktree_name}
                             serverName={item.serverName}
@@ -1032,6 +1041,7 @@ export function UnreadBell() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
                         <RowContext
+                          projectId={item.projectId}
                           projectName={item.projectName}
                           worktreeName={item.worktreeName}
                           serverName={item.serverName}

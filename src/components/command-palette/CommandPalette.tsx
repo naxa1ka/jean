@@ -410,7 +410,8 @@ export function CommandPalette() {
 
   const renderSessionItem = (row: SessionResult, group: string) => {
     const BackendIcon = row.backend ? getBackendIcon(row.backend) : null
-    const project = showServer ? projectsById.get(row.projectId) : undefined
+    const project = projectsById.get(row.projectId)
+    const isOrchestrator = !!project && isOrchestratorProject(project)
     return (
       <CommandItem
         key={`${group}-${row.sessionId}`}
@@ -429,9 +430,11 @@ export function CommandPalette() {
               <span className="truncate">{row.snippet}</span>
             ) : (
               <>
-                {project && <ServerTag project={project} />}
+                {showServer && project && <ServerTag project={project} />}
                 <span className="truncate">
-                  {row.projectName} · {row.worktreeName}
+                  {isOrchestrator
+                    ? row.projectName
+                    : `${row.projectName} · ${row.worktreeName}`}
                 </span>
                 {BackendIcon && <BackendIcon className="size-3! shrink-0" />}
               </>

@@ -2789,6 +2789,46 @@ describe('useStreamingEvents backend retry', () => {
     )
   })
 
+  it.each([
+    ['local', ['projects'], { id: 'orc-1' }],
+    ['remote', ['multi-server', 'projects', 'r'], { key: 'orc-1' }],
+  ])(
+    'labels a %s orchestrator with its name only',
+    async (_kind, projectsKey, ids) => {
+      const info = vi.spyOn(toast, 'info').mockImplementation(() => 'id')
+      const queryClient = createQueryClient()
+      queryClient.setQueryData(projectsKey, [
+        { ...ids, name: 'Release lead', orchestrator: true },
+      ])
+      queryClient.setQueryData(
+        ['projects', 'worktrees', 'orc-1'],
+        [{ id: 'worktree-1', project_id: 'orc-1', name: 'orchestrator' }]
+      )
+      renderHook(() => useStreamingEvents({ queryClient }), {
+        wrapper: createWrapper(queryClient),
+      })
+      await waitFor(() =>
+        expect(registeredListeners.has('chat:backend_retry')).toBe(true)
+      )
+
+      registeredListeners.get('chat:backend_retry')?.({
+        payload: {
+          session_id: 'session-1',
+          worktree_id: 'worktree-1',
+          backend: 'opencode',
+          attempt: 1,
+          delay_ms: 7_000,
+          reason: 'Rate limit exceeded',
+        },
+      })
+
+      expect(info).toHaveBeenCalledWith(
+        'Provider request failed: Release lead, retry 1 in 7s',
+        expect.anything()
+      )
+    }
+  )
+
   it('shows one replaceable toast per session for each retry', async () => {
     const info = vi.spyOn(toast, 'info').mockImplementation(() => 'id')
     const queryClient = createQueryClient()

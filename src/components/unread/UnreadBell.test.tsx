@@ -88,6 +88,15 @@ vi.mock('@/services/preferences', () => ({
   }),
 }))
 
+vi.mock('@/services/projects', () => ({
+  useProjects: () => ({
+    data: [
+      { id: 'project-1', name: 'Jean' },
+      { id: 'orc-1', name: 'Release lead', orchestrator: true },
+    ],
+  }),
+}))
+
 vi.mock('./useUnreadCount', () => ({
   useUnreadCount: () => unreadCount,
 }))
@@ -259,6 +268,29 @@ describe('UnreadBell', () => {
   it('loads the unread list before the popover opens while sessions are unread', () => {
     renderWithQueryClient(<UnreadBell />)
     expect(unreadSessionsEnabled).toBe(true)
+  })
+
+  it('shows only the name of an orchestrator, and project and worktree elsewhere', async () => {
+    const jean = allSessions?.entries[0]
+    if (!jean) throw new Error('no entry')
+    allSessions = {
+      entries: [
+        { ...jean, sessions: jean.sessions.slice(0, 1) },
+        {
+          ...jean,
+          project_id: 'orc-1',
+          project_name: 'Release lead',
+          worktree_id: 'worktree-orc',
+          worktree_name: 'orchestrator',
+          sessions: jean.sessions.slice(1),
+        },
+      ],
+    }
+    await openDropdown()
+
+    expect(screen.getByText('Release lead')).toBeInTheDocument()
+    expect(screen.queryByText(/orchestrator/)).not.toBeInTheDocument()
+    expect(screen.getByText('· main')).toBeInTheDocument()
   })
 
   it('does not load the unread list when nothing is unread', () => {
