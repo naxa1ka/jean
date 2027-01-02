@@ -391,9 +391,15 @@ func pendingOutcome(link *model.SessionDelegation) *model.DelegationOutcome {
 }
 
 // isWorking: the link will give a result and the child does not wait for the
-// user, so the lead's batch waits for it.
+// user, so the lead's batch waits for it. After an answer the wait is cleared
+// before the new run is saved: there only the send shows that the child works.
+// The end of a send always reports, also when no run started.
 func isWorking(child *model.SessionMetadata) bool {
-	return store.LinkOpen(child) && !child.WaitingForInput && !child.HasPendingPlanWaiting()
+	if child.WaitingForInput || child.HasPendingPlanWaiting() {
+		return false
+	}
+	armed := child.DelegatedBy != nil && child.DelegatedBy.Armed
+	return store.LinkOpen(child) || (armed && registry.IsSessionActivelyManaged(child.ID))
 }
 
 func childrenOf(rt *core.Runtime, leadID string) ([]*model.SessionMetadata, error) {

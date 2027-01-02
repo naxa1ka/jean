@@ -9,6 +9,7 @@ import (
 
 	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
+	"github.com/coollabsio/jean/internal/chat/registry"
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/projects"
 )
@@ -284,6 +285,51 @@ func TestAClosedQuestionDoesNotHoldASiblingsResult(t *testing.T) {
 	if got := e.messages("root"); e.link("asked").Armed || len(got) != 3 {
 		t.Fatalf("after the answer: %q", got)
 	}
+}
+
+// The wait is cleared before the run of the answer is saved. In between only
+// the send shows that the child works.
+func TestAnAnswerThatStartsItsRunHoldsTheBatchAndIsStopped(t *testing.T) {
+	answering := func(t *testing.T) (*env, *registry.SendClaim) {
+		e := newEnv(t)
+		e.lead("root")
+		for _, id := range []string{"asked", "b"} {
+			e.child(id)
+			must(t, e.arm("root", id))
+		}
+		e.completedRun("asked")
+		e.waitFor("asked", ptr("question"))
+		reportRunEnd(e.rt, "asked", nil)
+		e.waitFor("asked", nil)
+		claim, ok := registry.TryAcquireSendClaim("asked")
+		if !ok {
+			t.Fatal("no claim")
+		}
+		t.Cleanup(claim.Release)
+		return e, claim
+	}
+	t.Run("a send that fails before its run flushes the batch", func(t *testing.T) {
+		e, claim := answering(t)
+		e.completedRun("b")
+		reportRunEnd(e.rt, "b", nil)
+		if got := e.messages("root"); len(got) != 1 {
+			t.Fatalf("not held: %q", got)
+		}
+		claim.Release()
+		reportRunEnd(e.rt, "asked", ptr("no such model"))
+		got := e.messages("root")
+		if len(got) != 2 || !strings.Contains(got[1], "session: asked\nworktree: wt\nname: Child\nstatus: failed\n---\nError: no such model") ||
+			!strings.Contains(got[1], block("b", "done", "Fixed the bug.")) {
+			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("a stop of the lead stops it", func(t *testing.T) {
+		e, _ := answering(t)
+		must(t, CancelChildren(e.rt, "root"))
+		if link := e.link("asked"); link.Armed || !link.Stopped {
+			t.Fatalf("link %+v", link)
+		}
+	})
 }
 
 func TestQuestionCancelledCrashedAndUnarmedRuns(t *testing.T) {
