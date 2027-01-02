@@ -189,13 +189,14 @@ export function buildWorkView(
   }
 
   const placed: { row: WorkRow; source?: WorkSource }[] = []
-  const shownSessions = new Set<string>()
+  // Collected first, so that the order of the items does not matter.
+  const namedSessions = new Set(items.flatMap(item => item.sessionId ?? []))
+  const shownSessions = new Set(namedSessions)
 
   items.forEach((item, index) => {
     const row = { key: `item:${index}`, name: item.name }
     const ofWorktree = sources.find(s => s.worktree.id === item.worktreeId)
     if (item.sessionId) {
-      shownSessions.add(item.sessionId)
       // By session first: it can be in another worktree after a move.
       const source =
         sources.find(s => s.sessions.some(x => x.id === item.sessionId)) ??
@@ -206,8 +207,10 @@ export function buildWorkView(
     }
     const covered = (ofWorktree?.sessions ?? []).filter(
       session =>
+        // Another item names this session: it has its own row.
+        !namedSessions.has(session.id) &&
         // The orchestrator's own chat is not work of the item.
-        !ofWorktree?.own || ofWorktree.isChild(session)
+        (!ofWorktree?.own || ofWorktree.isChild(session))
     )
     for (const session of covered) shownSessions.add(session.id)
     const [session] = covered

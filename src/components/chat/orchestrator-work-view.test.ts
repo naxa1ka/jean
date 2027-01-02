@@ -145,6 +145,40 @@ describe('an item that names only a worktree', () => {
     ])
   })
 
+  it.each([
+    ['first', false],
+    ['last', true],
+  ])('leaves out a session that another item names (%s)', (_name, reverse) => {
+    const items = [
+      item({ name: 'Slices', state: 'done', worktreeId: 'w' }),
+      item({ name: 'Review', worktreeId: 'w', sessionId: 'r' }),
+    ]
+    if (reverse) items.reverse()
+    const rowsWith = (sessions: Session[], status: SessionStatus) => {
+      const result = view(items, [entry('w', 'alpha', sessions)], { r: status })
+      const slices = result.rows.find(row => row.name === 'Slices')
+      return { ...result, slices }
+    }
+
+    const both = [session('r'), session('s')]
+    const asking = rowsWith(both, 'input_required')
+    expect(asking.needsUser.map(row => row.name)).toEqual(['Review'])
+    expect(asking.slices).toMatchObject({
+      state: 'done',
+      target: { sessionId: 's' },
+    })
+    expect(rowsWith(both, 'vibing').slices?.state).toBe('done')
+
+    // The chat to open follows the same rule when no used session is left.
+    expect(
+      rowsWith([session('r'), unused('one')], 'vibing').slices?.target
+    ).toMatchObject({ sessionId: 'one' })
+    expect(rowsWith([session('r')], 'vibing')).toMatchObject({
+      rows: { length: 2 },
+      slices: { state: 'done', target: null, time: null },
+    })
+  })
+
   it('keeps its state while only the unused first session exists', () => {
     const { rows } = view(only, [entry('w', 'alpha', [unused('one')])])
     expect(rows).toMatchObject([{ state: 'running', time: null }])
