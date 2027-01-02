@@ -154,7 +154,8 @@ func importWorktree(_ context.Context, rt *core.Runtime, a pmImportWorktreeArgs)
 	if err := SaveProjectsData(rt, data); err != nil {
 		return nil, err
 	}
-	rt.Emit("worktree:created", WorktreeCreatedEvent{Worktree: worktree, AutoOpenInJean: true})
+	// The user did not ask for an import by an orchestrator: keep their selection.
+	rt.Emit("worktree:created", WorktreeCreatedEvent{Worktree: worktree, AutoOpenInJean: orchestratorID == nil})
 	rt.EmitCacheInvalidation("projects")
 	return &worktree, nil
 }
