@@ -14,6 +14,7 @@ import (
 	"github.com/coollabsio/jean/internal/background"
 	"github.com/coollabsio/jean/internal/chat/model"
 	"github.com/coollabsio/jean/internal/chat/registry"
+	"github.com/coollabsio/jean/internal/chat/sessions"
 	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/platform"
@@ -249,13 +250,13 @@ type lcRemoveProjectArgs struct {
 }
 
 func lcRemoveProjectCmd(_ context.Context, rt *core.Runtime, a lcRemoveProjectArgs) (any, error) {
-	unlinked, err := lcRemoveProject(rt, a.ProjectID)
+	orchestrator, err := lcRemoveProject(rt, a.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	keys := []string{"projects"}
-	if unlinked {
-		keys = append(keys, "recent-worktrees")
+	if orchestrator {
+		keys = append(keys, "recent-worktrees", "unread-sessions")
 	}
 	rt.EmitCacheInvalidation(keys...)
 	return nil, nil
@@ -264,9 +265,13 @@ func lcRemoveProjectCmd(_ context.Context, rt *core.Runtime, a lcRemoveProjectAr
 // lcRemoveProject drops a project from Jean and keeps its files on disk. Only
 // active worktrees block it: the base session and worktrees an older Jean
 // archived go with the project, sessions included. An orchestrator's scratch
-// folder is Jean's own, so it goes too. unlinked reports that worktrees of
-// other projects lost their link to it.
-func lcRemoveProject(rt *core.Runtime, projectID string) (unlinked bool, err error) {
+// folder is Jean's own, so it goes too. orchestrator reports that it was one:
+// its chats are gone, and its children are normal sessions now.
+func lcRemoveProject(rt *core.Runtime, projectID string) (orchestrator bool, err error) {
+	// Before the links go: the bell needs them to know which children are handled.
+	if err := sessions.MarkHandledChildrenOpened(rt, projectID); err != nil {
+		log.Printf("Failed to mark the handled children of %s as opened: %v", projectID, err)
+	}
 	recordsMu.Lock()
 	data, err := projects.LoadProjectsData(rt)
 	if err != nil {
@@ -297,7 +302,7 @@ func lcRemoveProject(rt *core.Runtime, projectID string) (unlinked bool, err err
 		lcRemoveFile(path, "base sessions file for project "+projectID)
 	}
 	projects.RemoveOrchestratorFolder(rt, removed)
-	return unlinked, nil
+	return unlinked || removed.Orchestrator, nil
 }
 
 // lcDropProject removes the project, its worktree records and the links other

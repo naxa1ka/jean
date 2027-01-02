@@ -112,6 +112,21 @@ func TestUnreadCountAndListLeaveOutHandledChildren(t *testing.T) {
 		}
 	}
 	check("approval", "finished", "normal", "question")
+	save("crashed", "wt-c", func(m *model.SessionMetadata) { m.Runs[0].Status = model.RunCrashed })
 	chat(30)
-	check("approval", "normal", "question")
+	check("approval", "crashed", "normal", "question")
+
+	// Without the orchestrator its children are normal sessions. The handled
+	// one does not come back.
+	if err := MarkHandledChildrenOpened(h.rt, "o"); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.UpdateProjectsData(h.rt, func(data *projects.ProjectsData) error {
+		data.Projects, data.Worktrees = data.Projects[1:], data.Worktrees[1:]
+		data.Worktrees[0].OrchestratorID = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("approval", "crashed", "normal", "question")
 }

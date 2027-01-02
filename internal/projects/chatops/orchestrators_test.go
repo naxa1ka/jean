@@ -44,7 +44,7 @@ func TestRemoveOrchestratorKeepsLinkedWorktrees(t *testing.T) {
 			if w := data.FindWorktree("w2"); w == nil || deref(w.OrchestratorID) != other.ID || !platform.Exists(other.Path) {
 				t.Fatalf("worktree of another orchestrator %+v", w)
 			}
-			if ev := p.h.eventsSnapshot(); !slices.Contains(ev, `cache:invalidate {"keys":["projects","recent-worktrees"]}`) {
+			if ev := p.h.eventsSnapshot(); !slices.Contains(ev, `cache:invalidate {"keys":["projects","recent-worktrees","unread-sessions"]}`) {
 				t.Fatalf("events %v", ev)
 			}
 		})
