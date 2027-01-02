@@ -150,6 +150,45 @@ func TestLCGetRecentWorktreesOrderingAndPaging(t *testing.T) {
 	}
 }
 
+func TestRecentWorktreesHideChildrenOfAnOrchestrator(t *testing.T) {
+	h, ids := lcRecentFixture(t)
+	link := func(orchestratorID string) {
+		t.Helper()
+		if err := projects.UpdateProjectsData(h.rt, func(d *projects.ProjectsData) error {
+			for _, id := range []string{"w2", "wbad"} {
+				d.FindWorktree(id).OrchestratorID = core.Ptr(orchestratorID)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(args string, total, failed int, labels ...string) {
+		t.Helper()
+		want := []string{}
+		for _, l := range labels {
+			want = append(want, ids[l])
+		}
+		page := decode[lcRecentPage](t, h.mustCall("get_recent_worktrees", args))
+		if got := page.sessionIDs(); !reflect.DeepEqual(got, want) || page.Total != total || len(page.FailedWorktreeIDs) != failed {
+			t.Errorf("%s: %v total %d failed %v, want %v total %d", args, got, page.Total, page.FailedWorktreeIDs, labels, total)
+		}
+	}
+
+	link("orc")
+	// wbad has a broken session file: it would fail if it were read.
+	check(`{}`, 2, 0, "s0", "s1")
+	check(`{"includeSessionIds":[]}`, 2, 0, "s0", "s1")
+	// The page stays full, and the newer hidden sessions do not make it grow.
+	check(`{"limit":1}`, 2, 0, "s0")
+	check(`{"limit":1,"activeSince":200}`, 2, 0, "s0")
+	// A pinned child comes after the page and is in no count.
+	check(`{"limit":1,"includeSessionIds":["`+ids["s6"]+`"]}`, 2, 1, "s0", "s6")
+
+	link("gone")
+	check(`{}`, 4, 1, "s6", "s5", "s0", "s1")
+}
+
 func TestLCBootstrapProjectShape(t *testing.T) {
 	h, ids := lcRecentFixture(t)
 	raw := h.mustCall("bootstrap_project", `{"projectId":"p1"}`)

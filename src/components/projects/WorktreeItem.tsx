@@ -51,7 +51,11 @@ import {
   resolveActiveSessionId,
 } from '@/components/chat/session-lifecycle'
 import { useSubSessionStore } from '@/store/sub-session-store'
-import { useRenameWorktree, useWorktrees } from '@/services/projects'
+import {
+  useProjects,
+  useRenameWorktree,
+  useWorktrees,
+} from '@/services/projects'
 import {
   prefetchSession,
   prefetchWorktreeDefaultSession,
@@ -186,13 +190,14 @@ const WorktreeSessionList = memo(function WorktreeSessionList({
 
   const renameSession = useRenameSession()
   const { data: projectWorktrees } = useWorktrees(projectId)
+  const { data: projects } = useProjects()
   const expandedWorktreeIds = useProjectsStore(
     state => state.expandedWorktreeIds
   )
   const projectWorktreeIds = useMemo(() => {
-    const ids = visibleWorktreeIds(projectWorktrees ?? [])
+    const ids = visibleWorktreeIds(projectWorktrees ?? [], projects)
     return ids.length > 0 ? ids : [worktreeId]
-  }, [projectWorktrees, worktreeId])
+  }, [projectWorktrees, projects, worktreeId])
   const allWorktreesExpanded = projectWorktreeIds.every(id =>
     expandedWorktreeIds.has(id)
   )

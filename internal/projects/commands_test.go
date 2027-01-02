@@ -297,6 +297,38 @@ func TestListWorktreesHidesArchived(t *testing.T) {
 	}
 }
 
+func TestListProjectsCountsHiddenWorktrees(t *testing.T) {
+	h := newHarness(t)
+	seedWorktrees(h, t.TempDir())
+	for orchestratorID, hidden := range map[string]int{"orc": 1, "gone": 0} {
+		if err := UpdateProjectsData(h.rt, func(d *ProjectsData) error {
+			if d.FindProject("orc") == nil {
+				d.Projects = append(d.Projects, Project{ID: "orc", Name: "Lead", Path: t.TempDir(), Orchestrator: true})
+			}
+			linked := false
+			for i := range d.Worktrees {
+				w := &d.Worktrees[i]
+				// An archived child is in neither count.
+				if w.ArchivedAt != nil || (w.ProjectID == "p" && w.SessionType != SessionBase && !linked) {
+					linked = linked || w.ArchivedAt == nil
+					w.OrchestratorID = core.Ptr(orchestratorID)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var items []ProjectListItem
+		if err := json.Unmarshal([]byte(h.mustCall("list_projects", `{}`)), &items); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(items, func(p ProjectListItem) bool { return p.ID == "p" })
+		if items[i].WorktreeCount != 3 || items[i].HiddenWorktreeCount != hidden {
+			t.Errorf("%s: %d worktrees, %d hidden, want 3, %d", orchestratorID, items[i].WorktreeCount, items[i].HiddenWorktreeCount, hidden)
+		}
+	}
+}
+
 func TestRenameWorktree(t *testing.T) {
 	h := newHarness(t)
 	seedWorktrees(h, t.TempDir())

@@ -12,7 +12,11 @@ import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useRemotePicker } from '@/hooks/useRemotePicker'
-import { useUpdateProjectSettings, useWorktrees } from '@/services/projects'
+import {
+  useProjects,
+  useUpdateProjectSettings,
+  useWorktrees,
+} from '@/services/projects'
 import {
   useFetchWorktreesStatus,
   useGitStatus,
@@ -28,6 +32,7 @@ import { ProjectContextMenu } from './ProjectContextMenu'
 import { ProjectMenuItems } from './ProjectMenuItems'
 import { useProjectMenuActions } from './useProjectMenuActions'
 import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
+import { visibleWorktrees } from './sidebar-context-menu'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
 
 const EMPTY_GROUPS: WorktreeGroup[] = []
@@ -53,17 +58,15 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
   const { data: loadedWorktrees } = useWorktrees(project.id, {
     enabled: shouldLoadWorktrees,
   })
+  const { data: projects } = useProjects()
   const worktrees = useMemo(
-    () =>
-      (loadedWorktrees ?? []).filter(
-        worktree => worktree.origin !== 'auto_fix'
-      ),
-    [loadedWorktrees]
+    () => visibleWorktrees(loadedWorktrees ?? [], projects),
+    [loadedWorktrees, projects]
   )
   // Prefer loaded worktrees: project.worktree_count can be stale
   const worktreeCount = loadedWorktrees
     ? worktrees.length
-    : (project.worktree_count ?? 0)
+    : (project.worktree_count ?? 0) - (project.hidden_worktree_count ?? 0)
   const hasWorktrees = !isOffline && worktreeCount > 0
   const isExpanded = hasWorktrees && isProjectExpanded
 
@@ -344,7 +347,7 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
             <RowOptionsMenu
               label="Project options"
               isMobile={isMobile}
-              contentClassName="w-64"
+              contentClassName="min-w-64"
             >
               <ProjectMenuItems
                 ui={dropdownMenuPrimitives}

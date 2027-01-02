@@ -283,6 +283,8 @@ export interface Project {
   auto_fix_skipped_issues?: number[]
   /** Number of active worktrees, included in the lightweight project list response */
   worktree_count?: number
+  /** How many of them belong to an orchestrator, so project lists hide them */
+  hidden_worktree_count?: number
   /** Whether an active base-branch session exists */
   has_base_session?: boolean
   /** SSH target when this project is a managed server */

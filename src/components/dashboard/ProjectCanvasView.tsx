@@ -266,6 +266,15 @@ import {
 } from '@/lib/drag-and-drop/worktree-reorder-ux'
 import { openCanvasConflictResolution } from './conflict-resolution-navigation'
 import { getCanvasDiffRequest } from './canvas-diff-request'
+import { CanvasOrchestratorLines } from './CanvasOrchestratorLines'
+import {
+  autoOpenWorktrees,
+  blockingWorktrees,
+  blockingWorktreesLabel,
+  closableWorktree,
+  listedWorktrees,
+  orchestratorLines,
+} from '@/lib/orchestrator-worktrees'
 import { resolveModalWorktreeSnapshot } from './modal-worktree-snapshot'
 import { useCanvasServerMembers } from './useCanvasServerMembers'
 import {
@@ -742,10 +751,12 @@ export function ProjectCanvasView({
     },
     [projectId, queryClient]
   )
-  // The permanent base session does not block project removal
-  const removableWorktreeCount = worktrees.filter(
-    wt => wt.project_id === projectId && !isBaseSession(wt)
-  ).length
+  // Worktrees of an orchestrator block project removal too
+  const { total: removableWorktreeCount, hidden: hiddenRemovableCount } =
+    blockingWorktrees(
+      worktrees.filter(wt => wt.project_id === projectId),
+      allProjects
+    )
 
   // Filter worktrees: include ready, pending, and error (exclude deleting)
   const visibleWorktrees = useMemo(() => {
@@ -763,30 +774,39 @@ export function ProjectCanvasView({
     return visibleWorktrees.filter(wt => wt.status === 'pending')
   }, [visibleWorktrees])
 
+  // Only what the canvas draws: worktrees of an orchestrator show as one line.
+  // Opening, closing and counting for removal use the full lists above.
+  const listedCanvasWorktrees = useMemo(
+    () => listedWorktrees(visibleWorktrees, allProjects),
+    [visibleWorktrees, allProjects]
+  )
+
   const filterTabCounts = useMemo<
     Record<CanvasPredefinedFilterTab, number>
   >(() => {
     return {
-      all: getCanvasFilterTabCount(visibleWorktrees, 'all'),
-      manual: getCanvasFilterTabCount(visibleWorktrees, 'manual'),
-      issues: getCanvasFilterTabCount(visibleWorktrees, 'issues'),
-      prs: getCanvasFilterTabCount(visibleWorktrees, 'prs'),
-      security: getCanvasFilterTabCount(visibleWorktrees, 'security'),
-      linear: getCanvasFilterTabCount(visibleWorktrees, 'linear'),
-      sentry: getCanvasFilterTabCount(visibleWorktrees, 'sentry'),
-      plane: getCanvasFilterTabCount(visibleWorktrees, 'plane'),
-      orbit: getCanvasFilterTabCount(visibleWorktrees, 'orbit'),
-      auto_fix: getCanvasFilterTabCount(visibleWorktrees, 'auto_fix'),
+      all: getCanvasFilterTabCount(listedCanvasWorktrees, 'all'),
+      manual: getCanvasFilterTabCount(listedCanvasWorktrees, 'manual'),
+      issues: getCanvasFilterTabCount(listedCanvasWorktrees, 'issues'),
+      prs: getCanvasFilterTabCount(listedCanvasWorktrees, 'prs'),
+      security: getCanvasFilterTabCount(listedCanvasWorktrees, 'security'),
+      linear: getCanvasFilterTabCount(listedCanvasWorktrees, 'linear'),
+      sentry: getCanvasFilterTabCount(listedCanvasWorktrees, 'sentry'),
+      plane: getCanvasFilterTabCount(listedCanvasWorktrees, 'plane'),
+      orbit: getCanvasFilterTabCount(listedCanvasWorktrees, 'orbit'),
+      auto_fix: getCanvasFilterTabCount(listedCanvasWorktrees, 'auto_fix'),
     }
-  }, [visibleWorktrees])
+  }, [listedCanvasWorktrees])
 
   const pinnedLabelTabs = useMemo(
     () =>
       getPinnedWorktreeLabelTabs(
-        visibleWorktrees.filter(worktree => worktree.origin !== 'auto_fix'),
+        listedCanvasWorktrees.filter(
+          worktree => worktree.origin !== 'auto_fix'
+        ),
         projectPinnedLabels
       ),
-    [visibleWorktrees, projectPinnedLabels]
+    [listedCanvasWorktrees, projectPinnedLabels]
   )
 
   // Integration tabs show when the integration is set up for the project, or
@@ -1025,12 +1045,14 @@ export function ProjectCanvasView({
     const latestActivityByWorktreeId = new Map<string, number>()
     const normalizedSearchQuery = searchQuery.trim().toLowerCase()
     const hasSearchQuery = normalizedSearchQuery.length > 0
+    const listed = new Set(listedCanvasWorktrees)
 
     // Add pending worktrees first
     const sortedPending = [...pendingWorktrees].sort(
       (a, b) => b.created_at - a.created_at
     )
     for (const worktree of sortedPending) {
+      if (!listed.has(worktree)) continue
       if (!matchesCanvasFilterTab(worktree, activeFilterTab)) continue
       if (
         hasSearchQuery &&
@@ -1047,6 +1069,7 @@ export function ProjectCanvasView({
 
     const readySections: WorktreeSection[] = []
     for (const worktree of readyWorktrees) {
+      if (!listed.has(worktree)) continue
       if (!matchesCanvasFilterTab(worktree, activeFilterTab)) continue
       const sessionData = sessionsByWorktreeId.get(worktree.id)
       const sessions = sessionData?.sessions ?? []
@@ -1135,6 +1158,7 @@ export function ProjectCanvasView({
     result.push(...readySections)
     return result
   }, [
+    listedCanvasWorktrees,
     readyWorktrees,
     pendingWorktrees,
     sessionsByWorktreeId,
@@ -1191,6 +1215,24 @@ export function ProjectCanvasView({
           ),
         })),
     [visibleWorktrees, sessionsByWorktreeId, sessionCardDataCache, storeState]
+  )
+
+  const orchestratorSummaries = useMemo(
+    () =>
+      orchestratorLines({
+        worktrees: visibleWorktrees,
+        projects: allProjects,
+        sessionsOf: id => sessionsByWorktreeId.get(id)?.sessions ?? [],
+        isInReview: session =>
+          sessionCardDataCache(session, storeState).status === 'review',
+      }),
+    [
+      visibleWorktrees,
+      allProjects,
+      sessionsByWorktreeId,
+      sessionCardDataCache,
+      storeState,
+    ]
   )
 
   const { data: robotStatus } = useAutoFixStatus(
@@ -1995,6 +2037,8 @@ export function ProjectCanvasView({
   // Track highlighted card to survive reordering
   const highlightedCardRef = useRef<CanvasHighlight | null>(null)
   const suppressNextRestoreAutoOpenRef = useRef(false)
+  // Set by the auto-open effect for the auto-select effect of the same commit
+  const autoOpenedRef = useRef(false)
 
   // Worktree close confirmation (CMD+W on canvas)
   const [closeWorktreeTarget, setCloseWorktreeTarget] = useState<{
@@ -2051,9 +2095,8 @@ export function ProjectCanvasView({
 
   const closeWorktreeDirectly = useCallback(
     (worktreeId: string) => {
-      const wt = visibleWorktrees.find(w => w.id === worktreeId)
-      // The base session is permanent: it never closes.
-      if (!wt || isBaseSession(wt)) return
+      const wt = closableWorktree(visibleWorktrees, worktreeId)
+      if (!wt) return
       deleteWorktree.mutate({ worktreeId: wt.id, projectId: wt.project_id })
     },
     [visibleWorktrees, deleteWorktree]
@@ -2315,14 +2358,11 @@ export function ProjectCanvasView({
   // Auto-open session modal for newly created worktrees / unread-session clicks
   useEffect(() => {
     const currentSessions = sessionsByWorktreeIdRef.current
-    const readyWorktreeById = new Map(readyWorktrees.map(w => [w.id, w]))
-    const queuedWorktreeIds = [
-      ...useUIStore.getState().autoOpenSessionWorktreeIds,
-    ]
-    for (const worktreeId of queuedWorktreeIds) {
-      const worktree = readyWorktreeById.get(worktreeId)
-      if (!worktree) continue
-
+    for (const worktree of autoOpenWorktrees(
+      useUIStore.getState().autoOpenSessionWorktreeIds,
+      readyWorktrees
+    )) {
+      const worktreeId = worktree.id
       const targetSessionId =
         useUIStore.getState().pendingAutoOpenSessionIds[worktreeId]
 
@@ -2357,6 +2397,7 @@ export function ProjectCanvasView({
 
         useChatStore.getState().setActiveSession(worktreeId, sessionId)
         openWorktreeModal(worktreeId, worktree.path)
+        autoOpenedRef.current = true
         break
       }
 
@@ -2393,6 +2434,7 @@ export function ProjectCanvasView({
         // Set active session so the modal opens on the right tab
         useChatStore.getState().setActiveSession(worktreeId, targetSession.id)
         openWorktreeModal(worktreeId, worktree.path)
+        autoOpenedRef.current = true
         break // Only one per render cycle
       }
     }
@@ -2420,7 +2462,11 @@ export function ProjectCanvasView({
   // of this project in the modal; otherwise only selects a card visually.
   // Prefers last opened per project, then persisted active session per worktree, falls back to first card
   useEffect(() => {
-    if (selectedIndex !== null || selectedWorktreeModal) return
+    // The modal just opened, but this closure does not see it yet. A child of an
+    // orchestrator has no card, so another row would take its selection.
+    const autoOpened = autoOpenedRef.current
+    autoOpenedRef.current = false
+    if (autoOpened || selectedIndex !== null || selectedWorktreeModal) return
     if (flatCards.length === 0) return
 
     const { activeSessionIds, lastActiveWorktreeId, lastOpenedPerProject } =
@@ -3285,7 +3331,7 @@ export function ProjectCanvasView({
           )}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
+      <DropdownMenuContent align="start" className="min-w-64">
         <DropdownMenuItem
           onSelect={() => {
             useProjectsStore.getState().selectProject(projectId)
@@ -3545,7 +3591,12 @@ export function ProjectCanvasView({
           Remove Project
           {removableWorktreeCount > 0 && (
             <span className="ml-auto text-xs opacity-60 shrink-0">
-              ({removableWorktreeCount} worktrees)
+              (
+              {blockingWorktreesLabel(
+                removableWorktreeCount,
+                hiddenRemovableCount
+              )}
+              )
             </span>
           )}
         </DropdownMenuItem>
@@ -3855,6 +3906,11 @@ export function ProjectCanvasView({
           />
         )}
 
+        <CanvasOrchestratorLines
+          lines={orchestratorSummaries}
+          showServer={showServerBadges}
+        />
+
         {/* Canvas View */}
         <div
           className={`flex-1 pb-16 ${canvasRowCount === 0 && !searchQuery && activeFilterTab !== 'auto_fix' ? '' : 'px-2 pt-2 md:px-4'}`}
@@ -3866,10 +3922,12 @@ export function ProjectCanvasView({
                 your search
               </div>
             ) : activeFilterTab === 'all' && !hasAnyVisibleWorktrees ? (
-              <EmptyDashboardTabs
-                projectId={projectId}
-                projectPath={project?.path ?? null}
-              />
+              orchestratorSummaries.length === 0 && (
+                <EmptyDashboardTabs
+                  projectId={projectId}
+                  projectPath={project?.path ?? null}
+                />
+              )
             ) : (
               <div className="flex h-full items-center justify-center text-muted-foreground">
                 No {activeFilterLabel.toLowerCase()} worktrees

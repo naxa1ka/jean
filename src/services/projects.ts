@@ -232,17 +232,21 @@ export async function fetchRecentWorktrees(
         b.worktree.created_at - a.worktree.created_at ||
         a.worktree.id.localeCompare(b.worktree.id)
     )
+  const pinnedIds = new Set(includeSessionIds)
+  // `total` has no pinned child of an orchestrator, so it takes no page place.
+  const paged = items.filter(
+    item => !item.worktree.orchestrator_id || !pinnedIds.has(item.session.id)
+  )
   const activeCount =
     activeSince === undefined
       ? 0
-      : items.findIndex(item => item.lastActivityAt <= activeSince)
+      : paged.findIndex(item => item.lastActivityAt <= activeSince)
   const pageSize = Math.max(
     limit,
-    activeCount === -1 ? items.length : activeCount
+    activeCount === -1 ? paged.length : activeCount
   )
-  const visibleItems = items.slice(0, pageSize)
+  const visibleItems = paged.slice(0, pageSize)
   const visibleIds = new Set(visibleItems.map(item => item.session.id))
-  const pinnedIds = new Set(includeSessionIds)
   for (const item of items) {
     if (pinnedIds.has(item.session.id) && !visibleIds.has(item.session.id)) {
       visibleItems.push(item)

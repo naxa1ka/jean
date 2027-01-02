@@ -82,6 +82,9 @@ func listProjects(_ context.Context, rt *core.Runtime, _ struct{}) ([]ProjectLis
 				continue
 			}
 			item.WorktreeCount++
+			if data.OrchestratorFor(w) != nil {
+				item.HiddenWorktreeCount++
+			}
 			item.HasBaseSession = item.HasBaseSession || w.SessionType == SessionBase
 		}
 		items = append(items, item)

@@ -94,6 +94,27 @@ describe('fetchRecentWorktrees', () => {
     expect(result.items.map(item => item.lastActivityAt)).toEqual([30, 20])
   })
 
+  it('gives a pinned child of an orchestrator no place in the page', async () => {
+    const normal = response('local', 'normal', 10)
+    const child = response('local', 'child', 20)
+    const childItem = child.items[0]
+    if (!childItem) throw new Error('Missing child fixture')
+    childItem.worktree.orchestrator_id = 'orc'
+    invokeForServer.mockResolvedValue({
+      items: [...normal.items, ...child.items],
+      total: 1,
+      failedWorktreeIds: [],
+    })
+    const result = await fetchRecentWorktrees([project('normal')], 1, [
+      childItem.session.id,
+    ])
+    expect(result.items.map(item => item.projectName)).toEqual([
+      'normal',
+      'child',
+    ])
+    expect(result.pageSize).toBe(1)
+  })
+
   it('queries once per server and merges rows by activity', async () => {
     invokeForServer.mockImplementation((serverId: string) =>
       Promise.resolve(

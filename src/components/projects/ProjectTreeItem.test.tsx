@@ -8,6 +8,7 @@ import { useChatStore } from '@/store/chat-store'
 
 const mocks = vi.hoisted(() => ({
   worktrees: [] as Worktree[] | undefined,
+  projects: [] as Project[],
   worktreeQueryOptions: [] as { enabled?: boolean }[],
   updateSettingsMutate: vi.fn(),
 }))
@@ -26,6 +27,7 @@ vi.mock('@/services/projects', () => ({
     return { data: mocks.worktrees }
   },
   useAppDataDir: () => ({ data: '' }),
+  useProjects: () => ({ data: mocks.projects }),
   useUpdateProjectSettings: () => ({
     mutate: mocks.updateSettingsMutate,
     isPending: false,
@@ -95,6 +97,7 @@ const worktree: Worktree = {
 describe('ProjectTreeItem', () => {
   beforeEach(() => {
     mocks.worktrees = [worktree]
+    mocks.projects = []
     mocks.worktreeQueryOptions = []
     mocks.updateSettingsMutate.mockReset()
     useProjectsStore.setState({
@@ -204,6 +207,31 @@ describe('ProjectTreeItem', () => {
     expect(
       screen.queryByRole('status', { name: '2 workspaces' })
     ).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['loaded worktrees', true],
+    ['the project summary', false],
+  ])('does not count worktrees of an orchestrator in %s', (_, loaded) => {
+    mocks.worktrees = loaded
+      ? [worktree, { ...worktree, id: 'child', orchestrator_id: 'orc' }]
+      : undefined
+    mocks.projects = [{ ...project, id: 'orc', orchestrator: true }]
+    useProjectsStore.setState({
+      selectedProjectId: null,
+      selectedWorktreeId: null,
+      expandedProjectIds: new Set(),
+    })
+
+    render(
+      <ProjectTreeItem
+        project={{ ...project, worktree_count: 2, hidden_worktree_count: 1 }}
+      />
+    )
+
+    expect(
+      screen.getByRole('status', { name: '1 workspace' })
+    ).toBeInTheDocument()
   })
 
   // #912: a badge after the sync control pushed it left when it appeared.

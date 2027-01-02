@@ -492,6 +492,9 @@ type ProjectListItem struct {
 	Project
 	WorktreeCount  int  `json:"worktree_count"`
 	HasBaseSession bool `json:"has_base_session"`
+	// HiddenWorktreeCount is the part of WorktreeCount that belongs to an
+	// orchestrator, which project lists do not show.
+	HiddenWorktreeCount int `json:"hidden_worktree_count,omitempty"`
 }
 
 // Worktree is a git worktree created for a project, or the project's base session.
