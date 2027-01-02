@@ -157,6 +157,7 @@ import {
   groupCardsByStatus,
   flattenGroups,
 } from '@/components/chat/session-card-utils'
+import { childWorkState } from '@/components/chat/orchestrator-work-view'
 import {
   resolveActiveSessionId,
   resolvePersistedActiveSessionId,
@@ -1230,8 +1231,11 @@ export function ProjectCanvasView({
         worktrees: visibleWorktrees,
         projects: allProjects,
         sessionsOf: id => sessionsByWorktreeId.get(id)?.sessions ?? [],
-        isInReview: session =>
-          sessionCardDataCache(session, storeState).status === 'review',
+        stateOf: session =>
+          childWorkState(
+            session,
+            sessionCardDataCache(session, storeState).status
+          ),
       }),
     [
       visibleWorktrees,

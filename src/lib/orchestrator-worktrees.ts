@@ -1,4 +1,5 @@
 import type { Session } from '@/types/chat'
+import type { WorkState } from '@/types/orchestrator-work'
 import {
   isBaseSession,
   isOrchestratorProject,
@@ -61,12 +62,13 @@ export function orchestratorLines({
   worktrees,
   projects = [],
   sessionsOf,
-  isInReview,
+  stateOf,
 }: {
   worktrees: readonly Worktree[]
   projects?: readonly Project[]
   sessionsOf: (worktreeId: string) => readonly Session[]
-  isInReview: (session: Session) => boolean
+  /** Null for a session that nobody used: it does not count */
+  stateOf: (session: Session) => WorkState | null
 }): OrchestratorLine[] {
   return projects.filter(isOrchestratorProject).flatMap(orchestrator => {
     const linked = worktrees.filter(
@@ -74,14 +76,15 @@ export function orchestratorLines({
         worktree.orchestrator_id === orchestrator.id && !worktree.archived_at
     )
     if (linked.length === 0) return []
-    const sessions = linked
+    const states = linked
       .flatMap(worktree => sessionsOf(worktree.id))
       .filter(session => !session.archived_at)
+      .flatMap(session => stateOf(session) ?? [])
     return [
       {
         orchestrator,
-        sessions: sessions.length,
-        inReview: sessions.filter(isInReview).length,
+        sessions: states.length,
+        inReview: states.filter(state => state === 'review').length,
       },
     ]
   })
