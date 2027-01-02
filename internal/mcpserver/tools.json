@@ -1543,5 +1543,68 @@
    ],
    "additionalProperties": false
   }
+ },
+ {
+  "name": "set_work_items",
+  "description": "Replace the full list of work items that Jean shows beside an orchestrator chat. Only the chats of an orchestrator can use it, not the sessions that they start. Send every item each time: an item that you leave out is removed. Two chats of one orchestrator share the list, and the last write wins. Jean reads live state from worktreeId and sessionId, so set them when the work has them. create_worktree returns before its record is saved: when a worktreeId is unknown, retry, or send the item without worktreeId for now. An id that is already in the list stays valid after its worktree or session is deleted.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "items": {
+     "type": "array",
+     "maxItems": 200,
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "description": "Short name of the work, one line."
+       },
+       "project": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "description": "Name of the project that the work is in."
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "waiting",
+         "running",
+         "review",
+         "needs_user",
+         "done",
+         "failed"
+        ]
+       },
+       "worktreeId": {
+        "type": "string"
+       },
+       "sessionId": {
+        "type": "string",
+        "description": "Session that does the work. Without it, the item covers all sessions of worktreeId."
+       },
+       "prUrl": {
+        "type": "string",
+        "maxLength": 500,
+        "description": "https link to the pull request."
+       }
+      },
+      "required": [
+       "name",
+       "project",
+       "state"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "items"
+   ],
+   "additionalProperties": false
+  }
  }
 ]

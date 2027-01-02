@@ -52,8 +52,8 @@ func TestEveryAdvertisedToolHasAHandler(t *testing.T) {
 	if !reflect.DeepEqual(advertised, handled) {
 		t.Fatalf("advertised tools %v\nhandled tools %v", advertised, handled)
 	}
-	if len(advertised) != 58 {
-		t.Fatalf("want 58 advertised tools, got %d", len(advertised))
+	if len(advertised) != 59 {
+		t.Fatalf("want 59 advertised tools, got %d", len(advertised))
 	}
 	for name := range rateLimitedTools {
 		if _, ok := tools[name]; !ok {
@@ -89,6 +89,7 @@ func TestToolRegistrySchemas(t *testing.T) {
 		"plan_queue_add":                       {"worktreeId", "name", "content"},
 		"plan_queue_action":                    {"worktreeId", "action"},
 		"set_plan_queue_enabled":               {"projectId", "enabled"},
+		"set_work_items":                       {"items"},
 	}
 	for name, want := range required {
 		if got := strs(path(findTool(t, name), "inputSchema", "required")); !reflect.DeepEqual(got, want) {
@@ -197,7 +198,7 @@ func TestRateLimitedTools(t *testing.T) {
 		"create_worktree_from_existing_branch", "delete_session", "move_session", "start_run_environment", "set_session_model",
 		"set_session_settings", "create_commit", "create_pull_request", "link_worktree_pr", "merge_pull_request", "push_worktree",
 		"run_review", "unlink_worktree_pr", "send_chat_message", "delegate_task", "set_subagent_limit",
-		"plan_queue_add", "plan_queue_action", "set_plan_queue_enabled"} {
+		"plan_queue_add", "plan_queue_action", "set_plan_queue_enabled", "set_work_items"} {
 		if !rateLimitedTools[name] {
 			t.Errorf("%s must be rate-limited", name)
 		}
@@ -207,8 +208,8 @@ func TestRateLimitedTools(t *testing.T) {
 			t.Errorf("%s is read-only and must not be rate-limited", name)
 		}
 	}
-	if len(rateLimitedTools) != 29 {
-		t.Fatalf("want 29 rate-limited tools, got %d", len(rateLimitedTools))
+	if len(rateLimitedTools) != 30 {
+		t.Fatalf("want 30 rate-limited tools, got %d", len(rateLimitedTools))
 	}
 }
 
@@ -301,7 +302,7 @@ func TestHandleProtocolMessage(t *testing.T) {
 		t.Errorf("initialize: %s", init)
 	}
 	list := protocol(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, noProxy)
-	if strings.Count(list, `"inputSchema"`) != 58 {
+	if strings.Count(list, `"inputSchema"`) != 59 {
 		t.Errorf("tools/list: %d tools", strings.Count(list, `"inputSchema"`))
 	}
 	if got := protocol(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}`, noProxy); got != `{"error":{"code":-32000,"message":"missing 'name'"},"id":3,"jsonrpc":"2.0"}` {

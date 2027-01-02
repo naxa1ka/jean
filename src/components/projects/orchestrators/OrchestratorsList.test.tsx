@@ -31,6 +31,7 @@ vi.mock('@/lib/server-connections', async importOriginal => ({
 vi.mock('@/lib/environment', async importOriginal => ({
   ...((await importOriginal()) as object),
   hasBackend: () => true,
+  hasBackendTransport: () => true,
 }))
 
 const lead: Project = {
@@ -60,7 +61,9 @@ describe('OrchestratorsList', () => {
     const reply = async (command: string) =>
       command === 'create_base_session'
         ? { id: 'w1', project_id: 'o2', path: '/data/orchestrators/o2' }
-        : { ...lead, id: 'o2', name: 'New lead' }
+        : command === 'get_orchestrator_work'
+          ? { items: [], worktrees: [] }
+          : { ...lead, id: 'o2', name: 'New lead' }
     mocks.invoke.mockReset().mockImplementation(reply)
     mocks.invokeForServer
       .mockReset()
@@ -70,6 +73,45 @@ describe('OrchestratorsList', () => {
       sidebarSectionCollapsed: {},
       sidebarServerFilter: ALL_SERVERS,
     })
+  })
+
+  it('shows done/total and a mark when a child needs the user', async () => {
+    let waiting = true
+    mocks.invoke.mockImplementation(async () => ({
+      items: [
+        { name: 'A', project: 'alpha', state: 'done' },
+        { name: 'B', project: 'alpha', state: 'running' },
+      ],
+      worktrees: [
+        {
+          projectName: 'alpha',
+          worktree: { id: 'w', project_id: 'p', orchestrator_id: 'o1' },
+          sessions: [
+            {
+              id: 's',
+              name: 'Child',
+              messages: [],
+              message_count: 2,
+              updated_at: 1,
+              last_run_status: 'completed',
+              waiting_for_input: waiting,
+              waiting_for_input_type: 'question',
+            },
+          ],
+        },
+      ],
+    }))
+    const { unmount } = render(<OrchestratorsList orchestrators={[lead]} />)
+    const row = await screen.findByRole('button', {
+      name: /Release lead.*1 of 2 done/,
+    })
+    expect(within(row).getByLabelText('Needs you')).toBeInTheDocument()
+    unmount()
+
+    waiting = false
+    render(<OrchestratorsList orchestrators={[lead]} />)
+    await screen.findByLabelText('1 of 2 done')
+    expect(screen.queryByLabelText('Needs you')).not.toBeInTheDocument()
   })
 
   it('creates an orchestrator on this Jean and opens its chat', async () => {
@@ -156,7 +198,10 @@ describe('OrchestratorsList', () => {
     )
     const dialog = screen.getByRole('alertdialog')
     expect(dialog).toHaveTextContent(/worktrees and child sessions .* stay/)
-    expect(mocks.invoke).not.toHaveBeenCalled()
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      'remove_orchestrator',
+      expect.anything()
+    )
     await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
 
     await waitFor(() =>

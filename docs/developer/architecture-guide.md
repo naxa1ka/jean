@@ -346,6 +346,28 @@ worktrees that hold them and `useRemoteSubSessions` reads those lists. That
 command scans all session metadata, so its query is refetched only on the
 `sub-sessions` cache key, which `Arm`, a session move and a worktree rename emit.
 
+**Orchestrator work items.** An orchestrator (`internal/projects/orchestrators.go`)
+keeps a list of work items in `<data>/orchestrators/<id>/work.json`:
+`{"version":1,"items":[{name,project,state,worktreeId?,sessionId?,prUrl?}]}`.
+States: `waiting`, `running`, `review`, `needs_user`, `done`, `failed`.
+
+- The MCP tool `set_work_items` (`internal/mcpserver/tools_orchestrator.go`)
+  replaces the full list. Only the orchestrator's own chats can call it: a
+  child (`store.OrchestratorOfChild`, the one rule for "is a child") gets an
+  error. Two chats share the list; the last write wins. The worktree and the
+  session must exist and belong together, or already be in the saved list.
+- The file is in the agent's working folder, so the agent can write it without
+  the tool. `internal/projects/orchestratorwork.go` therefore checks each item
+  on read too, drops bad ones, and refuses links and files over 1 MB.
+- The command `get_orchestrator_work` (`internal/projects/chatops`) returns the
+  items with the worktrees the orchestrator works with: its own one (child
+  sessions only), linked ones, and those an item names. A change emits the
+  cache key `orchestrator-work`.
+- `OrchestratorWorkPanel.tsx` takes the place of the sub-session panel and
+  strip on an orchestrator page. `orchestrator-work-view.ts` (pure) merges the
+  items with the live session lists: a session that waits, works or crashed
+  wins over the saved state. The sidebar row uses the same view.
+
 **Mode limit.** An MCP caller cannot start a run above its own mode, but a
 session's saved mode can be higher than such a limited run. Turns that Jean
 starts to continue the run (a child's result, a wakeup) therefore use

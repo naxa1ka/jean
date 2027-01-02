@@ -17,6 +17,7 @@ import {
   restoreReturnedQueuedMessage,
   subSessionWorktreesKey,
 } from '@/services/chat'
+import { orchestratorWorkKey } from '@/services/orchestrator-work'
 import { MCP_SERVERS_KEY } from '@/services/mcp'
 import { claudeCliQueryKeys } from '@/services/claude-cli'
 import { TRACKED_ITEMS_QUERY_KEY } from '@/services/multi-server-sessions'
@@ -300,6 +301,10 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: ['recent-worktrees'],
         })
+        queryClient.invalidateQueries({ queryKey: orchestratorWorkKey })
+        break
+      case 'orchestrator-work':
+        queryClient.invalidateQueries({ queryKey: orchestratorWorkKey })
         break
       case 'recent-worktrees':
         queryClient.invalidateQueries({
@@ -320,6 +325,8 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({
           queryKey: subSessionWorktreesKey,
         })
+        // The link that makes a session a child is set after its creation.
+        queryClient.invalidateQueries({ queryKey: orchestratorWorkKey })
         break
       case 'mcp-servers':
         // claude.ai connectors / plugin servers found by `claude mcp list`.
@@ -338,6 +345,8 @@ export function applyCacheInvalidationKeys(
         queryClient.invalidateQueries({ queryKey: magicQueryKeys.all })
         // Settings → Worktrees archived list (archive, restore, purge).
         queryClient.invalidateQueries({ queryKey: ['archived-worktrees'] })
+        // Worktrees, links and project names of orchestrator work.
+        queryClient.invalidateQueries({ queryKey: orchestratorWorkKey })
         break
       case 'preferences':
         queryClient.invalidateQueries({

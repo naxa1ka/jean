@@ -50,6 +50,7 @@ import {
   SECTION_TOGGLE_CLASS,
 } from '../section-header'
 import { ALL_SERVERS, projectServerId } from '../server-filter'
+import { OrchestratorWorkMark } from './OrchestratorWorkMark'
 
 /** Backend limit (orcMaxNameLength). */
 const MAX_NAME_LENGTH = 100
@@ -228,6 +229,7 @@ export function OrchestratorsList({ orchestrators }: OrchestratorsListProps) {
                   )}
                 >
                   <span className="truncate text-[13px]">{project.name}</span>
+                  <OrchestratorWorkMark projectId={project.id} />
                 </button>
                 {/* Touch devices cannot hover, so keep actions visible there. */}
                 <div

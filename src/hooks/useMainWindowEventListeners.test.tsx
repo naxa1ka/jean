@@ -856,6 +856,19 @@ describe('applyCacheInvalidationKeys', () => {
     ).toBe(false)
   })
 
+  it.each(['orchestrator-work', 'sessions', 'sub-sessions', 'projects'])(
+    'refreshes orchestrator work on %s changes',
+    key => {
+      const queryClient = new QueryClient()
+      const workKey = ['orchestrator-work', 'o1']
+      queryClient.setQueryData(workKey, { items: [], worktrees: [] })
+
+      applyCacheInvalidationKeys(queryClient, [key])
+
+      expect(queryClient.getQueryState(workKey)?.isInvalidated).toBe(true)
+    }
+  )
+
   it('refreshes the archived worktrees list on project changes', () => {
     const queryClient = new QueryClient()
     queryClient.setQueryData(['archived-worktrees'], [])

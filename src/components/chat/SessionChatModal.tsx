@@ -82,6 +82,7 @@ import {
 import { isImeComposingEvent } from '@/lib/ime-composition'
 import { toast } from 'sonner'
 import { ChatWindow } from './ChatWindow'
+import { BackToOrchestrator } from './BackToOrchestrator'
 import { DevToolsDropdown } from './DevToolsDropdown'
 import { TerminalMagicButton } from './TerminalMagicButton'
 import { DEFAULT_KEYBINDINGS, formatShortcutDisplay } from '@/types/keybindings'
@@ -1237,6 +1238,18 @@ export const SessionChatModal = memo(function SessionChatModal({
     </h2>
   )
 
+  // Phone: a line of its own, so that it does not squeeze the title.
+  const backToOrchestrator = worktree?.orchestrator_id && (
+    <BackToOrchestrator
+      orchestratorId={worktree.orchestrator_id}
+      className={
+        isMobile
+          ? 'w-full px-4 pt-2 pb-1'
+          : 'mr-1 max-w-56 border-r border-border/50 py-0.5 pr-3'
+      }
+    />
+  )
+
   const worktreeMenu = !zenMode && worktree && project && (
     <WorktreeDropdownMenu
       worktree={worktree}
@@ -1383,6 +1396,7 @@ export const SessionChatModal = memo(function SessionChatModal({
               <>
                 {createPortal(
                   <div className="flex min-w-0 items-center gap-2">
+                    {backToOrchestrator}
                     {sessionTitle}
                     {gitBadges}
                   </div>,
@@ -1450,6 +1464,7 @@ export const SessionChatModal = memo(function SessionChatModal({
             )}
           {!zenMode && !headerInTitleBar && (
             <div className="shrink-0 sm:text-left">
+              {isMobile && backToOrchestrator}
               <div
                 className={cn(
                   // Container queries: the modal is narrower than the window
@@ -1470,6 +1485,7 @@ export const SessionChatModal = memo(function SessionChatModal({
                       isMobile ? 'flex min-w-0 items-center gap-2' : 'contents'
                     )}
                   >
+                    {!isMobile && backToOrchestrator}
                     {sessionTitle}
                     {worktreeMenu}
                   </div>
