@@ -505,6 +505,33 @@ function decorateWorktreeSessions(serverId: ServerId, value: unknown): unknown {
   }
 }
 
+function decorateOrchestratorWork(serverId: ServerId, value: object): unknown {
+  const work = value as Record<string, unknown>
+  return {
+    ...work,
+    items: Array.isArray(work.items)
+      ? work.items.map((item: Record<string, unknown>) => ({
+          ...item,
+          ...(item.worktreeId
+            ? { worktreeId: scopedId(serverId, item.worktreeId) }
+            : {}),
+          ...(item.sessionId
+            ? { sessionId: scopedId(serverId, item.sessionId) }
+            : {}),
+        }))
+      : work.items,
+    worktrees: Array.isArray(work.worktrees)
+      ? work.worktrees.map((entry: Record<string, unknown>) => ({
+          ...entry,
+          worktree: decorateWorktree(serverId, entry.worktree),
+          sessions: Array.isArray(entry.sessions)
+            ? entry.sessions.map(session => decorateSession(serverId, session))
+            : entry.sessions,
+        }))
+      : work.worktrees,
+  }
+}
+
 export function decorateServerResult<T>(
   serverId: ServerId,
   command: string,
@@ -670,6 +697,13 @@ export function decorateServerResult<T>(
   }
   if (command === 'get_run_states') {
     return decorateRunStates(serverId, value) as T
+  }
+  if (
+    command === 'get_orchestrator_work' &&
+    value &&
+    typeof value === 'object'
+  ) {
+    return decorateOrchestratorWork(serverId, value) as T
   }
   if (command === 'bootstrap_project' && value && typeof value === 'object') {
     const bootstrap = value as Record<string, unknown>

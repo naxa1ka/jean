@@ -1314,6 +1314,11 @@
       "worktreeId"
     ]
   },
+  "get_orchestrator_work": {
+    "args": [
+      "projectId"
+    ]
+  },
   "get_package_scripts": {
     "args": [
       "worktreePath"

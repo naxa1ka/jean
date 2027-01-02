@@ -123,6 +123,8 @@ func RemoveOrchestratorFolder(rt *core.Runtime, project Project) {
 		filepath.Dir(scratch) != filepath.Join(rt.DataDir, "orchestrators") {
 		return
 	}
+	orcWorkMu.Lock()
+	defer orcWorkMu.Unlock()
 	if err := os.RemoveAll(scratch); err != nil {
 		log.Printf("Failed to remove orchestrator folder %s: %v", scratch, err)
 	}

@@ -68,6 +68,7 @@ var rateLimitedTools = map[string]bool{
 	"set_session_model":                    true,
 	"set_session_settings":                 true,
 	"set_subagent_limit":                   true,
+	"set_work_items":                       true,
 	"start_run_environment":                true,
 	"unlink_worktree_pr":                   true,
 }

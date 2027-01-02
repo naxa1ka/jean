@@ -570,6 +570,45 @@ describe('server command routing', () => {
     expect(decorate({})).not.toHaveProperty('orchestrator_id')
   })
 
+  it('routes the work of a remote orchestrator and scopes every id in it', () => {
+    const command = 'get_orchestrator_work'
+    expect(resolveServerCommand({ projectId: 'r1:o1' })).toEqual({
+      serverId: 'r1',
+      args: { projectId: 'o1' },
+    })
+    expect(
+      decorateServerResult('r1', command, {
+        items: [
+          { name: 'A', worktreeId: 'w1', sessionId: 's1' },
+          { name: 'B', state: 'waiting' },
+        ],
+        worktrees: [
+          {
+            projectName: 'alpha',
+            worktree: { id: 'w1', project_id: 'p1', orchestrator_id: 'o1' },
+            sessions: [{ id: 's1', name: 'Fix' }],
+          },
+        ],
+      })
+    ).toEqual({
+      items: [
+        { name: 'A', worktreeId: 'r1:w1', sessionId: 'r1:s1' },
+        { name: 'B', state: 'waiting' },
+      ],
+      worktrees: [
+        {
+          projectName: 'alpha',
+          worktree: expect.objectContaining({
+            id: 'r1:w1',
+            project_id: 'r1:p1',
+            orchestrator_id: 'r1:o1',
+          }),
+          sessions: [expect.objectContaining({ id: 'r1:s1', name: 'Fix' })],
+        },
+      ],
+    })
+  })
+
   it('decorates a new orchestrator like a project', () => {
     expect(
       decorateServerResult('r1', 'create_orchestrator', {
