@@ -14,6 +14,7 @@ import {
   beginOwnSend,
   resetSendTracking,
 } from '@/services/chat'
+import type * as ProjectsService from '@/services/projects'
 import type { AppPreferences } from '@/types/preferences'
 
 const {
@@ -69,13 +70,10 @@ vi.mock('@/lib/session-notifications', async () => {
   }
 })
 
-vi.mock('@/services/projects', () => ({
+vi.mock('@/services/projects', async importOriginal => ({
+  ...(await importOriginal<typeof ProjectsService>()),
   isTauri: () => true,
   saveWorktreePr: mockSaveWorktreePr,
-  projectsQueryKeys: {
-    all: ['projects'],
-    list: () => ['projects'],
-  },
 }))
 
 function seedWaitingSoundPrefs(
@@ -2875,7 +2873,7 @@ describe('useStreamingEvents backend retry', () => {
   })
 
   it.each([
-    ['local', ['projects'], { id: 'orc-1' }],
+    ['local', ['projects', 'list'], { id: 'orc-1' }],
     ['remote', ['multi-server', 'projects', 'r'], { key: 'orc-1' }],
   ])(
     'labels a %s orchestrator with its name only',
