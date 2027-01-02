@@ -276,6 +276,7 @@ import {
   orchestratorLines,
 } from '@/lib/orchestrator-worktrees'
 import { resolveModalWorktreeSnapshot } from './modal-worktree-snapshot'
+import { useSessionModalTarget } from './useSessionModalTarget'
 import { useCanvasServerMembers } from './useCanvasServerMembers'
 import {
   effectiveGroupId,
@@ -955,6 +956,12 @@ export function ProjectCanvasView({
   const sessionCardDataCache = useMemo(() => createSessionCardDataCache(), [])
   const stableSectionCards = useMemo(() => createStableSectionCardsCache(), [])
 
+  const {
+    target: selectedWorktreeModal,
+    setSessionModalTarget,
+    cardMaySelect,
+  } = useSessionModalTarget()
+
   const markWorktreeLastUsed = useCallback(
     (worktreeId: string) => {
       if (!isTauri()) return
@@ -993,7 +1000,7 @@ export function ProjectCanvasView({
       // Sync projects store so magic dialogs (e.g. Update PR) target this worktree
       useProjectsStore.getState().selectWorktree(worktreeId)
       useChatStore.getState().registerWorktreePath(worktreeId, worktreePath)
-      setSelectedWorktreeModal({ worktreeId, worktreePath })
+      setSessionModalTarget({ worktreeId, worktreePath })
       const sessionId = useChatStore.getState().activeSessionIds[worktreeId]
       if (sessionId) {
         useChatStore
@@ -1001,7 +1008,7 @@ export function ProjectCanvasView({
           .setLastOpenedForProject(projectId, worktreeId, sessionId)
       }
     },
-    [markWorktreeLastUsed, projectId]
+    [markWorktreeLastUsed, projectId, setSessionModalTarget]
   )
 
   const handlePackageScript = useCallback(
@@ -1966,10 +1973,6 @@ export function ProjectCanvasView({
 
   // Selection state
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
-  const [selectedWorktreeModal, setSelectedWorktreeModal] = useState<{
-    worktreeId: string
-    worktreePath: string
-  } | null>(null)
   const zenMode = useUIStore(state => state.zenMode)
   // Desktop: the project header (name, menu, search, new worktree) lives in
   // the window title bar. The open session view uses the title bar instead.
@@ -2015,7 +2018,15 @@ export function ProjectCanvasView({
         reloadState.modalWorktreeId,
         reloadState.activeSessionId
       )
-    setSelectedWorktreeModal({
+    // The reload lost the selection: magic dialogs must target this worktree
+    useProjectsStore.getState().selectWorktree(reloadState.modalWorktreeId)
+    useChatStore
+      .getState()
+      .registerWorktreePath(
+        reloadState.modalWorktreeId,
+        reloadState.modalWorktreePath
+      )
+    setSessionModalTarget({
       worktreeId: reloadState.modalWorktreeId,
       worktreePath: reloadState.modalWorktreePath,
     })
@@ -2027,7 +2038,7 @@ export function ProjectCanvasView({
         reloadState.modalWorktreeId,
         reloadState.activeSessionId
       )
-  }, [projectId])
+  }, [projectId, setSessionModalTarget])
   // The canvas reopens this project's last session once its cards load.
   // Until then, show a loader so the worktree list does not flash first.
   const [awaitingSessionRestore] = useState(
@@ -2037,8 +2048,6 @@ export function ProjectCanvasView({
   // Track highlighted card to survive reordering
   const highlightedCardRef = useRef<CanvasHighlight | null>(null)
   const suppressNextRestoreAutoOpenRef = useRef(false)
-  // Set by the auto-open effect for the auto-select effect of the same commit
-  const autoOpenedRef = useRef(false)
 
   // Worktree close confirmation (CMD+W on canvas)
   const [closeWorktreeTarget, setCloseWorktreeTarget] = useState<{
@@ -2107,7 +2116,7 @@ export function ProjectCanvasView({
   const closeWorktreeDirectlyRef = useLatestRef(closeWorktreeDirectly)
   const selectedWorktreeModalLatestRef = useLatestRef(selectedWorktreeModal)
   const handleCloseSessionModal = useCallback(() => {
-    setSelectedWorktreeModal(null)
+    setSessionModalTarget(null)
   }, [])
   const handleRequestCloseModalWorktree = useCallback(() => {
     const modal = selectedWorktreeModalLatestRef.current
@@ -2164,7 +2173,7 @@ export function ProjectCanvasView({
   useEffect(() => {
     const handleCloseModal = (e: CustomEvent<{ worktreeId: string }>) => {
       if (selectedWorktreeModal?.worktreeId === e.detail.worktreeId) {
-        setSelectedWorktreeModal(null)
+        setSessionModalTarget(null)
       }
     }
     window.addEventListener(
@@ -2397,7 +2406,6 @@ export function ProjectCanvasView({
 
         useChatStore.getState().setActiveSession(worktreeId, sessionId)
         openWorktreeModal(worktreeId, worktree.path)
-        autoOpenedRef.current = true
         break
       }
 
@@ -2434,7 +2442,6 @@ export function ProjectCanvasView({
         // Set active session so the modal opens on the right tab
         useChatStore.getState().setActiveSession(worktreeId, targetSession.id)
         openWorktreeModal(worktreeId, worktree.path)
-        autoOpenedRef.current = true
         break // Only one per render cycle
       }
     }
@@ -2462,11 +2469,9 @@ export function ProjectCanvasView({
   // of this project in the modal; otherwise only selects a card visually.
   // Prefers last opened per project, then persisted active session per worktree, falls back to first card
   useEffect(() => {
-    // The modal just opened, but this closure does not see it yet. A child of an
-    // orchestrator has no card, so another row would take its selection.
-    const autoOpened = autoOpenedRef.current
-    autoOpenedRef.current = false
-    if (autoOpened || selectedIndex !== null || selectedWorktreeModal) return
+    if (selectedIndex !== null || selectedWorktreeModal) return
+    // An effect of this commit opened the modal
+    if (!cardMaySelect()) return
     if (flatCards.length === 0) return
 
     const { activeSessionIds, lastActiveWorktreeId, lastOpenedPerProject } =
@@ -2797,14 +2802,15 @@ export function ProjectCanvasView({
   useEffect(() => {
     if (selectedIndex === null) return
     // The open modal owns the selected worktree (Cmd+M / Update PR target it).
-    if (
-      selectedWorktreeModal &&
-      flatCards[selectedIndex]?.worktreeId !== selectedWorktreeModal.worktreeId
-    ) {
-      return
-    }
+    if (!cardMaySelect(flatCards[selectedIndex]?.worktreeId)) return
     syncSelectionToStore(selectedIndex)
-  }, [selectedIndex, syncSelectionToStore, selectedWorktreeModal, flatCards])
+  }, [
+    selectedIndex,
+    syncSelectionToStore,
+    selectedWorktreeModal,
+    cardMaySelect,
+    flatCards,
+  ])
 
   // CMD+1–9: open worktree by index (dispatched by centralized keybinding system)
   const onOpenWorktreeByIndex = useEffectEvent((e: Event) => {
