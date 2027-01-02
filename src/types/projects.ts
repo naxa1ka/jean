@@ -531,6 +531,7 @@ export interface WorktreeCreatingEvent {
   securityAlertNumber?: number
   advisoryGhsaId?: string
   origin?: WorktreeOrigin
+  orchestratorId?: string
   autoOpenInJean: boolean
 }
 

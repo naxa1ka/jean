@@ -859,7 +859,9 @@ type WorktreeCreatingEvent struct {
 	SecurityAlertNumber *uint64         `json:"securityAlertNumber"`
 	AdvisoryGHSAID      *string         `json:"advisoryGhsaId"`
 	Origin              *WorktreeOrigin `json:"origin"`
-	AutoOpenInJean      bool            `json:"autoOpenInJean"`
+	// OrchestratorID hides the pending row, like Worktree.OrchestratorID.
+	OrchestratorID *string `json:"orchestratorId,omitempty"`
+	AutoOpenInJean bool    `json:"autoOpenInJean"`
 }
 
 // WorktreeCreatedEvent is emitted as "worktree:created".

@@ -628,6 +628,7 @@ func (j *cwJob) creatingEvent() projects.WorktreeCreatingEvent {
 		Path:           j.path,
 		Branch:         j.name,
 		Origin:         j.origin,
+		OrchestratorID: j.orchestratorID,
 		AutoOpenInJean: j.autoOpen,
 	}
 	if c.PR != nil {

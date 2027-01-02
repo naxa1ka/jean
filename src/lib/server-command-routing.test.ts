@@ -557,6 +557,20 @@ describe('server command routing', () => {
     }
   })
 
+  it('scopes the orchestrator of a worktree in creation', () => {
+    expect(
+      decorateServerEvent(
+        'r1',
+        { id: 'w1', projectId: 'p1', orchestratorId: 'o1' },
+        'worktree:creating'
+      )
+    ).toMatchObject({
+      id: 'r1:w1',
+      projectId: 'r1:p1',
+      orchestratorId: 'r1:o1',
+    })
+  })
+
   it('scopes the orchestrator link of a worktree only when it is set', () => {
     const decorate = (worktree: object) =>
       decorateServerResult('r1', 'list_worktrees', [

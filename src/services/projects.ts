@@ -22,6 +22,7 @@ import { useLocalDashboardEnabled } from '@/lib/remote-connections'
 import { hasLocalMachine } from '@/lib/mobile-shell'
 import { listen, type UnlistenFn } from '@/lib/transport'
 import { toast } from 'sonner'
+import { orchestratorOf } from '@/lib/orchestrator-worktrees'
 import { logger } from '@/lib/logger'
 import { fileToBase64 } from '@/lib/file-base64'
 import { disposeAllWorktreeTerminals } from '@/lib/terminal-instances'
@@ -1405,6 +1406,31 @@ export function useCreateWorktreeKeybinding() {
  */
 const failedWorktreeCreations = new Set<string>()
 
+/**
+ * Open the project in the sidebar, so a new worktree is visible. Not for a child
+ * of an orchestrator: no project list shows it.
+ */
+function expandProjectOf(
+  worktree: Pick<Worktree, 'project_id' | 'orchestrator_id'>,
+  queryClient: QueryClient
+) {
+  if (orchestratorOf(worktree, cachedProjects(queryClient))) return
+  useProjectsStore.getState().expandProject(worktree.project_id)
+}
+
+/** The loaded projects, local and remote, with the ids that the UI uses. */
+function cachedProjects(queryClient: QueryClient): Project[] {
+  const remote = queryClient.getQueriesData<MultiServerProject[]>({
+    queryKey: ['multi-server', 'projects'],
+  })
+  return [
+    ...(queryClient.getQueryData<Project[]>(projectsQueryKeys.list()) ?? []),
+    ...remote.flatMap(([, projects]) =>
+      (projects ?? []).map(project => ({ ...project, id: project.key }))
+    ),
+  ]
+}
+
 /** Shared post-ready logic for ready worktrees */
 function handleWorktreeReady(
   worktree: Worktree,
@@ -1436,10 +1462,9 @@ function handleWorktreeReady(
 
   // Keep the project visible, but only select the new worktree for interactive
   // creations. MCP create_worktree defaults to autoOpenInJean=false.
-  const { expandProject, selectWorktree } = useProjectsStore.getState()
-  expandProject(worktree.project_id)
+  expandProjectOf(worktree, queryClient)
   if (shouldAutoOpen) {
-    selectWorktree(worktree.id)
+    useProjectsStore.getState().selectWorktree(worktree.id)
   }
 
   // Register worktree path
@@ -1615,6 +1640,7 @@ export function useWorktreeEvents() {
           securityAlertNumber,
           advisoryGhsaId,
           origin,
+          orchestratorId,
         } = event.payload
         logger.info('Worktree creating (background started)', { id, name })
 
@@ -1635,6 +1661,7 @@ export function useWorktreeEvents() {
               security_alert_number: securityAlertNumber,
               advisory_ghsa_id: advisoryGhsaId,
               origin,
+              orchestrator_id: orchestratorId,
               created_at: Math.floor(Date.now() / 1000),
               status: 'pending' as const,
               session_type: 'worktree' as Worktree['session_type'],
@@ -1644,9 +1671,10 @@ export function useWorktreeEvents() {
           }
         )
 
-        // Auto-expand the project so the new worktree is visible in sidebar
-        const { expandProject } = useProjectsStore.getState()
-        expandProject(projectId)
+        expandProjectOf(
+          { project_id: projectId, orchestrator_id: orchestratorId },
+          queryClient
+        )
 
         // Start timeout recovery in case worktree:created/error events are never received
         startPendingTimeout(id, projectId)
