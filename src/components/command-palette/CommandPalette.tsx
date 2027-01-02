@@ -136,6 +136,17 @@ export function CommandPalette() {
     () => new Map(projects.map(project => [project.id, project])),
     [projects]
   )
+  // Where a session runs. An orchestrator has only its name: its base worktree
+  // name is not shown, so it must not match a search either.
+  const sessionPlace = useCallback(
+    (row: { projectId: string; projectName: string; worktreeName: string }) => {
+      const project = projectsById.get(row.projectId)
+      return project && isOrchestratorProject(project)
+        ? [row.projectName]
+        : [row.projectName, row.worktreeName]
+    },
+    [projectsById]
+  )
   const showServer = useMemo(() => spansMultipleServers(projects), [projects])
   const { data: appDataDir } = useAppDataDir()
 
@@ -288,13 +299,13 @@ export function CommandPalette() {
           }))
       )
       .filter(row =>
-        [row.name, row.projectName, row.worktreeName].some(text =>
+        [row.name, ...sessionPlace(row)].some(text =>
           text.toLowerCase().includes(searchLower)
         )
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, SESSION_LIMIT)
-  }, [allSessions, searchLower])
+  }, [allSessions, searchLower, sessionPlace])
 
   const messageResults = useMemo((): SessionResult[] => {
     if (!searchLower || !messageSearch) return []
@@ -411,11 +422,11 @@ export function CommandPalette() {
   const renderSessionItem = (row: SessionResult, group: string) => {
     const BackendIcon = row.backend ? getBackendIcon(row.backend) : null
     const project = projectsById.get(row.projectId)
-    const isOrchestrator = !!project && isOrchestratorProject(project)
+    const place = sessionPlace(row)
     return (
       <CommandItem
         key={`${group}-${row.sessionId}`}
-        value={`${group}-${row.sessionId} ${row.name} ${row.projectName} ${row.worktreeName}`}
+        value={`${group}-${row.sessionId} ${row.name} ${place.join(' ')}`}
         keywords={row.snippet ? [row.snippet] : undefined}
         onSelect={() => handleSessionSelect(row)}
         className="items-start"
@@ -431,11 +442,7 @@ export function CommandPalette() {
             ) : (
               <>
                 {showServer && project && <ServerTag project={project} />}
-                <span className="truncate">
-                  {isOrchestrator
-                    ? row.projectName
-                    : `${row.projectName} · ${row.worktreeName}`}
-                </span>
+                <span className="truncate">{place.join(' · ')}</span>
                 {BackendIcon && <BackendIcon className="size-3! shrink-0" />}
               </>
             )}

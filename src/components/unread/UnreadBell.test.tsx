@@ -755,6 +755,24 @@ describe('UnreadBell', () => {
       ).not.toBeInTheDocument()
     })
 
+    it('titles a tracked orchestrator with its name', async () => {
+      trackedEntries = [
+        {
+          ...trackedWorktree,
+          project_id: 'orc-1',
+          project_name: 'Release lead',
+          worktree_name: 'orchestrator',
+        },
+      ]
+      const user = await openDropdown()
+      await user.click(await screen.findByRole('tab', { name: 'Tracked (1)' }))
+
+      expect(
+        screen.getByText('Release lead', { selector: '.truncate' })
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/orchestrator/)).not.toBeInTheDocument()
+    })
+
     it('shows the trigger with only tracked items and opens on Tracked', async () => {
       unreadCount = 0
       allSessions = { entries: [] }

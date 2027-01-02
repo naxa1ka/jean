@@ -444,6 +444,19 @@ describe('CommandPalette search', () => {
     const row = screen.getByText('Refactor palette').closest('[cmdk-item]')
     expect(row).toHaveTextContent('Release lead')
     expect(row).not.toHaveTextContent('orchestrator')
+
+    typeSearch('orchestrator')
+    expect(screen.queryByText('Refactor palette')).not.toBeInTheDocument()
+    typeSearch('release lead')
+    expect(screen.getByText('Refactor palette')).toBeInTheDocument()
+  })
+
+  it('still finds a session by its worktree name in a git project', () => {
+    sessionState.entries = [worktreeEntry]
+    render(<CommandPalette />)
+    typeSearch('fix-login')
+
+    expect(screen.getByText('Refactor palette')).toBeInTheDocument()
   })
 
   it('lists matching sessions only while typing, without archived ones', () => {
