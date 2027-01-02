@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coollabsio/jean/internal/chat/store"
 	"github.com/coollabsio/jean/internal/core"
 	"github.com/coollabsio/jean/internal/platform"
 	"github.com/coollabsio/jean/internal/projects"
@@ -26,7 +27,10 @@ func TestRemoveOrchestratorKeepsLinkedWorktrees(t *testing.T) {
 			linked, foreign := t.TempDir(), t.TempDir()
 			data := p.h.load()
 			base := data.FindBaseSession(o.ID)
-			sessionDir := lcSessionDir(t, p.h.rt, lcAddSession(t, p.h.rt, base.ID, "Plan", 0, nil))
+			sessionDir := lcSessionDir(t, p.h.rt, lcAddSession(t, p.h.rt, base.ID, "Plan", 300, nil))
+			// The orchestrator went on after the first child, not after the second.
+			handled := lcAddSession(t, p.h.rt, "w1", "Handled", 200, nil)
+			unhandled := lcAddSession(t, p.h.rt, "w1", "Unhandled", 400, nil)
 			baseID := base.ID
 			data.AddWorktree(projects.Worktree{ID: "w1", ProjectID: "p1", Name: "w1", Path: linked, SessionType: projects.SessionWorktree, OrchestratorID: core.Ptr(o.ID)})
 			data.AddWorktree(projects.Worktree{ID: "w2", ProjectID: "p1", Name: "w2", Path: foreign, SessionType: projects.SessionWorktree, OrchestratorID: core.Ptr(other.ID)})
@@ -43,6 +47,12 @@ func TestRemoveOrchestratorKeepsLinkedWorktrees(t *testing.T) {
 			}
 			if w := data.FindWorktree("w2"); w == nil || deref(w.OrchestratorID) != other.ID || !platform.Exists(other.Path) {
 				t.Fatalf("worktree of another orchestrator %+v", w)
+			}
+			for id, want := range map[string]bool{handled: true, unhandled: false} {
+				m, err := store.LoadMetadata(p.h.rt, id)
+				if err != nil || m == nil || (m.LastOpenedAt != nil) != want {
+					t.Errorf("session %s: opened want %v, metadata %+v, %v", id, want, m, err)
+				}
 			}
 			if ev := p.h.eventsSnapshot(); !slices.Contains(ev, `cache:invalidate {"keys":["projects","recent-worktrees","unread-sessions"]}`) {
 				t.Fatalf("events %v", ev)
