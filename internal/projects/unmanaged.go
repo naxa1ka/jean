@@ -79,6 +79,8 @@ func listUnmanagedWorktrees(_ context.Context, rt *core.Runtime, a projectIDArgs
 type pmImportWorktreeArgs struct {
 	ProjectID string `json:"projectId"`
 	Path      string `json:"path"`
+	// OrchestratorID links the worktree to the orchestrator that imports it.
+	OrchestratorID *string `json:"orchestratorId"`
 }
 
 func importWorktree(_ context.Context, rt *core.Runtime, a pmImportWorktreeArgs) (*Worktree, error) {
@@ -104,6 +106,13 @@ func importWorktree(_ context.Context, rt *core.Runtime, a pmImportWorktreeArgs)
 	project := data.FindProject(a.ProjectID)
 	if project == nil {
 		return nil, errProjectNotFound(a.ProjectID)
+	}
+	if err := CheckNotOrchestrator(project); err != nil {
+		return nil, err
+	}
+	orchestratorID, err := data.OrchestratorLink(a.OrchestratorID)
+	if err != nil {
+		return nil, err
 	}
 
 	var mainCheckout string
@@ -138,6 +147,8 @@ func importWorktree(_ context.Context, rt *core.Runtime, a pmImportWorktreeArgs)
 		CreatedAt:   core.NowSecs(),
 		SessionType: SessionWorktree,
 		Order:       maxOrder + 1,
+
+		OrchestratorID: orchestratorID,
 	}
 	data.AddWorktree(worktree)
 	if err := SaveProjectsData(rt, data); err != nil {

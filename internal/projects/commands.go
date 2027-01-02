@@ -288,6 +288,11 @@ func updateProjectSettings(_ context.Context, rt *core.Runtime, a updateProjectS
 		if name == "" {
 			return nil, errors.New("Project name cannot be empty")
 		}
+		if project.Orchestrator {
+			if name, err = orcValidateName(name); err != nil {
+				return nil, err
+			}
+		}
 		project.Name = name
 	}
 	if a.DefaultBranch != nil && *a.DefaultBranch != project.DefaultBranch {

@@ -249,30 +249,41 @@ type lcRemoveProjectArgs struct {
 }
 
 func lcRemoveProjectCmd(_ context.Context, rt *core.Runtime, a lcRemoveProjectArgs) (any, error) {
-	if err := lcRemoveProject(rt, a.ProjectID); err != nil {
+	unlinked, err := lcRemoveProject(rt, a.ProjectID)
+	if err != nil {
 		return nil, err
 	}
-	rt.EmitCacheInvalidation("projects")
+	keys := []string{"projects"}
+	if unlinked {
+		keys = append(keys, "recent-worktrees")
+	}
+	rt.EmitCacheInvalidation(keys...)
 	return nil, nil
 }
 
 // lcRemoveProject drops a project from Jean and keeps its files on disk. Only
 // active worktrees block it: the base session and worktrees an older Jean
-// archived go with the project, sessions included.
-func lcRemoveProject(rt *core.Runtime, projectID string) error {
+// archived go with the project, sessions included. An orchestrator's scratch
+// folder is Jean's own, so it goes too. unlinked reports that worktrees of
+// other projects lost their link to it.
+func lcRemoveProject(rt *core.Runtime, projectID string) (unlinked bool, err error) {
 	recordsMu.Lock()
 	data, err := projects.LoadProjectsData(rt)
 	if err != nil {
 		recordsMu.Unlock()
-		return err
+		return false, err
 	}
-	dropped, err := lcDropProject(rt, data, projectID)
+	var removed projects.Project
+	if p := data.FindProject(projectID); p != nil {
+		removed = *p
+	}
+	dropped, unlinked, err := lcDropProject(rt, data, projectID)
 	if err == nil {
 		err = projects.SaveProjectsData(rt, data)
 	}
 	recordsMu.Unlock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	// The reconcile of a removed project retires its pool entries.
 	poolRequestReconcile(rt, projectID)
@@ -285,22 +296,23 @@ func lcRemoveProject(rt *core.Runtime, projectID string) error {
 	if path, err := store.BaseIndexPath(rt, projectID); err == nil {
 		lcRemoveFile(path, "base sessions file for project "+projectID)
 	}
-	return nil
+	projects.RemoveOrchestratorFolder(rt, removed)
+	return unlinked, nil
 }
 
 // lcDropProject removes the project, its worktree records and the links other
-// projects hold to it from data, and returns the dropped worktrees.
-func lcDropProject(rt *core.Runtime, data *projects.ProjectsData, projectID string) ([]projects.Worktree, error) {
+// projects and worktrees hold to it from data. It returns the dropped
+// worktrees, and whether a worktree of another project lost its link.
+func lcDropProject(rt *core.Runtime, data *projects.ProjectsData, projectID string) (dropped []projects.Worktree, unlinked bool, err error) {
 	if p := data.FindProject(projectID); p != nil && p.IsFolder {
-		return nil, errors.New("Cannot remove: this is a folder, not a project.")
+		return nil, false, errors.New("Cannot remove: this is a folder, not a project.")
 	}
-	var dropped []projects.Worktree
 	for _, w := range data.Worktrees {
 		if w.ProjectID != projectID {
 			continue
 		}
 		if w.ArchivedAt == nil && w.SessionType != projects.SessionBase {
-			return nil, errors.New("Cannot remove project with existing worktrees. Delete worktrees first.")
+			return nil, false, errors.New("Cannot remove project with existing worktrees. Delete worktrees first.")
 		}
 		dropped = append(dropped, w)
 	}
@@ -320,10 +332,16 @@ func lcDropProject(rt *core.Runtime, data *projects.ProjectsData, projectID stri
 		}
 		other.LinkedProjectIDs = kept
 	}
-	if _, ok := data.RemoveProject(projectID); !ok {
-		return nil, errProjectNotFound(projectID)
+	for i := range data.Worktrees {
+		if w := &data.Worktrees[i]; w.OrchestratorID != nil && *w.OrchestratorID == projectID {
+			w.OrchestratorID = nil
+			unlinked = true
+		}
 	}
-	return dropped, nil
+	if _, ok := data.RemoveProject(projectID); !ok {
+		return nil, false, errProjectNotFound(projectID)
+	}
+	return dropped, unlinked, nil
 }
 
 // =============================================================================

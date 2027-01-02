@@ -38,6 +38,9 @@ func coCheckoutPRCmd(_ context.Context, rt *core.Runtime, a coArgs) (projects.Wo
 	if project == nil {
 		return projects.Worktree{}, errProjectNotFound(a.ProjectID)
 	}
+	if err := projects.CheckNotOrchestrator(project); err != nil {
+		return projects.Worktree{}, err
+	}
 	projectID, projectPath, projectName := project.ID, project.Path, project.Name
 	defaultBranch, customDir := project.DefaultBranch, deref(project.WorktreesDir)
 

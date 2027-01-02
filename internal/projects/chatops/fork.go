@@ -65,6 +65,9 @@ func fkForkSession(rt *core.Runtime, sourceWorktreeID, sourceSessionID string) (
 	if p == nil {
 		return fkResponse{}, errProjectNotFound(source.ProjectID)
 	}
+	if err := projects.CheckNotOrchestrator(p); err != nil {
+		return fkResponse{}, err
+	}
 	project := *p
 
 	sessions, err := store.LoadSessions(rt, sourceWorktreeID)
@@ -152,6 +155,7 @@ func fkWorktreeRecord(source *projects.Worktree, project *projects.Project, id, 
 		Labels:                  source.Labels,
 		Label:                   source.Label,
 		GroupID:                 source.GroupID,
+		OrchestratorID:          source.OrchestratorID,
 		LastOpenedAt:            core.Ptr(createdAt),
 	}
 }

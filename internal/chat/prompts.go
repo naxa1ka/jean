@@ -268,8 +268,8 @@ const (
 	linkedShort             // build_kimi_system_prompt's shorter text
 )
 
-// appendProjectPrompts adds the project's custom system prompt and the
-// directories of its linked projects. trimPaths lists the trimmed path (Kimi
+// appendProjectPrompts adds the orchestrator prompt (orchestrators only), the
+// project's custom system prompt and the directories of its linked projects. trimPaths lists the trimmed path (Kimi
 // and the terminal context); the send arms list it as stored.
 func appendProjectPrompts(rt *core.Runtime, parts *[]string, worktreeID string, style linkedStyle, trimPaths bool) {
 	data, err := projects.LoadProjectsData(rt)
@@ -279,6 +279,9 @@ func appendProjectPrompts(rt *core.Runtime, parts *[]string, worktreeID string, 
 	project := data.ProjectForWorktree(worktreeID)
 	if project == nil {
 		return
+	}
+	if project.Orchestrator {
+		*parts = append(*parts, orchestratorPrompt)
 	}
 	if project.CustomSystemPrompt != nil {
 		if prompt := strings.TrimSpace(*project.CustomSystemPrompt); prompt != "" {

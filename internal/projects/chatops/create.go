@@ -43,6 +43,8 @@ type cwCreateArgs struct {
 	CustomName     *string `json:"customName"`
 	AutoOpenInJean *bool   `json:"autoOpenInJean"`
 	Origin         *string `json:"origin"`
+	// OrchestratorID links the worktree to the orchestrator that starts it.
+	OrchestratorID *string `json:"orchestratorId"`
 }
 
 func cwCreateWorktreeCmd(_ context.Context, rt *core.Runtime, a cwCreateArgs) (projects.Worktree, error) {
@@ -63,8 +65,10 @@ type cwJob struct {
 	origin                   *projects.WorktreeOrigin
 	autoOpen                 bool
 	createdAt                uint64
-	ctx                      worktreeContexts
-	pool                     bool // take the worktree from the project's pool
+
+	orchestratorID *string
+	ctx            worktreeContexts
+	pool           bool // take the worktree from the project's pool
 }
 
 // cwSetupState is the setup part of a new worktree record. A script without
@@ -91,6 +95,13 @@ func cwCreateWorktree(rt *core.Runtime, a cwCreateArgs) (projects.Worktree, erro
 	project := data.FindProject(a.ProjectID)
 	if project == nil {
 		return projects.Worktree{}, errProjectNotFound(a.ProjectID)
+	}
+	if err := projects.CheckNotOrchestrator(project); err != nil {
+		return projects.Worktree{}, err
+	}
+	orchestratorID, err := data.OrchestratorLink(a.OrchestratorID)
+	if err != nil {
+		return projects.Worktree{}, err
 	}
 
 	base, baseRemote, err := cwResolveBase(project, a)
@@ -124,7 +135,9 @@ func cwCreateWorktree(rt *core.Runtime, a cwCreateArgs) (projects.Worktree, erro
 		autoOpen:     a.AutoOpenInJean == nil || *a.AutoOpenInJean,
 		createdAt:    core.NowSecs(),
 		ctx:          a.worktreeContexts,
-		pool:         a.PR == nil && project.WorktreePoolSettings != nil && project.WorktreePoolSettings.Enabled,
+
+		orchestratorID: orchestratorID,
+		pool:           a.PR == nil && project.WorktreePoolSettings != nil && project.WorktreePoolSettings.Enabled,
 	}
 
 	job.emit(rt, "worktree:creating", job.creatingEvent())
@@ -572,6 +585,8 @@ func (j *cwJob) record(branch string, setup cwSetupState, pushRemote, pushBranch
 		PRPushRemote: pushRemote,
 		PRPushBranch: pushBranch,
 		Origin:       j.origin,
+
+		OrchestratorID: j.orchestratorID,
 	}
 	if c.PR != nil {
 		w.PRNumber = core.Ptr(c.PR.Number)

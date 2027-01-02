@@ -289,6 +289,8 @@ export interface Project {
   server?: ProjectServer | null
   /** Per-project magic prompt/setting overrides (absent = inherit global) */
   magic?: MagicOverrides
+  /** Orchestrator: a hidden non-git project that leads work in other projects */
+  orchestrator?: boolean
 }
 
 export function isServerProject(project: Project): boolean {
@@ -467,6 +469,8 @@ export interface Worktree {
   archived_at?: number
   /** Unix timestamp when worktree was last opened/viewed by the user */
   last_opened_at?: number
+  /** Project ID of the orchestrator that started this worktree */
+  orchestrator_id?: string
 }
 
 export interface RecentWorktreeItem {

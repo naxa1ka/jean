@@ -39,7 +39,7 @@ var (
 )
 
 // ProjectOriginURLs maps the raw id of each git project (not folders, not
-// server projects) to its origin URL. Projects without origin are absent.
+// servers or orchestrators) to its origin URL. Projects without origin are absent.
 func ProjectOriginURLs(rt *core.Runtime) (map[string]string, error) {
 	data, err := LoadProjectsData(rt)
 	if err != nil {
@@ -48,7 +48,7 @@ func ProjectOriginURLs(rt *core.Runtime) (map[string]string, error) {
 	type job struct{ id, path string }
 	var jobs []job
 	for _, p := range data.Projects {
-		if p.IsFolder || p.Server != nil || p.Path == "" {
+		if p.IsFolder || p.IsScratch() || p.Path == "" {
 			continue
 		}
 		jobs = append(jobs, job{p.ID, p.Path})

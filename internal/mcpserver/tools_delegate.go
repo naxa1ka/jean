@@ -85,6 +85,15 @@ func delegateTask(c *call) (any, error) {
 		wanted = requested
 	}
 	ownWorktrees := isolation == "worktree"
+	if ownWorktrees {
+		project, err := resolveWorktreeProject(c.rt, lead.WorktreeID)
+		if err != nil {
+			return nil, err
+		}
+		if project.Orchestrator {
+			return nil, invalidParams("An orchestrator has no git repository, so isolation \"worktree\" does not work here. Use create_worktree with the projectId of a repository, then create_session and send_chat_message.")
+		}
+	}
 	if !ownWorktrees && len(targets) > 1 {
 		// Agents that edit the same files at the same time break each other.
 		if requested != "" && requested != "plan" {
@@ -227,9 +236,9 @@ func createDelegateWorktree(c *call, leadWorktreeID string) (delegateChild, erro
 	if err != nil {
 		return delegateChild{}, err
 	}
-	created, err := dispatch(c.ctx, c.rt, "create_worktree", map[string]any{
+	created, err := dispatch(c.ctx, c.rt, "create_worktree", withOrchestrator(c, map[string]any{
 		"projectId": lead.ProjectID, "baseBranch": lead.Branch, "fromLocalBase": true, "autoOpenInJean": false,
-	})
+	}))
 	if err != nil {
 		return delegateChild{}, err
 	}

@@ -456,6 +456,8 @@ type Project struct {
 	WorktreePoolSettings *ProjectWorktreePoolSettings `json:"worktree_pool_settings,omitempty"`
 	Server               *ProjectServer               `json:"server,omitempty"`
 	Magic                *preferences.MagicOverrides  `json:"magic,omitempty"`
+	// Orchestrator marks a hidden project that leads work in other projects.
+	Orchestrator bool `json:"orchestrator,omitempty"`
 }
 
 // EffectiveSentryLinks returns the assigned Sentry projects. A stored list
@@ -545,6 +547,10 @@ type Worktree struct {
 	// PRAutolinkIgnoredNumber is the PR the user unlinked: automatic PR
 	// detection never links it again. Any later link clears it.
 	PRAutolinkIgnoredNumber *uint32 `json:"pr_autolink_ignored_number,omitempty"`
+
+	// OrchestratorID is the project id of the orchestrator that started this
+	// worktree. Read it with OrchestratorFor: the orchestrator can be gone.
+	OrchestratorID *string `json:"orchestrator_id,omitempty"`
 }
 
 // UnmarshalJSON also reads the legacy "label" field, which Worktree never writes.

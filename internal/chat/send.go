@@ -749,9 +749,9 @@ func turnMCPConfig(ctx context.Context, rt *core.Runtime, sid string, b model.Ba
 
 // attachCheckpoint snapshots the worktree before the agent can change it,
 // so the user can review and restore files later. Failures do not stop the
-// turn. Server projects use a non-git scratch folder: no checkpoints.
+// turn. Servers and orchestrators use a non-git scratch folder: no checkpoints.
 func attachCheckpoint(rt *core.Runtime, req *backend.SendRequest, runID, userMessageID, sessionName string, order uint32) {
-	if projects.IsServerWorktree(rt, req.WorktreeID) {
+	if projects.IsScratchWorktree(rt, req.WorktreeID) {
 		return
 	}
 	checkpoint, err := projects.CreateCheckpoint(rt, projects.CreateCheckpointArgs{
