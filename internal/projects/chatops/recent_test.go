@@ -183,7 +183,7 @@ func TestRecentWorktreesHideChildrenOfAnOrchestrator(t *testing.T) {
 	check(`{"limit":1}`, 2, 0, "s0")
 	check(`{"limit":1,"activeSince":200}`, 2, 0, "s0")
 	// A pinned child comes after the page and is in no count.
-	check(`{"limit":1,"includeSessionIds":["`+ids["s6"]+`"]}`, 2, 1, "s0", "s6")
+	check(`{"limit":1,"includeSessionIds":["`+ids["s6"]+`"]}`, 2, 0, "s0", "s6")
 
 	link("gone")
 	check(`{}`, 4, 1, "s6", "s5", "s0", "s1")

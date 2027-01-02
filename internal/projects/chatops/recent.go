@@ -78,7 +78,10 @@ func lcGetRecentWorktreesCmd(_ context.Context, rt *core.Runtime, a lcRecentArgs
 		ws, err := store.LoadSessions(rt, w.ID)
 		if err != nil {
 			log.Printf("get_recent_worktrees: sessions failed for %s: %v", w.ID, err)
-			failed = append(failed, w.ID)
+			// Recent does not show a hidden worktree, so it does not report it either.
+			if !hidden {
+				failed = append(failed, w.ID)
+			}
 			continue
 		}
 		// The base session is the project checkout: it has no branch diff.
