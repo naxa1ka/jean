@@ -383,11 +383,7 @@ func TestErrorAfterPartialOutputReachesTheLeadOfAnOrchestratorChild(t *testing.T
 			e := newEnv(t)
 			startTurnErrorListener(e.rt)
 			if c.orchestrator {
-				must(t, projects.UpdateProjectsData(e.rt, func(data *projects.ProjectsData) error {
-					data.Projects = append(data.Projects, projects.Project{ID: "orc", Name: "Lead", Path: t.TempDir(), Orchestrator: true})
-					data.Worktrees[0].OrchestratorID = ptr("orc")
-					return nil
-				}))
+				e.orchestrate()
 			}
 			e.lead("root")
 			e.child("a")
@@ -403,6 +399,39 @@ func TestErrorAfterPartialOutputReachesTheLeadOfAnOrchestratorChild(t *testing.T
 				t.Fatalf("got %q", got)
 			}
 		})
+	}
+}
+
+// orchestrate links "wt" to an orchestrator.
+func (e *env) orchestrate() {
+	e.t.Helper()
+	must(e.t, projects.UpdateProjectsData(e.rt, func(data *projects.ProjectsData) error {
+		data.Projects = append(data.Projects, projects.Project{ID: "orc", Name: "Lead", Path: e.t.TempDir(), Orchestrator: true})
+		data.Worktrees[0].OrchestratorID = ptr("orc")
+		return nil
+	}))
+}
+
+// A second send that is refused as busy reports too, before the first one ends.
+func TestARefusedSendKeepsTheErrorOfTheActiveTurn(t *testing.T) {
+	e := newEnv(t)
+	startTurnErrorListener(e.rt)
+	e.orchestrate()
+	e.lead("root")
+	e.child("a")
+	must(t, e.arm("root", "a"))
+	claim, ok := registry.TryAcquireSendClaim("a")
+	if !ok {
+		t.Fatal("no claim")
+	}
+	t.Cleanup(claim.Release)
+	must(t, e.startRun("a").Cancel(ptr("asst-1"), nil))
+	backend.NewEvents(e.rt, "a", "wt").Error("overloaded")
+	reportRunEnd(e.rt, "a", ptr("Session already has an active request"))
+	claim.Release()
+	reportRunEnd(e.rt, "a", nil)
+	if got := e.messages("root"); !slices.Equal(got, []string{update(block("a", "failed", "Error: overloaded\n\nFixed the bug."))}) {
+		t.Fatalf("got %q", got)
 	}
 }
 

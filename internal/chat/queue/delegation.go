@@ -201,6 +201,11 @@ func cancelChildren(rt *core.Runtime, leadID string, visited map[string]bool) er
 // the link is disarmed under the metadata lock before anything is sent. A
 // session whose last run is still live keeps its link.
 func reportRunEnd(rt *core.Runtime, sessionID string, errMsg *string) {
+	// A send that is refused as busy reports too: the run end, and its error,
+	// belong to the send that is active.
+	if registry.IsSessionActivelyManaged(sessionID) {
+		return
+	}
 	turnError := takeTurnError(sessionID)
 	m, err := store.LoadMetadata(rt, sessionID)
 	if err != nil || m == nil || m.DelegatedBy == nil || !m.DelegatedBy.Armed {
@@ -220,9 +225,6 @@ func (service) ReportRunEnd(rt *core.Runtime, sessionID string, errMsg *string) 
 }
 
 func reportArmedRunEnd(rt *core.Runtime, sessionID string, errMsg *string) error {
-	if registry.IsSessionActivelyManaged(sessionID) {
-		return nil
-	}
 	reply := lastReply(rt, sessionID)
 	expects, err := expectsUpdate(rt, sessionID)
 	if err != nil {
