@@ -169,22 +169,11 @@ func QueueHoldReason(m *model.SessionMetadata) string {
 	return ""
 }
 
-// wakeupGrace is how long after its time a wakeup still counts. The background
-// loop fires one within 10 seconds and clears it; if the clear fails, the saved
-// one is stale.
-const wakeupGrace = 60
-
-// wakesUp reports whether a scheduled wakeup starts the next turn. It goes
-// through the queue, so a held queue stops it too.
-func wakesUp(m *model.SessionMetadata) bool {
-	wakeup := m.ScheduledWakeup
-	return wakeup != nil && wakeup.FireAtUnix+wakeupGrace >= core.NowSecs() && !WaitsForUser(m) && QueueHoldReason(m) == ""
-}
-
-// startsItself reports whether the next turn of the session starts without the
-// user: from a queued prompt or a wakeup.
+// startsItself reports whether a queued prompt starts the session's next turn
+// without the user. A scheduled wakeup does not count: only a connected client
+// queues its prompt, so without one nothing would go on.
 func startsItself(m *model.SessionMetadata) bool {
-	return wakesUp(m) || (len(m.QueuedMessages) > 0 && !m.WaitingForInput && QueueHoldReason(m) == "")
+	return len(m.QueuedMessages) > 0 && !m.WaitingForInput && QueueHoldReason(m) == ""
 }
 
 // ranSince reports whether the session started a run at or after the given
@@ -234,11 +223,10 @@ func loadFamily(rt *core.Runtime, data *projects.ProjectsData, orchestratorID st
 }
 
 // childWorks reports whether a child runs or is about to: a send arms the link
-// a moment before the run starts, and a wakeup starts the next run. Plan queue
-// children have no link.
+// a moment before the run starts. Plan queue children have no link.
 func (f *family) childWorks() bool {
 	for _, m := range f.children {
-		if !WaitsForUser(m) && (lastRunLive(m) || LinkOpen(m) || wakesUp(m)) {
+		if !WaitsForUser(m) && (lastRunLive(m) || LinkOpen(m)) {
 			return true
 		}
 	}
