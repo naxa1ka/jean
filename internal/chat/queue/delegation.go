@@ -356,26 +356,16 @@ func flushLead(rt *core.Runtime, leadID string, immediate bool) error {
 		}
 	}
 
-	lead, err := store.LoadMetadata(rt, leadID)
-	if err != nil {
-		return err
-	}
-	if lead == nil {
-		log.Printf("[Delegation] lead session %s is gone; dropping its update", leadID)
-		return nil
-	}
-	if lead.ArchivedAt != nil {
-		log.Printf("[Delegation] lead session %s is closed; dropping its update", leadID)
-		return nil
-	}
-	// The lead may have moved worktrees since it sent the work.
 	data, err := projects.LoadProjectsData(rt)
 	if err != nil {
 		return err
 	}
-	worktree := data.FindWorktree(lead.WorktreeID)
-	if worktree == nil || worktree.ArchivedAt != nil {
-		log.Printf("[Delegation] lead worktree %s is gone; dropping update for %s", lead.WorktreeID, leadID)
+	lead, worktree, err := store.ReachableLead(rt, data, leadID)
+	if err != nil {
+		return err
+	}
+	if lead == nil {
+		log.Printf("[Delegation] lead %s or its worktree is gone or closed; dropping its update", leadID)
 		return nil
 	}
 	message, err := updateMessage(updateText(pending), continuationMode(lead))

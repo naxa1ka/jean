@@ -196,12 +196,13 @@ func GetUnreadSessionCount(rt *core.Runtime) (int, error) {
 		return 0, err
 	}
 	count := 0
+	children := store.NewUnreadChildren(rt, data)
 	for _, project := range data.Projects {
 		for _, worktree := range data.WorktreesForProject(project.ID) {
 			if worktree.ArchivedAt != nil {
 				continue
 			}
-			ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+			ids, err := unreadSessionIDs(rt, children, worktree)
 			if err != nil {
 				return 0, err
 			}
@@ -219,12 +220,13 @@ func ListUnreadSessions(rt *core.Runtime) (model.AllSessionsResponse, error) {
 		return model.AllSessionsResponse{}, err
 	}
 	entries := []model.AllSessionsEntry{}
+	children := store.NewUnreadChildren(rt, data)
 	for _, project := range data.Projects {
 		for _, worktree := range data.WorktreesForProject(project.ID) {
 			if worktree.ArchivedAt != nil {
 				continue
 			}
-			ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+			ids, err := unreadSessionIDs(rt, children, worktree)
 			if err != nil {
 				return model.AllSessionsResponse{}, err
 			}
@@ -238,7 +240,10 @@ func ListUnreadSessions(rt *core.Runtime) (model.AllSessionsResponse, error) {
 				if metadata == nil {
 					continue
 				}
-				if session := store.ClientSession(rt, metadata); isUnreadSession(&session) {
+				session := store.ClientSession(rt, metadata)
+				// The session has no ACP approvals, but the count includes them.
+				session.WaitingForInput = session.WaitingForInput || store.WaitsForUser(metadata)
+				if isUnreadSession(&session) {
 					sessions = append(sessions, session)
 				}
 			}
@@ -259,6 +264,13 @@ func allSessionsEntry(project *projects.Project, worktree *projects.Worktree, se
 		WorktreePath: worktree.Path,
 		Sessions:     sessions,
 	}
+}
+
+// unreadSessionIDs returns the sessions of a worktree that the unread bell
+// counts and lists, without the children that need no attention.
+func unreadSessionIDs(rt *core.Runtime, children *store.UnreadChildren, worktree *projects.Worktree) ([]string, error) {
+	ids, err := unreadSessionIDsForWorktree(rt, worktree.ID)
+	return slices.DeleteFunc(ids, func(id string) bool { return children.Hides(worktree, id) }), err
 }
 
 // unreadSessionIDsForWorktree returns the unread sessions of a worktree from

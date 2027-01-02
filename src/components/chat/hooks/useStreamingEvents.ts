@@ -1775,13 +1775,15 @@ export default function useStreamingEvents({
           // Reviewing state is persisted by the backend — no frontend persist needed.
 
           // Play review sound
-          const reviewSound = (preferences?.review_sound ??
-            'none') as NotificationSound
-          playNotificationSound(reviewSound, {
-            webAccessSoundsEnabled:
-              preferences?.web_access_sounds_enabled ?? true,
-          })
-          notifySession(sessionId, 'Session finished')
+          if (!event.payload.quiet) {
+            const reviewSound = (preferences?.review_sound ??
+              'none') as NotificationSound
+            playNotificationSound(reviewSound, {
+              webAccessSoundsEnabled:
+                preferences?.web_access_sounds_enabled ?? true,
+            })
+            notifySession(sessionId, 'Session finished')
+          }
         }
       }
 
@@ -1961,7 +1963,7 @@ export default function useStreamingEvents({
       // Batch-clear all streaming state in a single Zustand set()
       useChatStore.getState().failSession(session_id)
 
-      notifySession(session_id, 'Session failed')
+      if (!event.payload.quiet) notifySession(session_id, 'Session failed')
 
       // Invalidate sessions list to update last_run_status in tab bar
       if (sessionWorktreeId) {

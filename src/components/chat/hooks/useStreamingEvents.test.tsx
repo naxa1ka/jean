@@ -2663,6 +2663,91 @@ describe('useStreamingEvents notification session names', () => {
   })
 })
 
+describe('useStreamingEvents quiet run ends', () => {
+  const sessionId = 'quiet-1'
+
+  beforeEach(() => {
+    setupListenMock()
+    mockNotifyIfBackground.mockClear()
+    mockNotifySessionNeedsAttention.mockClear()
+    mockPlayNotificationSound.mockClear()
+    useChatStore.setState({
+      sendingSessionIds: { [sessionId]: true },
+      streamingContents: { [sessionId]: 'hello' },
+      streamingContentBlocks: {},
+      activeToolCalls: {},
+      answeredQuestions: {},
+      waitingForInputSessionIds: {},
+      errors: {},
+    })
+  })
+
+  async function emit(event: string, payload: Record<string, unknown>) {
+    const queryClient = createQueryClient()
+    queryClient.setQueryData(preferencesQueryKeys.preferences(), {
+      desktop_notifications_enabled: true,
+      waiting_sound: 'ding',
+      review_sound: 'ding',
+      web_access_sounds_enabled: true,
+    } as unknown as AppPreferences)
+    queryClient.setQueryData(['chat', 'session', sessionId], {
+      id: sessionId,
+      name: 'Child',
+      messages: [],
+    })
+    renderHook(() => useStreamingEvents({ queryClient }), {
+      wrapper: createWrapper(queryClient),
+    })
+    await waitFor(() => expect(registeredListeners.has(event)).toBe(true))
+    registeredListeners.get(event)?.({
+      payload: { session_id: sessionId, worktree_id: 'worktree-1', ...payload },
+    })
+    return queryClient.getQueryData<{ last_run_status?: string }>([
+      'chat',
+      'session',
+      sessionId,
+    ])
+  }
+
+  it.each([true, undefined])('chat:done with quiet %s', async quiet => {
+    const session = await emit('chat:done', { quiet })
+
+    expect(session?.last_run_status).toBe('completed')
+    expect(useChatStore.getState().sendingSessionIds[sessionId]).toBeUndefined()
+    expect(mockPlayNotificationSound).toHaveBeenCalledTimes(quiet ? 0 : 1)
+    expect(mockNotifyIfBackground).toHaveBeenCalledTimes(quiet ? 0 : 1)
+  })
+
+  it.each([true, undefined])('chat:error with quiet %s', async quiet => {
+    const session = await emit('chat:error', { error: 'boom', quiet })
+
+    expect(session?.last_run_status).toBe('crashed')
+    expect(useChatStore.getState().errors[sessionId]).toBe('boom')
+    expect(mockNotifyIfBackground).toHaveBeenCalledTimes(quiet ? 0 : 1)
+  })
+
+  it('still asks for input when a quiet turn ends in a question', async () => {
+    useChatStore.setState({
+      activeToolCalls: {
+        [sessionId]: [
+          { id: 'q1', name: 'AskUserQuestion', input: { questions: [] } },
+        ],
+      },
+    })
+    await emit('chat:done', { quiet: true })
+
+    expect(useChatStore.getState().waitingForInputSessionIds[sessionId]).toBe(
+      true
+    )
+    expect(mockPlayNotificationSound).toHaveBeenCalledTimes(1)
+    expect(mockNotifySessionNeedsAttention).toHaveBeenCalledWith(
+      sessionId,
+      'Needs your input',
+      'Child'
+    )
+  })
+})
+
 describe('useStreamingEvents completion hydration', () => {
   const userMessage = {
     id: 'user-1',

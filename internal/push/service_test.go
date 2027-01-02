@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/coollabsio/jean/internal/chat/backend"
 	"github.com/coollabsio/jean/internal/chat/model"
 	"github.com/coollabsio/jean/internal/chat/registry"
 	"github.com/coollabsio/jean/internal/chat/store"
@@ -454,5 +455,122 @@ func TestSessionLookupNamesTheWorktreeExceptOnAnOrchestrator(t *testing.T) {
 		if title, body := pushText(statusFinished, info, c.session, false); title != "Chat" || body != c.body || info.WorktreeID != c.worktree {
 			t.Errorf("%s: got %q, %q (worktree %q), want body %q", c.session, title, body, info.WorktreeID, c.body)
 		}
+	}
+}
+
+// quietPushes runs events of one session against real metadata and returns the
+// bodies of the sent pushes. saved is what the turn writes after its events.
+func quietPushes(t *testing.T, sessionID string, emit func(rt *core.Runtime), saved func(m *model.SessionMetadata)) []string {
+	t.Helper()
+	var got []string
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pushRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got = append(got, req.Title)
+	}))
+	defer relay.Close()
+	rt, err := core.NewRuntime(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.SaveProjectsData(rt, &projects.ProjectsData{
+		Projects: []projects.Project{{ID: "orc", Name: "Lead", Path: t.TempDir(), Orchestrator: true}, {ID: "app", Name: "App", Path: t.TempDir()}},
+		Worktrees: []projects.Worktree{
+			{ID: "w-orc", ProjectID: "orc", Path: t.TempDir(), SessionType: projects.SessionBase},
+			{ID: "w-child", ProjectID: "app", Path: t.TempDir(), OrchestratorID: core.Ptr("orc")},
+			{ID: "w-normal", ProjectID: "app", Path: t.TempDir()},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	armed := &model.SessionDelegation{OriginSessionID: "chat", OriginWorktreeID: "w-orc", Hop: 1, Armed: true}
+	for _, m := range []model.SessionMetadata{
+		{ID: "chat", WorktreeID: "w-orc", Name: "Chat", CreatedAt: 1},
+		{ID: "child", WorktreeID: "w-child", Name: "Child", CreatedAt: 2, DelegatedBy: armed},
+		{ID: "normal", WorktreeID: "w-normal", Name: "Normal", CreatedAt: 2},
+	} {
+		if err := store.SaveMetadata(rt, &m); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveEmptyIndex(rt, m.WorktreeID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.WithIndexMut(rt, m.WorktreeID, func(x *model.WorktreeIndex) error {
+			x.Sessions = append(x.Sessions, m.ToIndexEntry())
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newService(rt.DataDir, relay.URL, sessionLookup(rt))
+	if err := s.register(Device{InstallationID: "phone", Device: "blob", HideContent: true}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Subscribe(s.onEvent)
+	emit(rt)
+	if saved != nil {
+		if err := store.WithExistingMetadataMut(rt, sessionID, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Do not wait for the finish delay: run its timer now.
+	s.eventMu.Lock()
+	for _, timer := range s.pending {
+		timer.Reset(0)
+	}
+	s.eventMu.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		s.eventMu.Lock()
+		left := len(s.pending)
+		s.eventMu.Unlock()
+		if left == 0 {
+			break
+		}
+	}
+	for _, n := range queued(s) {
+		s.send(context.Background(), n)
+	}
+	return got
+}
+
+func TestQuietPushes(t *testing.T) {
+	wait := func(kind string) func(*model.SessionMetadata) {
+		return func(m *model.SessionMetadata) { m.WaitingForInput, m.WaitingForInputType = true, &kind }
+	}
+	done := func(id string) func(*core.Runtime) {
+		return func(rt *core.Runtime) { backend.NewEvents(rt, id, "w").Done(false) }
+	}
+	fail := func(id, message string) func(*core.Runtime) {
+		return func(rt *core.Runtime) { backend.NewEvents(rt, id, "w").Error(message) }
+	}
+	for _, c := range []struct {
+		name, session string
+		emit          func(*core.Runtime)
+		saved         func(*model.SessionMetadata)
+		want          []string
+	}{
+		{"child finished", "child", done("child"), nil, nil},
+		{"child asked after done", "child", done("child"), wait("question"), []string{statusNeedsInput}},
+		{"child planned after done", "child", done("child"), wait("plan"), []string{statusPlanReady}},
+		{"chat finished while a child works", "chat", done("chat"), nil, nil},
+		{"chat asked while a child works", "chat", done("chat"), wait("question"), []string{statusNeedsInput}},
+		{"child asked and a permission event told it", "child", func(rt *core.Runtime) {
+			_ = rt.Emit("chat:opencode_permission_request", map[string]string{"session_id": "child"})
+			done("child")(rt)
+		}, wait("question"), []string{statusNeedsInput}},
+		{"child plan", "child", func(rt *core.Runtime) { backend.NewEvents(rt, "child", "w").Done(true) }, wait("plan"), []string{statusPlanReady}},
+		{"child failed", "child", fail("child", "overloaded"), nil, nil},
+		{"child failed after it finished", "child", func(rt *core.Runtime) { done("child")(rt); fail("child", "overloaded")(rt) }, nil, nil},
+		{"child login error", "child", fail("child", "Not logged in · Please run /login"), nil, []string{statusFailed}},
+		{"chat failed", "chat", fail("chat", "overloaded"), nil, []string{statusFailed}},
+		{"normal finished", "normal", done("normal"), nil, []string{statusFinished}},
+		{"normal asked after done", "normal", done("normal"), wait("question"), []string{statusFinished}},
+		{"normal failed", "normal", fail("normal", "overloaded"), nil, []string{statusFailed}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := quietPushes(t, c.session, c.emit, c.saved); !slices.Equal(got, c.want) {
+				t.Errorf("pushes = %q, want %q", got, c.want)
+			}
+		})
 	}
 }

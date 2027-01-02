@@ -63,6 +63,7 @@ type grokDoneEvent struct {
 	SessionID      string  `json:"session_id"`
 	WaitingForPlan bool    `json:"waiting_for_plan"`
 	WorktreeID     string  `json:"worktree_id"`
+	Quiet          bool    `json:"quiet,omitempty"`
 }
 
 // done emits chat:done; finalContent "" sends content: null.
@@ -72,7 +73,7 @@ func (e *grokEvents) done(waitingForPlan bool, finalContent string) {
 	if finalContent != "" {
 		content = &finalContent
 	}
-	if err := e.rt.Emit(backend.EventDone, grokDoneEvent{Content: content, SessionID: e.sessionID, WaitingForPlan: waitingForPlan, WorktreeID: e.worktree}); err != nil {
+	if err := e.rt.Emit(backend.EventDone, grokDoneEvent{Content: content, SessionID: e.sessionID, WaitingForPlan: waitingForPlan, WorktreeID: e.worktree, Quiet: backend.DoneQuiet(e.rt, e.sessionID, waitingForPlan)}); err != nil {
 		log.Printf("Failed to emit chat:done event: %v", err)
 	}
 }
