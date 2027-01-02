@@ -50,7 +50,6 @@ vi.mock('@/services/chat', () => ({
   reconnectNativeCliSession: vi.fn(),
 }))
 vi.mock('@/services/projects', () => ({
-  useProjects: () => ({ data: [] }),
   useRenameWorktree: () => ({ mutate: vi.fn() }),
   useWorktrees: () => ({
     data: [

@@ -8,7 +8,6 @@ import {
   useOpenWorktreeInEditor,
   useOpenWorktreeInFinder,
   useOpenWorktreeInTerminal,
-  useProjects,
   useRemoveProject,
   projectsQueryKeys,
 } from '@/services/projects'
@@ -21,7 +20,10 @@ import { useWorktreeGroupsSupported } from '@/lib/worktree-groups-level'
 import { useCreateWorktreeGroupAndRename } from './useCreateWorktreeGroupAndRename'
 
 /** Sidebar project actions, computed once per row for both of its menus. */
-export function useProjectMenuActions(project: Project) {
+export function useProjectMenuActions(
+  project: Project,
+  allProjects: readonly Project[]
+) {
   const createBaseSession = useCreateBaseSession()
   const moveItem = useMoveItem()
   const removeProject = useRemoveProject()
@@ -36,11 +38,10 @@ export function useProjectMenuActions(project: Project) {
   const cachedWorktrees = queryClient.getQueryData<Worktree[]>(
     projectsQueryKeys.worktrees(project.id)
   )
-  const { data: projects } = useProjects()
   // Prefer loaded worktrees: project.worktree_count can be stale. The
   // permanent base session does not count: it never blocks project removal.
   const { total: worktreeCount, hidden: hiddenWorktreeCount } = cachedWorktrees
-    ? blockingWorktrees(cachedWorktrees, projects)
+    ? blockingWorktrees(cachedWorktrees, allProjects)
     : {
         total: Math.max(
           0,

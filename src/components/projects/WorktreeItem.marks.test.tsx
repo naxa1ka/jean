@@ -33,7 +33,6 @@ vi.mock('@/services/chat', () => ({
 }))
 vi.mock('@/services/projects', () => ({
   projectsQueryKeys: { worktrees: (id: string) => ['worktrees', id] },
-  useProjects: () => ({ data: [] }),
   useRenameWorktree: () => ({ mutate: vi.fn() }),
   useWorktrees: () => ({ data: [] }),
 }))

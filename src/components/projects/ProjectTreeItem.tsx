@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { ArrowDownUp } from '@/components/icons/reicon'
 import { DisclosureChevron } from './DisclosureChevron'
 import { ProjectAvatar } from './ProjectAvatar'
@@ -12,11 +19,7 @@ import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useRemotePicker } from '@/hooks/useRemotePicker'
-import {
-  useProjects,
-  useUpdateProjectSettings,
-  useWorktrees,
-} from '@/services/projects'
+import { useUpdateProjectSettings, useWorktrees } from '@/services/projects'
 import {
   useFetchWorktreesStatus,
   useGitStatus,
@@ -32,6 +35,7 @@ import { ProjectContextMenu } from './ProjectContextMenu'
 import { ProjectMenuItems } from './ProjectMenuItems'
 import { useProjectMenuActions } from './useProjectMenuActions'
 import { RowOptionsMenu, dropdownMenuPrimitives } from './menu-primitives'
+import { AllProjectsContext } from './all-projects-context'
 import { visibleWorktrees } from './sidebar-context-menu'
 import { CollapsedCountBadge } from './CollapsedCountBadge'
 
@@ -44,7 +48,8 @@ interface ProjectTreeItemProps {
 export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
   const isMobile = useIsMobile()
   const isOffline = project.offline === true
-  const menuActions = useProjectMenuActions(project)
+  const projects = useContext(AllProjectsContext)
+  const menuActions = useProjectMenuActions(project, projects)
   const isProjectExpanded = useProjectsStore(state =>
     state.expandedProjectIds.has(project.id)
   )
@@ -58,7 +63,6 @@ export function ProjectTreeItem({ project }: ProjectTreeItemProps) {
   const { data: loadedWorktrees } = useWorktrees(project.id, {
     enabled: shouldLoadWorktrees,
   })
-  const { data: projects } = useProjects()
   const worktrees = useMemo(
     () => visibleWorktrees(loadedWorktrees ?? [], projects),
     [loadedWorktrees, projects]

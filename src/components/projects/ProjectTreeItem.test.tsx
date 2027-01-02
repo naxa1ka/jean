@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@/test/test-utils'
+import { AllProjectsContext } from './all-projects-context'
 import { ProjectTreeItem } from './ProjectTreeItem'
 import type { Project, Worktree } from '@/types/projects'
 import { useProjectsStore } from '@/store/projects-store'
@@ -8,7 +9,6 @@ import { useChatStore } from '@/store/chat-store'
 
 const mocks = vi.hoisted(() => ({
   worktrees: [] as Worktree[] | undefined,
-  projects: [] as Project[],
   worktreeQueryOptions: [] as { enabled?: boolean }[],
   updateSettingsMutate: vi.fn(),
 }))
@@ -27,7 +27,6 @@ vi.mock('@/services/projects', () => ({
     return { data: mocks.worktrees }
   },
   useAppDataDir: () => ({ data: '' }),
-  useProjects: () => ({ data: mocks.projects }),
   useUpdateProjectSettings: () => ({
     mutate: mocks.updateSettingsMutate,
     isPending: false,
@@ -97,7 +96,6 @@ const worktree: Worktree = {
 describe('ProjectTreeItem', () => {
   beforeEach(() => {
     mocks.worktrees = [worktree]
-    mocks.projects = []
     mocks.worktreeQueryOptions = []
     mocks.updateSettingsMutate.mockReset()
     useProjectsStore.setState({
@@ -216,7 +214,6 @@ describe('ProjectTreeItem', () => {
     mocks.worktrees = loaded
       ? [worktree, { ...worktree, id: 'child', orchestrator_id: 'orc' }]
       : undefined
-    mocks.projects = [{ ...project, id: 'orc', orchestrator: true }]
     useProjectsStore.setState({
       selectedProjectId: null,
       selectedWorktreeId: null,
@@ -224,9 +221,13 @@ describe('ProjectTreeItem', () => {
     })
 
     render(
-      <ProjectTreeItem
-        project={{ ...project, worktree_count: 2, hidden_worktree_count: 1 }}
-      />
+      <AllProjectsContext
+        value={[{ ...project, id: 'orc', orchestrator: true }]}
+      >
+        <ProjectTreeItem
+          project={{ ...project, worktree_count: 2, hidden_worktree_count: 1 }}
+        />
+      </AllProjectsContext>
     )
 
     expect(
