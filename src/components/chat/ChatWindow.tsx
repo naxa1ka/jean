@@ -69,6 +69,7 @@ import {
 } from '@/services/projects'
 import { useProjectsStore } from '@/store/projects-store'
 import {
+  isOrchestratorProject,
   isScratchProject,
   newWorktreeProjectId,
   type Worktree,
@@ -173,6 +174,10 @@ import { ReviewMethodModal } from './ReviewMethodModal'
 import { QueuedPromptsPanel } from './QueuedPromptsPanel'
 import { DelegatedByRow } from './SessionDelegation'
 import { SubSessionPanel, SubSessionStrip } from './SubSessionPanel'
+import {
+  OrchestratorWorkPanel,
+  OrchestratorWorkStrip,
+} from './OrchestratorWorkPanel'
 import { useQueuedPromptActions } from './hooks/useQueuedPromptActions'
 import { FloatingButtons } from './FloatingButtons'
 import { GoalBadge } from './GoalBadge'
@@ -822,6 +827,7 @@ const ChatWindowContent = memo(function ChatWindowContent({
   const projectId = worktree?.project_id
   const project = projectId ? projects?.find(p => p.id === projectId) : null
   const isScratch = !!project && isScratchProject(project)
+  const isOrchestrator = !!project && isOrchestratorProject(project)
   const canApproveInNewWorktree = !!newWorktreeProjectId(projectId, project)
 
   // Git status for pull indicator
@@ -3418,14 +3424,22 @@ const ChatWindowContent = memo(function ChatWindowContent({
                               {activeSessionId &&
                                 activeWorktreeId &&
                                 sessionsData &&
-                                !zenMode && (
+                                !zenMode &&
+                                (isOrchestrator ? (
+                                  <OrchestratorWorkStrip
+                                    projectId={project.id}
+                                    leadId={activeSessionId}
+                                    worktreeId={activeWorktreeId}
+                                    className="@4xl:hidden sm:mb-2"
+                                  />
+                                ) : (
                                   <SubSessionStrip
                                     leadId={activeSessionId}
                                     sessions={sessionsData.sessions}
                                     worktreeId={activeWorktreeId}
                                     className="@4xl:hidden sm:mb-2"
                                   />
-                                )}
+                                ))}
                               {/* Subagents panel - separate section above the chat input */}
                               {!zenMode &&
                                 activeAgents.length > 0 &&
@@ -3868,14 +3882,24 @@ const ChatWindowContent = memo(function ChatWindowContent({
                           </div>
                         </div>
                       </div>
-                      {activeSessionId && activeWorktreeId && sessionsData && (
-                        <SubSessionPanel
-                          leadId={activeSessionId}
-                          sessions={sessionsData.sessions}
-                          worktreeId={activeWorktreeId}
-                          className="hidden @4xl:flex"
-                        />
-                      )}
+                      {activeSessionId &&
+                        activeWorktreeId &&
+                        sessionsData &&
+                        (isOrchestrator ? (
+                          <OrchestratorWorkPanel
+                            projectId={project.id}
+                            leadId={activeSessionId}
+                            worktreeId={activeWorktreeId}
+                            className="hidden @4xl:flex"
+                          />
+                        ) : (
+                          <SubSessionPanel
+                            leadId={activeSessionId}
+                            sessions={sessionsData.sessions}
+                            worktreeId={activeWorktreeId}
+                            className="hidden @4xl:flex"
+                          />
+                        ))}
                     </div>
                   </div>
                 </ResizablePanel>

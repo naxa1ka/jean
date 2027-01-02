@@ -21,6 +21,9 @@ interface SubSessionState {
   /** Leads whose narrow strip above the composer is open */
   openStripSessionIds: ReadonlySet<string>
   toggleStripOpen: (leadId: string) => void
+  /** Orchestrators (project ids) whose work panel is hidden */
+  hiddenWorkProjectIds: ReadonlySet<string>
+  toggleWorkHidden: (projectId: string) => void
 }
 
 export const useSubSessionStore = create<SubSessionState>()(set => ({
@@ -47,5 +50,10 @@ export const useSubSessionStore = create<SubSessionState>()(set => ({
   toggleStripOpen: leadId =>
     set(state => ({
       openStripSessionIds: toggled(state.openStripSessionIds, leadId),
+    })),
+  hiddenWorkProjectIds: new Set(),
+  toggleWorkHidden: projectId =>
+    set(state => ({
+      hiddenWorkProjectIds: toggled(state.hiddenWorkProjectIds, projectId),
     })),
 }))

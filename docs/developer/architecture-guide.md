@@ -363,6 +363,10 @@ States: `waiting`, `running`, `review`, `needs_user`, `done`, `failed`.
   items with the worktrees the orchestrator works with: its own one (child
   sessions only), linked ones, and those an item names. A change emits the
   cache key `orchestrator-work`.
+- `OrchestratorWorkPanel.tsx` takes the place of the sub-session panel and
+  strip on an orchestrator page. `orchestrator-work-view.ts` (pure) merges the
+  items with the live session lists: a session that waits, works or crashed
+  wins over the saved state. The sidebar row uses the same view.
 
 **Mode limit.** An MCP caller cannot start a run above its own mode, but a
 session's saved mode can be higher than such a limited run. Turns that Jean

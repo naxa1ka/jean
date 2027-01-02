@@ -465,14 +465,19 @@ export function useRemoteSubSessions(
     [worktrees, leadId]
   )
   return useQueries({
-    queries: worktrees.map(worktree => ({
-      queryKey: chatQueryKeys.sessions(worktree.id),
-      queryFn: () => fetchWorktreeSessions(worktree.id, worktree.path, false),
-      staleTime: SESSIONS_STALE_TIME,
-      gcTime: SESSIONS_GC_TIME,
-    })),
+    queries: worktrees.map(worktreeSessionsQuery),
     combine,
   })
+}
+
+/** Session list of one worktree, in the same cache entry as `useSessions`. */
+export function worktreeSessionsQuery(worktree: Pick<Worktree, 'id' | 'path'>) {
+  return {
+    queryKey: chatQueryKeys.sessions(worktree.id),
+    queryFn: () => fetchWorktreeSessions(worktree.id, worktree.path, false),
+    staleTime: SESSIONS_STALE_TIME,
+    gcTime: SESSIONS_GC_TIME,
+  }
 }
 
 /** The lead's own children in one worktree's session list, archived ones out. */
